@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from typing import Any
 
@@ -62,7 +63,27 @@ def _call_identity(part: dict) -> str:
     return _identity(part.get("callID")) or _identity(part.get("id"))
 
 
-def _visible_tool_positions(step: dict) -> tuple[int, dict[tuple[str, str], int | None]]:
+def _assistant_label(step: dict) -> str:
+    """Use assistant text only. Workflow's text_preview can contain a tool title or reasoning."""
+    for part in step.get("parts", []):
+        if part.get("type") == "text" and not part.get("synthetic"):
+            text = _identity(part.get("text")).strip()
+            if text:
+                return " ".join(text.split())[:100]
+    return ""
+
+
+def _tool_preview(part: dict) -> dict[str, str]:
+    """Include only a short tool identifier and a known execution state."""
+    name = _identity(part.get("tool_name"))
+    status = _identity(part.get("status"))
+    return {
+        "name": name if re.fullmatch(r"\w[\w.-]{0,63}", name) else "tool",
+        "status": status if status in {"completed", "error", "running", "pending"} else "unknown",
+    }
+
+
+def _visible_tool_positions(step: dict) -> tuple[list[dict], dict[tuple[str, str], int | None]]:
     """Index exact tool IDs and part IDs in the order Workflow renders them."""
     tools = [part for part in step.get("parts", []) if part.get("type") == "tool_call"]
     positions: dict[tuple[str, str], int | None] = {}
@@ -72,7 +93,7 @@ def _visible_tool_positions(step: dict) -> tuple[int, dict[tuple[str, str], int 
             if value:
                 key = (field, value)
                 positions[key] = position if key not in positions else None
-    return len(tools), positions
+    return tools, positions
 
 
 def _confirmed_parent(captured: dict, child: str, parent: str) -> bool:
@@ -97,7 +118,6 @@ def _delegations(message: dict, parent: str, captured: dict, sessions: dict,
         call = _call_identity(part)
         state = _dict(part.get("state"))
         metadata = _dict(state.get("metadata"))
-        title = _identity(_dict(state.get("input")).get("description"))
         targets, conflicting = _spawn_targets(metadata)
         child = next(iter(targets)) if targets and not conflicting else ""
         if conflicting or (call and call_counts[call] > 1):
@@ -122,7 +142,7 @@ def _delegations(message: dict, parent: str, captured: dict, sessions: dict,
             elif not part_id:
                 tool_ordinal = positions.get(("tool_id", call))
         _, info = captured.get(child, (None, {}))
-        label = _identity(info.get("title")) or title or tool
+        label = _identity(info.get("title")) or tool
         children.append({"session": child if status == "linked" else None, "call": call,
                          "label": label[:120], "status": status, "tool_ordinal": tool_ordinal})
     return children, uncertain
@@ -157,7 +177,8 @@ def workflow_navigation_data(run: Trajectory) -> dict | None:
         if (parent or "") != entry.get("parent_session_id"):
             continue
         title = _identity(info.get("title"))
-        sessions[session] = {"label": ("Main agent" if session == root else title or session)[:120],
+        sessions[session] = {"parent": parent if parent and _confirmed_parent(captured, session, parent) else None,
+                             "label": ("Main agent" if session == root else title or session)[:120],
                              "steps": [], "users": [], "callers": [], "shared": False, "uncertain_caller": False}
 
     rows = _workflow_rows(run.steps[:MAX_STEPS], messages, sessions)
@@ -172,20 +193,20 @@ def workflow_navigation_data(run: Trajectory) -> dict | None:
             sessions[session]["users"].append(index)
             continue
         sessions[session]["steps"].append(index)
-        tool_count, positions = _visible_tool_positions(step)
+        tools, positions = _visible_tool_positions(step)
         children, uncertain = _delegations(message, session, captured, sessions, positions)
         for child_session in uncertain:
             sessions[child_session]["uncertain_caller"] = True
         for child in children:
             if child["session"] is not None:
                 sessions[child["session"]]["callers"].append({"step": index, "call": child["call"]})
-        preview = _identity(step.get("text_preview"))
         steps[index] = {
             "id": identity,
             "session": session,
-            "label": " ".join(preview.split())[:100],
+            "label": _assistant_label(step),
             "children": children,
-            "tool_count": tool_count,
+            "tool_count": len(tools),
+            "tools": [_tool_preview(tool) for tool in tools[:3]],
         }
     outside_view = Counter(
         _identity(step.get("session_id")) for step in run.steps[MAX_STEPS:]

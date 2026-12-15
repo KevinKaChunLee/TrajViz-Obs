@@ -114,6 +114,7 @@ DETAIL_JS = r"""() => {
       }
     }
     pending = null;
+    document.dispatchEvent(new CustomEvent('trajviz:workflow-detail', {detail: result.index}));
   };
   let queued = false;
   const observer = new MutationObserver(() => {

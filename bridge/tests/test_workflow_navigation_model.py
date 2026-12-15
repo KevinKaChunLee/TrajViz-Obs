@@ -59,6 +59,9 @@ def test_nested_parallel_and_repeated_calls_keep_exact_caller_steps(tmp_path):
     positions = _positions(data)
     launch, relaunch = positions["root", "launch"], positions["root", "launch-again"]
     assert data["root"] == "root"
+    assert {key: frame["parent"] for key, frame in data["sessions"].items()} == {
+        "root": None, "a": "root", "b": "root", "grand": "a",
+    }
     assert ("root", "user") not in positions
     assert data["sessions"]["root"]["steps"] == [launch, relaunch, positions["root", "final"]]
     assert [(row["session"], row["call"]) for row in data["steps"][launch]["children"]] == [
@@ -89,6 +92,8 @@ def test_verified_empty_session_keeps_its_caller_and_unverified_edges_do_not_lin
         ("missing", "unavailable", None), ("wrong", "unconfirmed", None),
         ("empty", "linked", "empty"), ("conflict", "ambiguous", None), ("same-id", "ambiguous", None),
     ]
+    # The session hierarchy is known even when a specific delegation cannot be verified.
+    assert data["sessions"]["recorded"]["parent"] == "root"
     assert data["sessions"]["recorded"]["callers"] == []
     empty_frame = data["sessions"]["empty"]
     assert empty_frame["callers"] == [{"step": 0, "call": "empty"}]
@@ -185,6 +190,55 @@ def test_explicit_conflicting_target_prevents_unique_automatic_caller(tmp_path, 
     assert data["sessions"]["a"]["uncertain_caller"] is True
     assert data["sessions"]["b"]["uncertain_caller"] is False
     assert [edge["status"] for edge in data["steps"][1]["children"]] == ["ambiguous", "unconfirmed"]
+
+
+def test_tool_previews_are_bounded_without_losing_delegations(tmp_path):
+    child = _session("child", [_message("child", "answer", 20)], parent="root")
+    calls = [_call(name, "", tool=name) for name in ("read", "bash", "mcp__search")]
+    for call, status in zip(calls, ("completed", "error", "running")):
+        call["state"].update({
+            "status": status, "input": {"path": "/private/input"}, "title": "private command",
+            "output": "private output", "error": "private error",
+        })
+    step = _message("root", "launch", 10, *calls, _call("spawn", "child"))
+    data = workflow_navigation_data(_load(tmp_path, _session("root", [step], children=[child])))
+    parent = data["steps"][0]
+    assert parent["tools"] == [
+        {"name": "read", "status": "completed"},
+        {"name": "bash", "status": "error"},
+        {"name": "mcp__search", "status": "running"},
+    ]
+    assert parent["label"] == ""
+    assert "private" not in json.dumps(parent)
+    assert parent["tool_count"] == 4
+    assert parent["children"][0]["call"] == "spawn"
+    assert parent["children"][0]["tool_ordinal"] == 3
+    assert data["steps"][1]["tools"] == []
+
+
+def test_navigation_labels_only_use_assistant_text_and_recorded_session_titles(tmp_path):
+    spawn = _call("launch", "missing")
+    spawn["state"].update({"title": "private tool title", "input": {"description": "private arguments"}})
+    step = _message("root", "launch", 10, spawn,
+                    {"type": "text", "text": "private synthetic text", "synthetic": True},
+                    {"type": "text", "text": " Verify  the countdown. "})
+    data = workflow_navigation_data(_load(tmp_path, _session("root", [step])))
+    assert data["steps"][0]["label"] == "Verify the countdown."
+    assert data["steps"][0]["children"][0]["label"] == "task"
+    assert "private" not in json.dumps(data)
+
+
+def test_tool_previews_do_not_echo_malformed_names_or_statuses(tmp_path):
+    pending = _call("first", "", tool="bash")
+    pending["state"]["status"] = "pending"
+    malformed = _call("second", "", tool="/private/command")
+    malformed["state"]["status"] = "private diagnostic"
+    step = _message("root", "run", 10, pending, malformed)
+    data = workflow_navigation_data(_load(tmp_path, _session("root", [step])))
+    assert data["steps"][0]["tools"] == [
+        {"name": "bash", "status": "pending"},
+        {"name": "tool", "status": "unknown"},
+    ]
 
 
 def test_empty_call_id_uses_the_unique_rendered_part_position(tmp_path):
