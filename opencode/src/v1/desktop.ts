@@ -11,6 +11,7 @@ import { duration, percent } from '../tui-model.js'
 import { usageFeature } from '../usage-features.js'
 import { readHistory } from './collect.js'
 
+const template = 'TrajViz Obs $ARGUMENTS'
 const help = [
   'TrajViz Obs · OpenCode 1 Desktop',
   '- /obs for session metrics',
@@ -60,7 +61,10 @@ function display(result: CommandResult, args: string) {
   if (args === 'dashboard stop') return 'TrajViz Obs · ' + result.text
   if (args.endsWith('telemetry')) return 'TrajViz Obs · ' + result.text.split('\n')[0]
   if (result.url && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(result.url)) {
-    return 'TrajViz Obs · [Open session dashboard](' + result.url + ') · Close with `/obs dashboard stop`.'
+    const link = result.preloaded === false
+      ? 'The dashboard could not load this session. [Open dashboard](' + result.url + ') and upload a bundle exported from the terminal.'
+      : '[Open session dashboard](' + result.url + ')'
+    return 'TrajViz Obs · ' + link + ' · Close with `/obs dashboard stop`.'
   }
   const snap = result.snapshot
   if (!snap || snap.empty) return 'TrajViz Obs · Complete an assistant response first, then run /obs.'
@@ -88,13 +92,14 @@ const desktop: Plugin = async input => {
     async config(config) {
       config.command ??= {}
       if (config.command.obs) return
-      config.command.obs = { description: 'TrajViz Obs · session summary or dashboard (uses chat)', template: 'TrajViz Obs $ARGUMENTS' }
+      config.command.obs = { description: 'TrajViz Obs · session summary or dashboard (uses chat)', template }
       registered = true
     },
     async 'command.execute.before'(request, output) {
       if (!registered || request.command !== 'obs') return
       const part = output.parts.find(p => p.type === 'text')
-      if (!part) throw new Error('The TrajViz Obs command template is missing.')
+      // A later plugin can replace /obs after our config hook has run.
+      if (!part || part.text.trim() !== template.replace('$ARGUMENTS', request.arguments).trim()) return
       const inputArgs = request.arguments.trim().replace(/\s+/g, ' ')
       const args = commands.has(inputArgs) ? inputArgs : 'help'
       const feature = args === inputArgs ? usageFeature(args) : undefined

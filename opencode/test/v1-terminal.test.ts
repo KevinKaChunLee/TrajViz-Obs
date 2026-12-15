@@ -82,6 +82,7 @@ test('folded and multiline Obs commands cannot run unseen or fall through to a p
   expect(enter(fold, prompt, () => { throw new Error('Unavailable') })).toBe(true)
   expect(enter(fold)).toBe(true)
   expect(calls).toEqual([])
+  expect(clear).not.toHaveBeenCalled()
   expect(toast).toHaveBeenCalledTimes(7)
   expect(toast.mock.calls[0]![0].message).toContain('/obs')
   dispose()

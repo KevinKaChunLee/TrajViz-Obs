@@ -73,12 +73,12 @@ export function registerCommands(api: TuiPluginApi, run: (args: string) => void)
         if (traits.owner !== 'opencode' || traits.role !== 'prompt' || traits.status === 'SHELL') return false
         const args = promptCommand(focused)
         if (args === undefined) return false
-        api.keymap.dispatchCommand('prompt.clear')
         if (args === false) {
           api.ui.toast({ title: 'TrajViz Obs', variant: 'warning',
-            message: 'Command skipped. Type /obs and its arguments on one visible line.' })
+            message: 'Draft kept. Type /obs and its arguments on one visible line.' })
           return true
         }
+        api.keymap.dispatchCommand('prompt.clear')
         run(args)
         return true
       },

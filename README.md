@@ -44,6 +44,8 @@ pwd
 
 Use the absolute path printed by `pwd` below. Keep the checkout in place and preserve other configuration entries.
 
+If you run both major versions, [use separate configuration directories](opencode/README.md#running-both-versions). Older 1.x builds reject the 2.x `plugins` key.
+
 #### OpenCode 1 terminal
 
 In `~/.config/opencode/tui.json`, add the built **file** to `plugin` (singular).

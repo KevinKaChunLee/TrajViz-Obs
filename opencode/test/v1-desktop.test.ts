@@ -48,8 +48,8 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-async function command(args: string, name = 'obs') {
-  const parts: TextPart[] = [{ type: 'text', id: 'part', sessionID, messageID: 'msg', text: 'template' }]
+async function command(args: string, name = 'obs', template = 'TrajViz Obs $ARGUMENTS') {
+  const parts: TextPart[] = [{ type: 'text', id: 'part', sessionID, messageID: 'msg', text: template.replace('$ARGUMENTS', args) }]
   await hooks['command.execute.before']!({ command: name, sessionID, arguments: args }, { parts })
   return parts
 }
@@ -60,8 +60,29 @@ test('Desktop registers only on its built-in server and respects an existing /ob
   const config = { command: { obs: { template: 'another plugin' } } }
   await hooks.config!(config)
   expect(config.command.obs.template).toBe('another plugin')
-  expect((await command('dashboard'))[0]?.text).toBe('template')
+  expect((await command('dashboard', 'obs', config.command.obs.template))[0]?.text).toBe('another plugin')
   expect(pages).toHaveLength(0)
+})
+
+test('a replacement Desktop command cannot trigger Obs after registration', async () => {
+  const config: Config = {}
+  await hooks.config!(config)
+  const start = spyOn(Backend.prototype, 'serve').mockResolvedValue({ url: 'http://127.0.0.1:8053/' })
+  const parts = await command('dashboard', 'obs', 'Different plugin $ARGUMENTS')
+  expect(parts).toHaveLength(1)
+  expect(parts[0]?.text).toBe('Different plugin dashboard')
+  expect(pages).toHaveLength(0)
+  expect(start).not.toHaveBeenCalled()
+})
+
+test('Desktop explains when a local dashboard opened without the session', async () => {
+  await hooks.config!({})
+  spyOn(Backend.prototype, 'serve').mockResolvedValue({ url: 'http://127.0.0.1:8053/', preloaded: false })
+  const parts = await command('dashboard')
+  expect(parts[1]?.text).toContain('could not load this session')
+  expect(parts[1]?.text).toContain('http://127.0.0.1:8053/')
+  expect(parts[1]?.text).toContain('/obs dashboard stop')
+  expect(JSON.stringify(parts)).not.toContain(dir)
 })
 
 test('Desktop consumes both SDK pages in order and limits the chat expansion to aggregate metrics', async () => {
@@ -100,7 +121,7 @@ test('Desktop starts and stops the current session only, without exposing genera
     expect(result[0]?.text).toBe('/obs help')
     expect(JSON.stringify(result)).not.toContain('private')
   }
-  expect((await command('dashboard', 'review'))[0]?.text).toBe('template')
+  expect((await command('dashboard', 'review', 'template'))[0]?.text).toBe('template')
   expect(start).toHaveBeenCalledTimes(1)
   expect(stop).toHaveBeenCalledTimes(1)
 })

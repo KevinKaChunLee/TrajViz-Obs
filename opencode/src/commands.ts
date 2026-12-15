@@ -231,7 +231,11 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     const server = await backend.serve(sub, args, signal, target)
     const stop = `/obs ${sub} stop${sub === 'dashboard' && selector ? ` ${quoteOption('session', selector)}${captureSessionID === undefined ? '' : ` ${quoteOption('session-id', captureSessionID)}`}` : ''}`
     const forwarding = backend.isV1 ? '' : ' For a remote server, forward this localhost port to your machine.'
-    return { text: `${sub === 'dashboard' ? 'Session' : 'Converge'} dashboard: ${server.url}${server.preloaded === false ? '\nSession preload was unavailable; upload /obs bundle in the dashboard.' : ''}\n${stop} closes it.${forwarding}`, url: server.url, sessionID: target }
+    const warning = server.preloaded === false ? '\nSession preload was unavailable. Upload an /obs bundle in the dashboard.' : ''
+    return {
+      text: `${sub === 'dashboard' ? 'Session' : 'Converge'} dashboard: ${server.url}${warning}\n${stop} closes it.${forwarding}`,
+      url: server.url, preloaded: server.preloaded, sessionID: target,
+    }
   }
   if (sub === 'compare' || sub === 'scorecard') {
     if (!positional.length || (sub === 'compare' && positional.length !== 1)) return rejected(`Usage: /obs ${sub} <session|path>${sub === 'scorecard' ? ' [<session|path>...]' : ''}`)

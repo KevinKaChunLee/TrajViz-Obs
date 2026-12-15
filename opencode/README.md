@@ -24,6 +24,18 @@ pwd
 
 If you already have a checkout, update it with `git pull --ff-only`, then run the install/build commands in its `opencode` directory. Copy the absolute directory printed by `pwd`, pointing to this checkout's `opencode` subdirectory. Keep the checkout in place; OpenCode loads the adapter from this path.
 
+### Running both versions
+
+You can share a build. Keep the configuration files separate. Older 1.x releases reject the 2.x `plugins` key, and 2.x can mistake the 1.x Desktop file for a plugin directory.
+
+On macOS or Linux, keep the default configuration for 2.x. Put the 1.x files below in `~/.config/opencode-v1/opencode/` and launch your 1.x executable with its own configuration directory.
+
+```sh
+XDG_CONFIG_HOME="$HOME/.config/opencode-v1" /absolute/path/to/opencode-1
+```
+
+For 1.x Desktop, launch its executable from the same shell with the same environment variable. Project-level `opencode.json` and `opencode.jsonc` still apply. Keep version-specific plugin entries in the separate global files.
+
 ### OpenCode 1 terminal
 
 Create or edit `~/.config/opencode/tui.json` on macOS/Linux. If you set `XDG_CONFIG_HOME`, use `$XDG_CONFIG_HOME/opencode/tui.json`. Append the file to the existing `plugin` array or start with this file.
