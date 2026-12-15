@@ -30,7 +30,7 @@ Confirm the marketplace and installation scope, then restart Claude Code or run 
 
 ### OpenCode
 
-Check `opencode --version` first. The same checkout builds the **1.x terminal** and **2.x terminal and Desktop** plugins. Both require Git and [Bun](https://bun.sh) **1.3.0+**.
+Check the version of the app you use. Desktop can differ from `opencode --version`. One build supports the terminal and Desktop on both **1.x** and **2.x**. It requires Git and [Bun](https://bun.sh) **1.3.0+**.
 
 Build the adapter:
 
@@ -54,7 +54,19 @@ In `~/.config/opencode/tui.json`, add the built **file** to `plugin` (singular).
 }
 ```
 
-Restart the terminal and check that `/obs` appears in the command picker. After an assistant response, run `/obs` or `/obs dashboard`. Tested on **1.17.0, 1.18.35, 1.19.4, and 1.19.6**. See [1.x options and limitations](opencode/README.md#opencode-1-terminal).
+Restart the terminal and check that `/obs` appears in the command picker. After an assistant response, run `/obs` or `/obs dashboard`. Tested on **1.15.13, 1.16.2, 1.17.0, 1.18.35, 1.19.4, and 1.19.6**. See [1.x options and limitations](opencode/README.md#opencode-1-terminal).
+
+#### OpenCode 1 Desktop
+
+In `~/.config/opencode/opencode.json`, append the Desktop **file** to `plugin` (singular).
+
+```json
+{
+  "plugin": ["/absolute/path/TrajViz-Obs/opencode/dist/desktop-v1.js"]
+}
+```
+
+Quit and reopen Desktop. Check the command picker for **TrajViz Obs**, then run `/obs` or `/obs dashboard` after a response. Desktop 1.x sends the summary or localhost link through your chat model. These commands add a turn and can incur model charges. [Desktop commands and limits](opencode/README.md#opencode-1-desktop) · Tested on **1.19.6**.
 
 #### OpenCode 2 terminal and Desktop
 
@@ -140,7 +152,7 @@ To remove a user installation, run `claude plugin uninstall trajviz-obs@trajviz-
 
 ### OpenCode TUI and Desktop
 
-**1.x terminal** uses the local checkout updater. Restart the terminal after a successful update. To remove it, delete the `tui-v1.js` entry in `tui.json` and reopen OpenCode.
+**1.x** updates both builds from the terminal with `/obs update`. Restart each interface you use. To uninstall, remove `tui-v1.js` from `tui.json` or `desktop-v1.js` from `opencode.json` and reopen the interface.
 
 **2.x terminal and Desktop** support host-managed packages and local checkouts. For a clean local checkout on the official repository's `main` branch tracking `origin/main`, `/obs update` confirms the revision, fast-forwards the checkout, installs locked dependencies, and builds both interfaces automatically. Exact version and commit pins stay pinned; local changes or custom branches require manual attention.
 
@@ -162,12 +174,13 @@ With the [TUI entry configured](deveco/README.md#install-from-a-checkout), run `
 
 ## Use
 
-The `/obs` commands below apply to Claude Code, OpenCode 1 and 2, and Pi. DevEco Code uses the [`obs` agent tool](deveco/README.md#inspect-a-session) instead.
+The `/obs` commands below apply to Claude Code, OpenCode 1 terminal, OpenCode 2, and Pi. DevEco Code uses the [`obs` agent tool](deveco/README.md#inspect-a-session) instead. [OpenCode 1 Desktop](opencode/README.md#opencode-1-desktop) supports a smaller set of chat commands.
 
 Run `/obs` after the session’s first assistant response.
 
 - **Claude Code** shows the live pane and keeps the conversation clear. The prompt stays ready for input. The pane docks beside the conversation in wide fullscreen terminals and opens above the prompt in narrower or main-screen layouts. Run `/obs overview` to print a summary in the transcript. Bare `/obs` also prints the summary when the host cannot show a pane, including in headless mode.
-- **OpenCode 1** opens a seven-tab summary. Use **1–7** to change tabs and **Esc** to close. Run `/obs pane` to keep live metrics in the sidebar.
+- **OpenCode 1 terminal** opens a seven-tab summary. Use **1–7** to change tabs and **Esc** to close. Run `/obs pane` to keep live metrics in the sidebar.
+- **OpenCode 1 Desktop** shows metrics in chat. Run `/obs dashboard` for the full browser view.
 - **OpenCode 2** shows the summary in the terminal or Desktop. Run `/obs pane` for the live panel.
 - **Pi** shows a compact summary above the editor. Run `/obs pane` for the seven-tab overlay; press **Esc** to close it.
 
@@ -247,7 +260,7 @@ Terminal images are rendered from recorded output. The dashboard Summary uses a 
 
 In Claude Code, use `/plugin configure trajviz-obs@trajviz-obs` or `/config` for plugin options. Model features default to `llm=session`, using Claude Code's client: `analysisModel=sonnet` for analysis and fixes, and `labelModel=haiku` for labeling. Set either model option to `session` to follow the main conversation's model.
 
-OpenCode 2 and Pi default to the host’s selected model. OpenCode 1 requires `llm=env` for analysis, fixes, and labeling. See [OpenCode options](opencode/README.md#options) and [Pi settings](pi/README.md#configure).
+OpenCode 2 and Pi default to the host’s selected model. The OpenCode 1 terminal requires `llm=env` for analysis, fixes, and labeling. See [OpenCode options](opencode/README.md#options) and [Pi settings](pi/README.md#configure).
 
 Run `/obs dashboard port` to see the default port or `/obs dashboard port 7863` to save a new one during a session. The change applies the next time you run `/obs dashboard`. Use `auto` for automatic selection or `default` to restore the `dashboardPort` plugin option (`0` means automatic). `/obs dashboard --port N` overrides the default for one launch.
 

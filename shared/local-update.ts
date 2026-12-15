@@ -36,7 +36,7 @@ const activation = {
   },
 } satisfies Record<Adapter, { step: string; check: string; updated: string }>
 const requiredOutputs = {
-  opencode: ['dist/tui.js', 'dist/tui-v1.js', 'dist/gui-experimental.cjs', 'runtime/bridge/trajviz_obs_cli.py'],
+  opencode: ['dist/tui.js', 'dist/tui-v1.js', 'dist/desktop-v1.js', 'dist/gui-experimental.cjs', 'runtime/bridge/trajviz_obs_cli.py'],
   pi: ['trajviz-obs.ts', 'src/index.ts'],
   deveco: ['dist/index.js', 'dist/tui.js', 'runtime/bridge/trajviz_obs_cli.py'],
 } satisfies Record<Adapter, string[]>
@@ -169,8 +169,9 @@ export class LocalCheckoutUpdater {
     this.loadedAt = typeof options.loadedAt === 'number' && Number.isFinite(options.loadedAt) ? options.loadedAt : this.now()
     this.adapter = options.adapter ?? 'opencode'
     this.activation = this.adapter === 'opencode' && path.basename(fileURLToPath(this.entryURL)) === 'tui-v1.js'
-      ? { step: 'Restart the OpenCode 1 terminal', check: 'Restart the OpenCode 1 terminal to load the rebuilt plugin.',
-          updated: 'Restart the OpenCode 1 terminal and run /obs update --check to verify the loaded version.' }
+      ? { step: 'Restart the OpenCode 1 terminal and any Desktop app using this checkout',
+          check: 'Restart the OpenCode 1 terminal and any Desktop app using this checkout to load the rebuilt plugin.',
+          updated: 'Restart the OpenCode 1 terminal and run /obs update --check to verify the loaded version. If Desktop uses this checkout, quit and reopen it too.' }
       : activation[this.adapter]
     this.workerSource = options.workerSource ?? fileURLToPath(import.meta.url)
     this.validateSource = options.validateSource
@@ -243,7 +244,7 @@ export class LocalCheckoutUpdater {
         const file = path.join(directory, name), node = await lstat(file)
         if (node.isDirectory()) { await visit(file, depth + 1); continue }
         const relative = path.relative(root, file).split(path.sep).join('/')
-        const bundle = this.adapter === 'deveco' ? /^(?:index|tui)\.js(?:\.map)?$/ : /^(?:tui(?:-v1)?\.js|gui-experimental\.cjs)(?:\.map)?$/
+        const bundle = this.adapter === 'deveco' ? /^(?:index|tui)\.js(?:\.map)?$/ : /^(?:(?:tui(?:-v1)?|desktop-v1)\.js|gui-experimental\.cjs)(?:\.map)?$/
         let known = name === '.DS_Store' || (kind === 'dist' && bundle.test(relative))
         if (kind === 'runtime') {
           known = known || /(?:^|\/)__pycache__\/[^/]+\.py[co]$/.test(relative)

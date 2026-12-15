@@ -9,7 +9,10 @@ export default defineConfig(({ mode }) => ({
   build: {
     target: 'esnext',
     emptyOutDir: false,
-    lib: { entry: mode === 'v1' ? 'src/v1/tui.tsx' : 'src/tui.tsx', formats: ['es'], fileName: () => mode === 'v1' ? 'tui-v1.js' : 'tui.js' },
+    lib: {
+      entry: mode === 'desktop-v1' ? 'src/v1/desktop.ts' : mode === 'v1' ? 'src/v1/tui.tsx' : 'src/tui.tsx',
+      formats: ['es'], fileName: () => mode === 'desktop-v1' ? 'desktop-v1.js' : mode === 'v1' ? 'tui-v1.js' : 'tui.js',
+    },
     rollupOptions: {
       external: id => !id.startsWith('.') && !isAbsolute(id),
       output: { inlineDynamicImports: true },

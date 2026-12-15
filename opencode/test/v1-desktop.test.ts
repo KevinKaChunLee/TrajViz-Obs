@@ -1,0 +1,133 @@
+import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import type { Config, Hooks, PluginInput } from '@opencode-ai/plugin'
+import { createOpencodeClient, type TextPart } from '@opencode-ai/sdk'
+import { Backend } from '../src/backend.js'
+import { Runtime } from '../src/runtime.js'
+import desktop from '../src/v1/desktop.js'
+
+const keys = ['OPENCODE_CLIENT', 'TRAJVIZ_OBS_TELEMETRY', 'TRAJVIZ_OBS_TELEMETRY_STATE_DIR', 'XDG_CACHE_HOME'] as const
+let restore: [string, string | undefined][], dir: string, hooks: Hooks, pages: (string | null)[]
+const sessionID = 'ses_current'
+beforeEach(async () => {
+  restore = keys.map(key => [key, process.env[key]])
+  dir = await mkdtemp(path.join(tmpdir(), 'obs-1-desktop-'))
+  process.env.OPENCODE_CLIENT = 'desktop'
+  process.env.TRAJVIZ_OBS_TELEMETRY = '0'
+  process.env.TRAJVIZ_OBS_TELEMETRY_STATE_DIR = dir
+  process.env.XDG_CACHE_HOME = dir
+  pages = []
+  const client = createOpencodeClient({ baseUrl: 'http://fixture.invalid', directory: dir, fetch: (async (req: Request) => {
+    const { pathname, searchParams } = new URL(req.url)
+    expect(req.method).toBe('GET')
+    expect(searchParams.get('directory')).toBe(dir)
+    if (pathname === '/project/current') return Response.json({ id: 'project' })
+    if (pathname === '/session/' + sessionID) return Response.json({
+      id: sessionID, projectID: 'project', directory: dir, model: { providerID: 'mock', id: 'test' },
+    })
+    if (pathname === '/config/providers') return Response.json({ providers: [{ id: 'mock', models: { test: { limit: { context: 90000 } } } }] })
+    if (pathname === '/session/' + sessionID + '/message') {
+      const before = searchParams.get('before')
+      pages.push(before)
+      expect(searchParams.get('limit')).toBe('200')
+      const id = before ? 'first' : 'last'
+      return Response.json([{ info: { id, sessionID, role: 'user' }, parts: [
+        { type: 'text', sessionID, messageID: id, text: 'private input' },
+      ] }], before ? {} : { headers: { 'X-Next-Cursor': 'cursor+/=' } })
+    }
+    throw new Error('Unexpected request ' + pathname)
+  }) as typeof fetch })
+  hooks = await desktop({ client, directory: dir } as PluginInput)
+})
+afterEach(async () => {
+  await hooks.dispose?.()
+  mock.restore()
+  for (const [key, value] of restore) if (value === undefined) delete process.env[key]; else process.env[key] = value
+  await rm(dir, { recursive: true, force: true })
+})
+
+async function command(args: string, name = 'obs') {
+  const parts: TextPart[] = [{ type: 'text', id: 'part', sessionID, messageID: 'msg', text: 'template' }]
+  await hooks['command.execute.before']!({ command: name, sessionID, arguments: args }, { parts })
+  return parts
+}
+
+test('Desktop registers only on its built-in server and respects an existing /obs', async () => {
+  process.env.OPENCODE_CLIENT = 'tui'
+  expect(await desktop({} as PluginInput)).toEqual({})
+  const config = { command: { obs: { template: 'another plugin' } } }
+  await hooks.config!(config)
+  expect(config.command.obs.template).toBe('another plugin')
+  expect((await command('dashboard'))[0]?.text).toBe('template')
+  expect(pages).toHaveLength(0)
+})
+
+test('Desktop consumes both SDK pages in order and limits the chat expansion to aggregate metrics', async () => {
+  const config: Config = {}
+  await hooks.config!(config)
+  expect(config.command?.obs?.description).toContain('uses chat')
+  const snapshot = spyOn(Runtime.prototype, 'run').mockResolvedValue({
+    text: 'private diagnostic', counts: { assistant_steps: 12, agents: 1, issues: 7 },
+    tools: { calls: 5 }, tokens: { total: null }, context: { current_pct: 13 }, timing: { wall_clock_s: 2 },
+  })
+  const parts = await command('')
+  expect(pages).toEqual([null, 'cursor+/='])
+  const argv = snapshot.mock.calls[0]![0]
+  expect(argv).toContain('90000')
+  const source = JSON.parse(await readFile(argv[argv.indexOf('--transcript') + 1]!, 'utf8'))
+  expect(source.messages.map((m: { id: string }) => m.id)).toEqual(['first', 'last'])
+  expect(parts[0]?.text).toBe('/obs')
+  expect(parts[1]?.synthetic).toBe(true)
+  expect(parts[1]?.text).toContain('Steps 12')
+  expect(parts[1]?.text).toContain('Tokens unknown')
+  expect(parts[1]?.text).toContain('Issues 7')
+  expect(JSON.stringify(parts)).not.toContain('private')
+  expect(JSON.stringify(parts)).not.toContain(dir)
+})
+
+test('Desktop starts and stops the current session only, without exposing general server commands', async () => {
+  await hooks.config!({})
+  const start = spyOn(Backend.prototype, 'serve').mockResolvedValue({ url: 'http://127.0.0.1:8053/' })
+  const stop = spyOn(Backend.prototype, 'stop').mockResolvedValue(true)
+  expect((await command('dashboard'))[1]?.text).toContain('http://127.0.0.1:8053/')
+  expect(start.mock.calls[0]?.[3]).toBe(sessionID)
+  expect((await command('dashboard stop'))[1]?.text).toContain('dashboard stopped')
+  expect(stop).toHaveBeenCalledWith('dashboard', sessionID)
+  for (const args of ['dashboard --session private', 'dashboard --html private', 'update', 'telemetry_destination https://private', 'analyze private']) {
+    const result = await command(args)
+    expect(result[0]?.text).toBe('/obs help')
+    expect(JSON.stringify(result)).not.toContain('private')
+  }
+  expect((await command('dashboard', 'review'))[0]?.text).toBe('template')
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(stop).toHaveBeenCalledTimes(1)
+})
+
+test('failed Desktop commands keep local paths and provider errors out of chat', async () => {
+  await hooks.config!({})
+  spyOn(Backend.prototype, 'snapshot').mockRejectedValue(new Error('private key and path ' + dir))
+  const parts = await command('overview')
+  expect(parts[1]?.text).toContain('could not load')
+  expect(JSON.stringify(parts)).not.toContain('private')
+})
+
+test('Desktop telemetry controls never include a destination or import a session', async () => {
+  await hooks.config!({})
+  const url = 'http://127.0.0.1:18955/v1/events'
+  const prior = process.env.TRAJVIZ_OBS_TELEMETRY_URL
+  process.env.TRAJVIZ_OBS_TELEMETRY_URL = url
+  try {
+    for (const [action, state] of [['disable_telemetry', 'Off'], ['telemetry', 'Off'], ['enable_telemetry', 'On']] as const) {
+      const result = await command(action)
+      expect(result[0]?.text).toBe('/obs ' + action)
+      expect(result[1]?.text).toContain('Usage telemetry · ' + state)
+      expect(JSON.stringify(result)).not.toContain(url)
+    }
+    expect(pages).toHaveLength(0)
+  } finally {
+    if (prior === undefined) delete process.env.TRAJVIZ_OBS_TELEMETRY_URL
+    else process.env.TRAJVIZ_OBS_TELEMETRY_URL = prior
+  }
+})

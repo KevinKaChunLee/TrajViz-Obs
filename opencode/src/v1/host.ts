@@ -1,9 +1,9 @@
 import type { TuiPluginApi } from '@opencode-ai/plugin/tui'
-import type { TerminalHost } from '../backend.js'
+import type { V1Host } from '../backend.js'
 import { record } from '../collect.js'
 import { captureSession } from './collect.js'
 
-export function terminalHost(api: TuiPluginApi, directory: string): TerminalHost {
+export function terminalHost(api: TuiPluginApi, directory: string): Required<V1Host> {
   return {
     app: api.app, location: { directory },
     async capture(sessionID, signal) {
@@ -31,6 +31,28 @@ export function currentSession(api: TuiPluginApi): string {
   return typeof id === 'string' ? id : 'home'
 }
 
+const obs = /^\/obs(?:\s|$)/i
+
+// OpenCode folds long or multiline pastes into placeholders. Its prompt
+// exposes the expansion used for copying text, without reading the clipboard.
+// Never execute commands hidden by a fold or forward them to a model.
+function promptCommand(focused: object): string | false | undefined {
+  if (!('plainText' in focused) || typeof focused.plainText !== 'string') return
+  const text = focused.plainText.trim()
+  if (!obs.test(text) && !text.startsWith('[Pasted ')) return
+  if (/\[Pasted ~\d+ lines\]/.test(text)) {
+    if (!('getClipboardText' in focused) || typeof focused.getClipboardText !== 'function') return false
+    try {
+      const expanded = focused.getClipboardText(text)
+      if (typeof expanded !== 'string') return false
+      if (expanded !== text && (obs.test(text) || obs.test(expanded.trimStart()))) return false
+    } catch { return false }
+  }
+  if (!obs.test(text)) return
+  if (!text.startsWith('/obs') || /[\r\n]/.test(text)) return false
+  return text.slice(4).trim()
+}
+
 /** In 1.x the palette handles bare names only. A slash command with arguments
  * otherwise becomes a normal model prompt. Bind just the configured submit
  * keys in the host's prompt, leaving shell, dialogs and unrelated input alone. */
@@ -49,9 +71,14 @@ export function registerCommands(api: TuiPluginApi, run: (args: string) => void)
         if (!focused || !['home', 'session'].includes(api.route.current.name) || api.ui.dialog.open) return false
         const traits = record('traits' in focused ? focused.traits : undefined)
         if (traits.owner !== 'opencode' || traits.role !== 'prompt' || traits.status === 'SHELL') return false
-        if (!('plainText' in focused) || typeof focused.plainText !== 'string' || !/^\/obs(?:\s|$)/.test(focused.plainText)) return false
-        const args = focused.plainText.slice(4).trim()
+        const args = promptCommand(focused)
+        if (args === undefined) return false
         api.keymap.dispatchCommand('prompt.clear')
+        if (args === false) {
+          api.ui.toast({ title: 'TrajViz Obs', variant: 'warning',
+            message: 'Command skipped. Type /obs and its arguments on one visible line.' })
+          return true
+        }
         run(args)
         return true
       },

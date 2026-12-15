@@ -1,7 +1,7 @@
 import type { TuiPluginApi, TuiPluginModule } from '@opencode-ai/plugin/tui'
 import type { ScrollBoxRenderable } from '@opentui/core'
 import { useKeyboard, useTerminalDimensions } from '@opentui/solid'
-import { createSignal, For, Show } from 'solid-js'
+import { createEffect, createSignal, For, on, Show } from 'solid-js'
 import { z } from 'zod'
 import { Backend } from '../backend.js'
 import { openDashboard } from '../open-dashboard.js'
@@ -146,9 +146,14 @@ const plugin: TuiPluginModule = {
           <text fg={theme().textMuted}>/obs for details</text>
         </box>}
       </Show>,
-      session_prompt_right: (_ctx, props) => <Show when={status() && selected(props.session_id)}>
-        {snapshot => <text fg={theme().primary}>{statusText(snapshot())}</text>}
-      </Show>,
+      session_prompt_right: (_ctx, props) => {
+        // Opening a saved session need not emit session.idle. A fast initial
+        // turn can also finish before the terminal switches away from home.
+        createEffect(on(() => props.session_id, id => scheduleRefresh(id)))
+        return <Show when={status() && selected(props.session_id)}>
+          {snapshot => <text fg={theme().primary}>{statusText(snapshot())}</text>}
+        </Show>
+      },
     } })
     let refresh: ReturnType<typeof setTimeout> | undefined
     const invalidated = api.event.on('message.updated', e => host?.backend.invalidate(e.properties.info.sessionID))

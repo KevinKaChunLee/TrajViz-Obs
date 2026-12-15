@@ -21,6 +21,7 @@
     "dist/gui-experimental.cjs",
     "dist/tui.js",
     "dist/tui-v1.js",
+    "dist/desktop-v1.js",
     "runtime/bridge/**/*.py",
     "README.md",
     "LICENSE"
@@ -31,7 +32,7 @@
     "prepack": "bun run build",
     "pretypecheck": "bun scripts/package.mjs",
     "pretest": "bun run build",
-    "build": "bun scripts/package.mjs && bun run --bun vite build && bun run --bun vite build --config vite.tui.config.ts && bun run --bun vite build --config vite.tui.config.ts --mode v1"
+    "build": "bun scripts/package.mjs && bun run --bun vite build && bun run --bun vite build --config vite.tui.config.ts && bun run --bun vite build --config vite.tui.config.ts --mode v1 && bun run --bun vite build --config vite.tui.config.ts --mode desktop-v1"
   },
   "dependencies": {
     "@opencode/plugin": "2.2.2",

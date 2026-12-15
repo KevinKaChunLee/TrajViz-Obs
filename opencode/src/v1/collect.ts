@@ -1,10 +1,19 @@
+import type { Message as DesktopMessage } from '@opencode-ai/sdk'
 import type { AssistantMessage, Message, OpencodeClient, Part, Session, ToolPart } from '@opencode-ai/sdk/v2'
 import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { record, validateSource, type NativeSource } from '../collect.js'
 
-type Reader = Pick<OpencodeClient, 'project' | 'session'>
-type Row = { info: Message; parts: Part[] }
+type SessionInfo = Pick<Session, 'id' | 'parentID' | 'workspaceID' | 'projectID' | 'directory' | 'version' | 'model'>
+type Row = { info: Message | DesktopMessage; parts: Part[] }
+// Both 1.x SDKs return the same records, but have different request builders.
+// Keep the connection, directory and authentication provided by the host.
+type ReadResult<T> = Promise<{ data?: T; response: Response }>
+type History = {
+  project(): Promise<string | undefined>
+  get(id: string): ReadResult<SessionInfo>
+  page(id: string, limit: number, before?: string): ReadResult<Row[]>
+}
 const validID = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{1,256}$/.test(value)
 const canonical = (directory: string) => realpath(directory).catch(() => path.resolve(directory))
 
@@ -52,7 +61,7 @@ function messages(rows: Row[], children: Set<string>) {
         model: { ...info.model, id: info.model?.modelID } }
     }
     const reason = info.summary && compactions.get(info.parentID)
-    const model = { id: info.modelID, providerID: info.providerID, variant: info.variant }
+    const model = { id: info.modelID, providerID: info.providerID, variant: 'variant' in info ? info.variant : undefined }
     const error = info.error && failure(info.error)
     const content = parts.map(p => {
       if (p.type === 'tool') return tool(p, children)
@@ -68,11 +77,19 @@ function messages(rows: Row[], children: Set<string>) {
   })
 }
 
-export async function captureSession(client: Reader, sessionID: string, directory: string, signal?: AbortSignal): Promise<NativeSource> {
+export function captureSession(client: Pick<OpencodeClient, 'project' | 'session'>, sessionID: string, directory: string, signal?: AbortSignal) {
+  const options = { signal, throwOnError: false }
+  return readHistory({
+    project: async () => (await client.project.current({ directory }, options)).data?.id,
+    get: id => client.session.get({ directory, sessionID: id }, options),
+    page: (id, limit, before) => client.session.messages({ directory, sessionID: id, limit, before }, options),
+  }, sessionID, directory, signal)
+}
+
+export async function readHistory(history: History, sessionID: string, directory: string, signal?: AbortSignal): Promise<NativeSource> {
   if (!validID(sessionID) || !directory || directory.includes('\0')) throw new Error('Invalid OpenCode session selection.')
   signal?.throwIfAborted()
-  const options = { signal, throwOnError: false }
-  const projectID = (await client.project.current({ directory }, options)).data?.id
+  const projectID = await history.project()
   signal?.throwIfAborted()
   if (!projectID) throw new Error('Could not verify the current OpenCode project.')
   const root = await canonical(directory)
@@ -82,14 +99,13 @@ export async function captureSession(client: Reader, sessionID: string, director
     bytes += Buffer.byteLength(JSON.stringify(value))
     if (bytes > 32 * 1024 * 1024) throw new Error('OpenCode session family exceeds 32 MiB.')
   }
-  async function read(id: string, parent?: Session, depth = 0): Promise<(NativeSource & {host_version: string}) | undefined> {
+  async function read(id: string, parent?: SessionInfo, depth = 0): Promise<(NativeSource & {host_version: string}) | undefined> {
     signal?.throwIfAborted()
     if (seen.has(id)) return
     if (depth > 32) throw new Error('OpenCode session nesting exceeds the supported depth.')
     if (seen.size >= 64) throw new Error('OpenCode session family exceeds 64 sessions.')
     seen.add(id)
-    const params = { sessionID: id, directory }
-    const result = await client.session.get(params, options)
+    const result = await history.get(id)
     signal?.throwIfAborted()
     if (parent && result.response?.status === 404) return
     const session = result.data
@@ -107,7 +123,7 @@ export async function captureSession(client: Reader, sessionID: string, director
     let before: string | undefined
     do {
       signal?.throwIfAborted()
-      const page = await client.session.messages({ ...params, limit: 200, before }, options)
+      const page = await history.page(id, 200, before)
       signal?.throwIfAborted()
       if (parent && page.response?.status === 404) return
       if (!Array.isArray(page.data)) throw new Error('OpenCode did not return the requested message history.')
@@ -127,15 +143,15 @@ export async function captureSession(client: Reader, sessionID: string, director
       if (before) cursors.add(before)
     } while (before)
     const references = new Set<string>()
-    const history = messages(pages.reverse().flat(), references)
+    const records = messages(pages.reverse().flat(), references)
     const children: NativeSource[] = []
     for (const childID of references) {
       const child = await read(childID, session, depth + 1)
       if (child) children.push(child)
     }
-    const model = session.model ?? history.findLast(m => m.type === 'assistant' || m.type === 'user')?.model
+    const model = session.model ?? records.findLast(m => m.type === 'assistant' || m.type === 'user')?.model
     return { source_format: 'opencode_v2', schema_version: 1, host_version: session.version,
-      directory: session.directory, session: { ...session, location: { directory: session.directory }, model }, messages: history, children }
+      directory: session.directory, session: { ...session, location: { directory: session.directory }, model }, messages: records, children }
   }
   const source = await read(sessionID)
   signal?.throwIfAborted()

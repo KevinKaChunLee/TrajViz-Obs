@@ -26,12 +26,12 @@ const sourceIdentity = (file: string, captureSessionID?: string): string => {
   return captureSessionID === undefined ? file : JSON.stringify([file, captureSessionID])
 }
 
-/** The 1.x terminal owns the SDK connection. It must never discover a separate 2.x service. */
-export type TerminalHost = {
+/** The 1.x host owns the SDK connection. It must never discover a separate 2.x service. */
+export type V1Host = {
   app: { version: string }
   location: { directory: string }
   capture(sessionID: string, signal?: AbortSignal): Promise<NativeSource>
-  sessions(limit?: number): Promise<{ id: string; title: string }[]>
+  sessions?(limit?: number): Promise<{ id: string; title: string }[]>
 }
 
 export class Backend {
@@ -56,7 +56,7 @@ export class Backend {
   requestCapture?: (request: { requestID: string; sessionID: string }) => Promise<void>
   progress: (runID: string, text: string) => Promise<void> = async () => {}
   readonly root: string
-  constructor(readonly ctx: Plugin.Context | TerminalHost, readonly options: Options) {
+  constructor(readonly ctx: Plugin.Context | V1Host, readonly options: Options) {
     this.runtime = new Runtime(options, ctx.location.directory, { cacheNamespace: 'capture' in ctx ? 'opencode1' : 'opencode2' })
     this.root = path.join(this.runtime.cache, 'sessions', hash(ctx.location.directory).slice(0, 24))
   }
@@ -81,9 +81,12 @@ export class Backend {
     }
     return { sessionID }
   }
-  get terminalOnly(): boolean { return 'capture' in this.ctx }
+  get isV1(): boolean { return 'capture' in this.ctx }
   private async sessionPage(limit?: number, cursor?: string) {
-    if ('capture' in this.ctx) return { data: await this.ctx.sessions(limit), cursor: { next: undefined } }
+    if ('capture' in this.ctx) {
+      if (!this.ctx.sessions) throw new Error('Only the current session is available in OpenCode 1 Desktop.')
+      return { data: await this.ctx.sessions(limit), cursor: { next: undefined } }
+    }
     const filter = cursor ? { cursor } : { directory: this.ctx.location.directory }
     return this.ctx.session.list({ ...filter, limit: limit ?? 200 } as Parameters<Plugin.Context['session']['list']>[0])
   }

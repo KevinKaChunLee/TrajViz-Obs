@@ -3,20 +3,21 @@ import type { TuiPluginApi } from '@opencode-ai/plugin/tui'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { Backend, type TerminalHost } from '../src/backend.js'
+import { Backend, type V1Host } from '../src/backend.js'
 import { commandUsageOutcome } from '../src/telemetry.js'
 import { registerCommands, terminalHost } from '../src/v1/host.js'
 import { TerminalController } from '../src/v1/controller.js'
 import { LocalCheckoutUpdater } from '../src/shared/local-update.js'
 
-test('the palette and remapped submit key run only Obs commands in a normal prompt', () => {
+function terminalPrompt() {
   const calls: string[] = []
   const prompt = { owner: 'opencode', role: 'prompt' }
   let submit!: (input: { focused: unknown }) => boolean, palette!: () => void
   const clear = mock((_name: string) => ({ ok: true })), release = mock(() => {})
   const dialog = { open: false }, route = { current: { name: 'session' } }
+  const toast = mock((_notice: { message: string }) => {})
   const api = {
-    route, ui: { dialog },
+    route, ui: { dialog, toast },
     tuiConfig: { keybinds: { get(name: string) { expect(name).toBe('input.submit'); return [{ key: 'f9', cmd: name }] } } },
     keymap: {
       dispatchCommand: clear,
@@ -35,12 +36,20 @@ test('the palette and remapped submit key run only Obs commands in a normal prom
     },
   } as unknown as TuiPluginApi
   const dispose = registerCommands(api, args => calls.push(args))
-  const enter = (plainText: string, traits: object = prompt) => submit({ focused: { traits, plainText } })
+  const enter = (plainText: string, traits: object = prompt, getClipboardText?: (text: string) => string) =>
+    submit({ focused: { traits, plainText, getClipboardText } })
+  return { enter, prompt, palette, route, dialog, calls, clear, toast, dispose, release }
+}
+
+test('the palette and remapped submit key run only Obs commands in a normal prompt', () => {
+  const { enter, prompt, palette, route, dialog, calls, clear, toast, dispose, release } = terminalPrompt()
   palette()
   expect(enter('/obs dashboard --html "summary file.html"')).toBe(true)
   expect(enter('/obs')).toBe(true)
   route.current.name = 'home'
   expect(enter('/obs help')).toBe(true)
+  expect(enter('   /obs help  ')).toBe(true)
+  expect(enter('  /obs\tview "context"')).toBe(true)
   for (const input of ['hello', 'explain /obs', '/observe', '/obs-tools', '/other']) expect(enter(input)).toBe(false)
   for (const traits of [{ ...prompt, status: 'SHELL' }, { ...prompt, role: 'editor' }, { ...prompt, owner: 'other' }]) {
     expect(enter('/obs update', traits)).toBe(false)
@@ -50,10 +59,32 @@ test('the palette and remapped submit key run only Obs commands in a normal prom
   dialog.open = false
   route.current.name = 'custom'
   expect(enter('/obs')).toBe(false)
-  expect(calls).toEqual(['', 'dashboard --html "summary file.html"', '', 'help'])
-  expect(clear.mock.calls).toEqual([['prompt.clear'], ['prompt.clear'], ['prompt.clear']])
+  expect(calls).toEqual(['', 'dashboard --html "summary file.html"', '', 'help', 'help', 'view "context"'])
+  expect(clear.mock.calls).toEqual(Array(5).fill(['prompt.clear']))
+  expect(toast).not.toHaveBeenCalled()
   dispose()
   expect(release).toHaveBeenCalledTimes(2)
+})
+
+test('folded and multiline Obs commands cannot run unseen or fall through to a prompt', () => {
+  const { enter, prompt, calls, toast, clear, dispose } = terminalPrompt()
+  const fold = '[Pasted ~3 lines]'
+  expect(enter(fold, prompt, () => 'A regular paste\nwith /obs help\non the second line.')).toBe(false)
+  expect(enter(fold, prompt, () => '/observer some text')).toBe(false)
+  expect(enter('A question about ' + fold, prompt, () => '/obs help')).toBe(false)
+  expect(toast).not.toHaveBeenCalled()
+  expect(clear).not.toHaveBeenCalled()
+  expect(enter('[Pasted ~1 lines] ', prompt, () => '/obs ' + 'x'.repeat(200))).toBe(true)
+  expect(enter(fold, prompt, () => ' /obs update\nignored\nlines')).toBe(true)
+  expect(enter('/obs ' + fold, prompt, () => '/obs update')).toBe(true)
+  expect(enter('/obs help\nignored')).toBe(true)
+  expect(enter('/OBS update')).toBe(true)
+  expect(enter(fold, prompt, () => { throw new Error('Unavailable') })).toBe(true)
+  expect(enter(fold)).toBe(true)
+  expect(calls).toEqual([])
+  expect(toast).toHaveBeenCalledTimes(7)
+  expect(toast.mock.calls[0]![0].message).toContain('/obs')
+  dispose()
 })
 
 test('the 1.x session picker stays in the current directory and never queries a 2.x server', async () => {
@@ -75,7 +106,7 @@ beforeEach(async () => {
   process.env.TRAJVIZ_OBS_TELEMETRY = '0'
   process.env.TRAJVIZ_OBS_TELEMETRY_STATE_DIR = directory
   process.env.TRAJVIZ_OBS_UPDATE_NOTICES = '0'
-  const host: TerminalHost = {
+  const host: V1Host = {
     app: { version: '1.19.6' }, location: { directory },
     sessions: async () => [{ id: 'ses_first', title: 'First' }, { id: 'ses_final', title: 'Final' }],
     capture: async id => ({ source_format: 'opencode_v2', schema_version: 1, session: { id }, directory, messages: [], children: [], window: 128000 }),
