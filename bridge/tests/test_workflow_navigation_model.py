@@ -228,6 +228,16 @@ def test_navigation_labels_only_use_assistant_text_and_recorded_session_titles(t
     assert "private" not in json.dumps(data)
 
 
+@pytest.mark.parametrize(("text", "expected"), [
+    ("a" * 100, "a" * 100),
+    ("a" * 90 + " complete the review", "a" * 90 + " complete…"),
+    ("测试" * 60, "测试" * 49 + "测…"),
+])
+def test_step_preview_only_marks_truncated_text(text, expected):
+    step = {"parts": [{"type": "text", "text": text}]}
+    assert workflow_navigation_model._assistant_label(step) == expected
+
+
 def test_tool_previews_do_not_echo_malformed_names_or_statuses(tmp_path):
     pending = _call("first", "", tool="bash")
     pending["state"]["status"] = "pending"

@@ -128,11 +128,12 @@ A missing or ambiguous baseline makes the comparison unavailable; it does not me
 
 ### Follow an agent call in Workflow
 
-**Trace navigation** shows the agent call path, the trace step number, and the current position within that agent. In the step preview, select a child under **Step into** to follow that specific delegation. Each call has its own button, including repeated calls to the same agent. **Step over** stays within the current agent. **Step out** returns to the recorded parent step and highlights the calling tool.
+In **Workflow**, the **Agents** tree shows the session hierarchy and the number of visible assistant steps in each session. Narrow screens use the **Agent** menu. Select an agent to open its first visible assistant step, or a user step if there are no visible assistant steps. Empty sessions and steps outside the Workflow display limit are identified separately.
 
-The **Agents** tree shows each verified session, its nested sub-agents, and its visible assistant step count. Select an agent to open its first visible assistant step, or a recorded user step if no assistant step is visible. Choose a step in the **Step timeline**. The preview shows the assistant text and the first three tool names and recorded states, grouping matching calls. Open **Inspect step** for arguments and output. Use the arrow keys to browse rows and Enter to open a selection. Narrow layouts provide the **Agent** picker. Agents with no visible steps show whether their history is empty or outside the Workflow step limit. If you entered an agent directly and it has several possible callers, use **Return to call** to choose a caller before using **Step out**. The step number on **Step out** identifies the destination. On steps without delegations, **Called from** also shows the parent task when the path is known.
-
-Step controls keep the navigator in view. **Inspect step** moves to the selected step’s details. The detail pane has a **Back to trace navigation** button. **Captured request** opens the verified request in Prompt Evolution, and **Mark step** saves a return point in the current trace.
+1. Choose a step in the **Step timeline**. You can also use the arrow keys and Enter. The preview shows an excerpt of the first assistant text and up to three tool calls grouped by name and status. For example, `bash +1` means the step includes a second tool call. **Completed** describes a tool invocation. Check its output for the test result.
+2. Under **Step into**, select a delegation. **Step over** advances within the same agent. **Step out** returns to the numbered parent step and highlights the original call. Repeated delegations to one agent in a single step have separate call numbers.
+3. When you open a shared session directly, use **Return to call** to choose a caller. The timeline covers the whole session. The chosen path stays with you through nested calls. **Mark step** saves the step, call path and highlighted delegation. **Go to mark** restores them, even from another visit to the same step.
+4. **Inspect step** opens the arguments and output. **Back to trace navigation** keeps the same step selected. When a verified request is available, **Captured request** opens it in Prompt Evolution.
 
 ### Read the evolution chart
 

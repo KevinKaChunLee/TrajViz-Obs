@@ -76,6 +76,7 @@ NAVIGATION_CSS = """
 .obs-trace-agents {
   flex: 0 0 clamp(226px, 26%, 310px); background: var(--trace-soft); border-right: 1px solid var(--trace-border);
 }
+.obs-trace-body:has([data-field="chooseStep"]) .obs-trace-agents { max-height: 345px; }
 .obs-trace-content {
   display: grid; flex: 1; min-width: 0; grid-template-columns: minmax(0,1.08fr) minmax(0,1fr);
   align-content: stretch;
@@ -127,6 +128,9 @@ NAVIGATION_CSS = """
 }
 .obs-trace-nav .obs-agent-avatar > .obs-trace-icon { color: var(--identity); width: 17px; height: 17px; }
 .obs-trace-nav .obs-trace-steps { padding-inline: 11px; }
+.obs-trace-nav .obs-agent-name {
+  white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
 .obs-trace-nav button.obs-step-row { position: relative; min-height: 58px; gap: 12px; }
 .obs-trace-nav .obs-step-row .obs-step-summary { color: inherit; }
 .obs-trace-nav .obs-step-meta {
@@ -224,7 +228,6 @@ NAVIGATION_CSS = """
 .obs-trace-nav .obs-trace-path .obs-trace-icon { width: 14px; height: 14px; }
 .obs-content-medium .obs-trace-nav .obs-trace-return { flex-wrap: wrap; }
 .obs-content-medium .obs-trace-nav .obs-agent-row { padding-inline: 4px; gap: 6px; }
-.obs-content-medium .obs-trace-nav .obs-agent-name,
 .obs-content-medium:not(.obs-content-narrow) .obs-trace-nav .obs-step-summary {
   white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
 }
@@ -364,7 +367,6 @@ NAVIGATION_JS = r"""(root) => {
   let path = [];
   let mark = null;
   let returnedCall = null;
-  let callerChoice = "";
   let queued = false;
 
   const recordAt = position => trace?.steps[position] ?? trace?.user_steps?.[position];
@@ -377,9 +379,19 @@ NAVIGATION_JS = r"""(root) => {
     return label && label !== session ? label : local("subagent");
   };
   const stepNumber = position => local("step") + " #" + position;
+  function stepSummary(step) {
+    const count = step.children.length;
+    const kind = count ? local(count === 1 ? "singleCall" : "parallel")
+      : step.tool_count ? local(step.tool_count === 1 ? "tool" : "tools") : local("response");
+    const detail = count ? kind + " · " + count
+      : (step.tools?.[0]?.name || kind) + (step.tool_count > 1 ? " +" + (step.tool_count - 1) : "");
+    const preview = step.label || (count === 1 && step.children[0].label) || detail;
+    return {preview, detail};
+  }
+
   const stepLabel = position => {
-    const label = trace.steps[position]?.label;
-    return stepNumber(position) + (label ? " · " + label : "");
+    const step = trace.steps[position];
+    return stepNumber(position) + (step ? " · " + stepSummary(step).preview : "");
   };
   const hashIndex = () => {
     const match = browser.location.hash.match(/^#step-(\d+)$/);
@@ -390,6 +402,24 @@ NAVIGATION_JS = r"""(root) => {
     const parent = trace.steps[caller.step];
     if (!parent?.children.some(link => link.session === child && link.call === caller.call)) return null;
     return {step: parent.id, child, call: caller.call};
+  }
+
+  // Use the same call number in the parent, the picker, the path and the return control.
+  function callSuffix(parent, link) {
+    if (!link?.session || !parent.children.some(other =>
+      other !== link && other.session === link.session)) return "";
+    return " · " + local("call") + " " + (parent.children.indexOf(link) + 1);
+  }
+
+  function edgeSuffix(edge) {
+    const parent = trace.steps[indexById.get(edge.step)];
+    return callSuffix(parent, parent.children.find(link =>
+      link.session === edge.child && link.call === edge.call));
+  }
+
+  function samePath(left, right) {
+    return left.length === right.length && left.every((edge, i) =>
+      edge.step === right[i].step && edge.child === right[i].child && edge.call === right[i].call);
   }
 
   function knownPath(session) {
@@ -427,11 +457,9 @@ NAVIGATION_JS = r"""(root) => {
   function select(position, savedPath) {
     const step = recordAt(position);
     if (!step) return false;
-    path = restorePath(step.session, savedPath ?? (currentSession() === step.session ? path : []));
-    if (recordAt(index)?.id !== step.id) {
-      if (currentSession() !== step.session) callerChoice = "";
-      returnedCall = null;
-    }
+    const next = restorePath(step.session, savedPath ?? (currentSession() === step.session ? path : []));
+    if (recordAt(index)?.id !== step.id || !samePath(path, next)) returnedCall = null;
+    path = next;
     index = position;
     agentOnly = untrackedIndex = null;
     return true;
@@ -440,7 +468,6 @@ NAVIGATION_JS = r"""(root) => {
   function selectAgentWithoutStep(session, savedPath) {
     path = restorePath(session, savedPath);
     index = untrackedIndex = returnedCall = null;
-    callerChoice = "";
     agentOnly = session;
   }
 
@@ -454,9 +481,21 @@ NAVIGATION_JS = r"""(root) => {
     }
   }
 
+  function validReturn(step, call) {
+    return call && step?.children.some(link => link.session && link.call === call) ? call : null;
+  }
+
+  function chooseCaller(sessionId, caller) {
+    // Only the form uses an ordinal. Nested navigation, marks and history need the exact call.
+    const edge = caller && callerEdge(sessionId, caller);
+    path = restorePath(sessionId, edge ? [{...edge, chosen: true}] : []);
+    remember();
+    render();
+  }
+
   function openStep(position, targetPath, options, call) {
     if (typeof browser.tvGotoWorkflowStep !== "function" || !select(position, targetPath)) return;
-    if (call !== undefined) returnedCall = call;
+    if (call !== undefined) returnedCall = validReturn(current(), call);
     browser.tvGotoWorkflowStep(position, options ?? {navigatorAction: "step"});
     remember();
     render();
@@ -496,8 +535,7 @@ NAVIGATION_JS = r"""(root) => {
     }
     const context = saved?.root === trace.root && saved.step === step.id ? saved.path : undefined;
     select(native, context);
-    if (context) returnedCall = current()?.children.some(link => link.call === saved.returnedCall)
-      ? saved.returnedCall : null;
+    if (context) returnedCall = validReturn(current(), saved.returnedCall);
     remember();
     render();
   }
@@ -598,6 +636,14 @@ NAVIGATION_JS = r"""(root) => {
     const controls = [...list.querySelectorAll("button:not(:disabled)")];
     const selected = controls.find(row => row.hasAttribute("aria-current")) ?? controls[0];
     for (const row of controls) row.tabIndex = row === selected ? 0 : -1;
+    let tabStop = selected;
+    const setTabStop = row => {
+      if (!row || row === tabStop) return;
+      if (tabStop) tabStop.tabIndex = -1;
+      row.tabIndex = 0;
+      tabStop = row;
+    };
+    list.addEventListener("focusin", event => setTabStop(event.target.closest("button")));
     list.onkeydown = event => {
       const row = event.target.closest("button");
       const index = controls.indexOf(row);
@@ -605,11 +651,13 @@ NAVIGATION_JS = r"""(root) => {
       const target = {ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: controls.length - 1}[event.key];
       if (target === undefined) return;
       event.preventDefault();
-      controls[Math.max(0, Math.min(target, controls.length - 1))].focus({preventScroll: true});
-      revealRow(list, document.activeElement);
+      const next = controls[Math.max(0, Math.min(target, controls.length - 1))];
+      setTabStop(next);
+      next.focus({preventScroll: true});
+      revealRow(list, next);
     };
     if (selected) browser.requestAnimationFrame(() => {
-      if (selected.isConnected) revealRow(list, selected);
+      if (tabStop?.isConnected) revealRow(list, tabStop);
     });
   }
 
@@ -620,7 +668,7 @@ NAVIGATION_JS = r"""(root) => {
     list.scrollTop += box.top < start ? box.top - start : Math.max(0, box.bottom - bounds.bottom);
   }
 
-  function stepList(steps, jumpAvailable) {
+  function stepList(steps, jumpAvailable, markedHere) {
     const list = element("div", "", "obs-trace-steps");
     list.setAttribute("role", "group");
     list.setAttribute("aria-label", local("chooseStep"));
@@ -635,22 +683,15 @@ NAVIGATION_JS = r"""(root) => {
       row.disabled = !jumpAvailable;
       row.onclick = () => openStep(value);
       if (value === index) row.setAttribute("aria-current", "step");
-      const count = step.children.length;
-      const kind = count ? local(count === 1 ? "singleCall" : "parallel")
-        : step.tool_count ? local(step.tool_count === 1 ? "tool" : "tools") : local("response");
-      const detail = count ? kind + " · " + count
-        : step.tool_count ? step.tools?.[0]?.name || kind : kind;
-      const preview = step.label || step.children[0]?.label || detail;
+      const {preview, detail} = stepSummary(step);
       const label = element("span", "", "obs-step-name");
       label.append(element("span", preview, "obs-step-summary"));
-      if (preview !== detail) {
-        const meta = element("span", detail, "obs-step-meta");
-        if (step.tool_count > 1 && !count) meta.append(" +" + (step.tool_count - 1));
-        label.append(meta);
-      }
+      if (preview !== detail) label.append(element("span", detail, "obs-step-meta"));
       row.title = stepNumber(value) + " · " + preview;
       row.append(element("span", "#" + value, "obs-step-index"), label);
-      if (mark?.step === step.id) row.append(glyph("mark"));
+      if (mark?.step === step.id && (value === index ? markedHere : samePath(mark.path, path))) {
+        row.append(glyph("mark"));
+      }
       list.append(row);
     }
     bindRowKeys(list);
@@ -706,9 +747,9 @@ NAVIGATION_JS = r"""(root) => {
     const children = step.children;
     children.forEach((child, offset) => {
       const name = child.session ? sessionLabel(child.session) : child.label || local("subagent");
-      const repeated = children.some(other => other !== child &&
-        (child.session ? child.session === other.session : other.label === name));
-      const suffix = repeated ? " · " + local("call") + " " + (offset + 1) : "";
+      const suffix = child.session ? callSuffix(step, child)
+        : children.some(other => other !== child && other.label === name)
+          ? " · " + local("call") + " " + (offset + 1) : "";
       const reason = child.session ? "" : " · " + local(labels[child.status] ? child.status : "unavailable");
       const label = name + suffix + reason;
       const link = button(label, () => openAgent(child.session,
@@ -795,7 +836,12 @@ NAVIGATION_JS = r"""(root) => {
       return field;
     };
     const commitRender = () => {
-      browser.requestAnimationFrame(updateStepDetails);
+      browser.requestAnimationFrame(() => {
+        updateStepDetails();
+        const returned = content.querySelector(".obs-trace-return");
+        const preview = returned?.closest(".obs-trace-preview");
+        if (preview && !preview.contains(document.activeElement)) revealRow(preview, returned);
+      });
       if (!focused) return;
       const nextFocus = panel.querySelector('[data-control="' + focused + '"]:not(:disabled)')
         ?? panel.querySelector('.obs-step-row[aria-current]:not(:disabled)')
@@ -825,7 +871,7 @@ NAVIGATION_JS = r"""(root) => {
       }
       path.forEach((edge, offset) => {
         const caller = indexById.get(edge.step);
-        breadcrumbs.push(button(sessionLabel(trace.steps[caller].session) + " #" + caller,
+        breadcrumbs.push(button(sessionLabel(trace.steps[caller].session) + " #" + caller + edgeSuffix(edge),
           () => openStep(caller, path.slice(0, offset), undefined, edge.call), jumpAvailable, "path-" + offset),
         separator("›"));
       });
@@ -836,21 +882,23 @@ NAVIGATION_JS = r"""(root) => {
     pathControl.replaceChildren(...breadcrumbs);
 
     const entered = path.at(-1);
-    const caller = session.callers[Number(callerChoice) - 1];
-    const selectedCaller = entered ? indexById.get(entered.step) : caller?.step;
-    const outText = local("out") + (Number.isInteger(selectedCaller) ? " · #" + selectedCaller : "");
-    const out = button(outText, () => openStep(selectedCaller, entered ? path.slice(0, -1) : [],
-      undefined, entered?.call ?? caller?.call), jumpAvailable && Number.isInteger(selectedCaller), "out");
+    const selectedCaller = entered && indexById.get(entered.step);
+    const destination = entered ? " · #" + selectedCaller + edgeSuffix(entered) : "";
+    const out = button(local("out") + destination, () => openStep(selectedCaller, path.slice(0, -1),
+      undefined, entered.call), jumpAvailable && Number.isInteger(selectedCaller), "out");
     const inspect = button(local("inspect"), () => openStep(index, undefined, {navigatorAction: "inspect"}),
       jumpAvailable && Number.isInteger(index), "inspect");
-    const callerPicker = !entered && session.callers.length && (session.shared || session.uncertain_caller)
-      ? picker("chooseCaller", session.callers.map((entry, callerIndex) => {
+    const canChoose = !entered || entered.chosen;
+    const chosen = entered?.chosen ? session.callers.findIndex(entry =>
+      entry.step === selectedCaller && entry.call === entered.call) : -1;
+    const callerPicker = canChoose && session.callers.length && (session.shared || session.uncertain_caller)
+      ? picker("chooseCaller", session.callers.map((entry, offset) => {
         const parent = trace.steps[entry.step];
-        const repeatedStep = session.callers.some(other => other !== entry && other.step === entry.step);
-        const number = repeatedStep ? " · " + local("call") + " " +
-          (parent.children.findIndex(child => child.call === entry.call) + 1) : "";
-        return {value: callerIndex + 1, label: sessionLabel(parent.session) + " · " + stepLabel(entry.step) + number};
-      }), callerChoice, value => { callerChoice = value; render(); }) : null;
+        const link = parent.children.find(child => child.session === sessionId && child.call === entry.call);
+        const label = sessionLabel(parent.session) + " · " + stepNumber(entry.step) + callSuffix(parent, link);
+        return {value: offset + 1, label: label + (parent.label ? " · " + parent.label : "")};
+      }), chosen < 0 ? "" : String(chosen + 1), value => chooseCaller(sessionId, session.callers[Number(value) - 1]))
+      : null;
     const notices = [];
     if (session.steps_beyond_limit === 1) {
       notices.push(local("oneStepBeyondLimit"));
@@ -858,8 +906,10 @@ NAVIGATION_JS = r"""(root) => {
       notices.push(local("outsideStepLimit").replace("{count}", String(session.steps_beyond_limit)));
     }
     if (session.shared && !step) notices.push(local("shared"));
-    if (!entered && session.uncertain_caller) notices.push(local("uncertainCaller"));
-    if (sessionId && sessionId !== trace.root && !session.callers.length) notices.push(local("missingCaller"));
+    if (canChoose && session.uncertain_caller) notices.push(local("uncertainCaller"));
+    if (sessionId && sessionId !== trace.root && !session.callers.length && !session.uncertain_caller) {
+      notices.push(local("missingCaller"));
+    }
     const showNotices = () => {
       if (notices.length) content.append(element("p", notices.join(" · "), "obs-trace-muted obs-trace-notice"));
     };
@@ -892,7 +942,8 @@ NAVIGATION_JS = r"""(root) => {
 
     const children = step.children;
     const hasMark = mark && indexById.has(mark.step);
-    const markedHere = Boolean(hasMark && mark.step === step.id);
+    const markedHere = Boolean(hasMark && mark.step === step.id && samePath(mark.path, path)
+      && (!mark.returnedCall || mark.returnedCall === returnedCall));
 
     const toolbar = element("div", "", "obs-trace-toolbar");
     const actionGroup = (key, className = "") => {
@@ -918,12 +969,12 @@ NAVIGATION_JS = r"""(root) => {
     }
     const bookmarks = actionGroup("bookmarks", "obs-trace-bookmarks");
     const marker = button(local(markedHere ? "clear" : "mark"), () => {
-      mark = markedHere ? null : {step: step.id, path: [...path]};
+      mark = markedHere ? null : {step: step.id, path: [...path], returnedCall};
       render();
     }, true, "mark");
     marker.setAttribute("aria-pressed", String(markedHere));
     if (hasMark && !markedHere) bookmarks.append(button(local("marked") + " #" + indexById.get(mark.step),
-      () => openStep(indexById.get(mark.step), mark.path),
+      () => openStep(indexById.get(mark.step), mark.path, undefined, mark.returnedCall),
       jumpAvailable && hasMark, "marked"));
     toolbar.append(stepping, bookmarks, inspection);
 
@@ -943,14 +994,14 @@ NAVIGATION_JS = r"""(root) => {
     }
 
     showToolPreviews(preview, step);
-    if (children.length) showDelegations(preview, step, sessionLabel, agentNumbers, jumpAvailable);
     if (callerPicker) preview.append(callerPicker);
-    if (!children.length && entered && Number.isInteger(selectedCaller)) {
+    if (children.length) showDelegations(preview, step, sessionLabel, agentNumbers, jumpAvailable);
+    if (!children.length && entered && !callerPicker) {
       const source = trace.steps[selectedCaller];
       const origin = element("div", "", "obs-trace-links");
       const label = element("span", local("calledFrom"));
       label.prepend(glyph("out"));
-      const jump = button(sessionLabel(source.session) + " · #" + selectedCaller, () => out.click(),
+      const jump = button(sessionLabel(source.session) + destination, () => out.click(),
         jumpAvailable, "origin");
       const context = jump.firstElementChild;
       if (source.label) context.append(element("span", source.label, "obs-step-meta"));
@@ -966,7 +1017,7 @@ NAVIGATION_JS = r"""(root) => {
     }
     const oldList = content.querySelector(".obs-trace-steps");
     const scroll = oldList?.dataset.session === sessionId ? oldList.scrollTop : 0;
-    const list = stepList(steps, jumpAvailable);
+    const list = stepList(steps, jumpAvailable, markedHere);
     list.dataset.session = sessionId;
     content.replaceChildren(targets, list, preview);
     list.scrollTop = scroll;
@@ -1008,8 +1059,6 @@ NAVIGATION_JS = r"""(root) => {
     const sameRun = oldRoot === trace.root;
     const retained = sameRun ? indexById.get(oldId) : undefined;
     const saved = browser.history.state?.obsTraceLocation;
-    // A new payload can reorder calls, invalidating the caller picker’s numeric value.
-    callerChoice = "";
     if (!sameRun) {
       path = [];
       mark = null;
@@ -1026,7 +1075,12 @@ NAVIGATION_JS = r"""(root) => {
       }
     }
     const call = Number.isInteger(retained) ? oldReturnedCall : savedPath ? saved.returnedCall : null;
-    returnedCall = current()?.children.some(link => link.call === call) ? call : null;
+    returnedCall = validReturn(current(), call);
+    if (mark) {
+      const markedStep = trace.steps[indexById.get(mark.step)];
+      if (!markedStep || !samePath(mark.path, restorePath(markedStep.session, mark.path))
+          || mark.returnedCall !== validReturn(markedStep, mark.returnedCall)) mark = null;
+    }
     panel?.remove();
     panel = element("div", "", "obs-trace-nav");
     panel.setAttribute("role", "group");

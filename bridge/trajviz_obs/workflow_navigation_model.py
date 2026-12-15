@@ -69,7 +69,12 @@ def _assistant_label(step: dict) -> str:
         if part.get("type") == "text" and not part.get("synthetic"):
             text = _identity(part.get("text")).strip()
             if text:
-                return " ".join(text.split())[:100]
+                label = " ".join(text.split())
+                if len(label) <= 100:
+                    return label
+                # Keep the preview compact without presenting a fragment as a complete message.
+                split = label.rfind(" ", 75, 100)
+                return label[:split if split >= 0 else 99].rstrip() + "…"
     return ""
 
 
