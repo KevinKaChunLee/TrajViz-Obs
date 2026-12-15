@@ -485,6 +485,12 @@ def configure_insight(app: gr.Blocks, *, dark: bool = False, inline_plotly: bool
     mount_workflow_navigation(app)
     mount_workflow_details(app)
     mount_paired_experiments(app, ab_study)
+    # Python 3.14's wraps can lose postponed annotations. Gradio needs the
+    # native request hint on the final wrapper to register this browser's run.
+    for entry in app.fns.values():
+        if getattr(entry.fn, "__name__", "") == "_do_load":
+            entry.fn.__annotations__ = get_type_hints(inspect.unwrap(entry.fn))
+
     original = upload.prepare_html_export
     exports = [entry for entry in app.fns.values() if entry.fn is original]
     if not exports:
@@ -587,7 +593,6 @@ def _scope_gantt_hover(app: gr.Blocks) -> None:
     def change_axis(axis_mode, steps, dark):
         return mark_missing(build(axis_mode, steps, dark), steps)
 
-    load.__annotations__ = get_type_hints(original_load)  # Retain Gradio's typed request injection.
     loader.fn = load
     axis.fn = change_axis
 
