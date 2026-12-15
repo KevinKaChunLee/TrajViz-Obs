@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Support OpenCode 1.x alongside 2.x. Use `tui.json` for the 1.x terminal and `opencode.json` for its Desktop chat commands. Both open the local session dashboard.
+- Restore Workflow step details and Prompt Evolution on Python 3.14 when Gradio loads a saved session.
+
 - Add quiet version notices across the coding agent adapters, using native package notices where available and checking supported checkouts when you use Obs. Pi can now wait for an active response to finish before reloading after an update. OpenCode reports whether a rebuilt local adapter is active in its server and interface.
 
 - Upgrade the default analysis engine to TrajViz 0.7.1: 37 single-run views, 54 JSON Schema files (schema version 2), and the built-in Prompt Evolution / `prompt_construction` view. Private component sidecars remain separate and excluded from ordinary session exports; their dashboard tab is now named Captured components. DevEco supports a bounded `view prompt_construction --request-id <id>` selector.

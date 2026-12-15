@@ -149,6 +149,23 @@ def _loaded_run(block, path, session_id=None):
     return next(value for value in values.values() if isinstance(value, tv.Trajectory))
 
 
+def test_gradio_injects_browser_session_into_wrapped_loader(fixture_session):
+    from agent_trajviz.insight.ui.shared import drop_latest_run, is_latest_run
+    from gradio.helpers import special_args
+
+    loader = _loader(build_preloaded_insight(str(fixture_session)))
+    request = gradio.Request(session_hash="dashboard-browser")
+    # Calling loader.fn(request=...) directly bypasses Gradio's annotation lookup.
+    args, *_ = special_args(loader.fn, inputs=[str(fixture_session), False, "", None], request=request)
+    try:
+        loaded = loader.fn(*args)
+        run = next(value for value in loaded.values() if isinstance(value, tv.Trajectory))
+        assert is_latest_run(request.session_hash, run)
+        assert not is_latest_run("other-browser", run)
+    finally:
+        drop_latest_run(request.session_hash)
+
+
 @pytest.mark.parametrize(("tokens", "expected"), [
     ({"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
      ("0", "0", "0", "0", "0", "0")),

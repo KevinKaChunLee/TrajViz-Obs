@@ -16,12 +16,13 @@ const LONG_TIMEOUT = 600_000
 const EMPTY = 'Nothing to analyze yet: this session has no assistant steps. Run /obs after the first turn.'
 const TABS: Record<string, string> = { issues: 'issues', health: 'health', patterns: 'hotspots', agents: 'agents', context: 'context_pressure', timeline: 'workflow' }
 
-export const HELP_TEXT = [
-  '/obs [subcommand] [options] · TrajViz for OpenCode 2',
+const helpText = (isV1: boolean) => [
+  `/obs [subcommand] [options] · TrajViz for OpenCode ${isV1 ? '1 terminal' : '2'}`,
   'Session commands accept --session <id|prefix|path>. Diagnostics run locally without model calls.',
   'Captured sessions: sessions --session PATH lists IDs; add --session-id ID to a session command.',
   'Look',
-  '  overview (default) · quick health summary    pane | pane close · live seven-tab panel',
+  isV1 ? '  overview (default) · seven-tab summary    pane | pane close · live session sidebar'
+    : '  overview (default) · quick health summary    pane | pane close · live seven-tab panel',
   '  issues | health | patterns | agents | context | timeline · diagnostic views',
   '  view [<id>] [k=v]... [--limit 1–500] [--offset N] [--json] · catalog or one view',
   'Export',
@@ -36,13 +37,13 @@ export const HELP_TEXT = [
   '  compare <session|path> [--anchor-patch P] [--fuzzy-commands] [--reverse]',
   '  scorecard <b> [<c>...] [--fuzzy-commands] [--labels a,b] [--no-self]',
   '  labels <sidecar> [<other>]    converge-cli [--] <arguments>',
-  'Models · on request, with a call preview and cancellation',
+  isV1 ? 'Models · requires llm=env and a configured provider' : 'Models · on request, with a call preview and cancellation',
   '  analyze [question]    fixes [--limit N]',
   '  label [-o PATH] [--assistant-only] [--model M] [--max-steps N]',
   '    --taxonomy PATH --user-phase TAG --user-action TAG --max-content-chars N --max-tokens N',
   '    --delay SEC spaces label calls. --max-tokens and --temperature require llm=env.',
   'Setup',
-  '  update [--check] · check or update this host-managed package in the native UI',
+  isV1 ? '  update [--check] · check or update the local checkout' : '  update [--check] · check or update this host-managed package in the native UI',
   '  setup [--extras all|none|charts,app] [--source S]    doctor    sessions [1–500]',
   '  telemetry · local usage telemetry delivery status',
   '  telemetry_destination [URL [--use-launch-token] | default] · show or set the collector',
@@ -88,7 +89,7 @@ function attributionText(doc: Doc): string {
 
 const COLLECT_HELP = [
   'Usage: /obs collect opencode <session-id|prefix> [output-file|-]',
-  'Exports complete OpenCode 2 history and confirmed subagents through the connected server API.',
+  'Exports complete OpenCode history and confirmed subagents through the connected server API.',
   'The default file is native-export.json in this session’s obs artifact folder.',
   'Use - for inline JSON (display capped at 64 KiB; the complete source remains available as a file).',
   'Other collectors: /obs collect cursor --help; /obs collect codearts --help.',
@@ -138,7 +139,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     return { text: `${doc.text ?? `${label}: ${doc.path}${doc.bytes === undefined ? '' : ` (${doc.bytes.toLocaleString()} bytes)`}`}${doc.note ? `\n${doc.note}` : ''}`, path: doc.path, data: doc, ...session }
   }
 
-  if (sub === 'help') return { text: HELP_TEXT }
+  if (sub === 'help') return { text: helpText(backend.isV1) }
   if (sub === 'update') return rejected('Run /obs update or /obs update --check in the OpenCode terminal or Desktop UI. The server RPC and agent-facing read-only tool cannot update installations. Local checkouts require git pull --ff-only, bun install --frozen-lockfile, and bun run build in their opencode directory, then plugin reload.')
   if (sub === 'telemetry') return { text: await usageDeliveryStatus(backend.runtime, signal) }
   if (sub === 'telemetry_destination') {
@@ -216,7 +217,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
         const doc = await run<Written>(args)
         return result(doc, 'Standalone HTML dashboard written', target)
       }
-      if (source.native) {
+      if (source.native && !backend.isV1) {
         const explorer = promptExplorerArgs(source.sessionID)
         if (explorer.length) args.push(...explorer, '--prompt-live-source', await backend.promptSource(source))
       }
@@ -229,7 +230,12 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     if (effectivePort) args.push('--port', String(effectivePort))
     const server = await backend.serve(sub, args, signal, target)
     const stop = `/obs ${sub} stop${sub === 'dashboard' && selector ? ` ${quoteOption('session', selector)}${captureSessionID === undefined ? '' : ` ${quoteOption('session-id', captureSessionID)}`}` : ''}`
-    return { text: `${sub === 'dashboard' ? 'Session' : 'Converge'} dashboard: ${server.url}${server.preloaded === false ? '\nSession preload was unavailable; upload /obs bundle in the dashboard.' : ''}\n${stop} closes it. For a remote server, forward this localhost port to your machine.`, url: server.url, sessionID: target }
+    const forwarding = backend.isV1 ? '' : ' For a remote server, forward this localhost port to your machine.'
+    const warning = server.preloaded === false ? '\nSession preload was unavailable. Upload an /obs bundle in the dashboard.' : ''
+    return {
+      text: `${sub === 'dashboard' ? 'Session' : 'Converge'} dashboard: ${server.url}${warning}\n${stop} closes it.${forwarding}`,
+      url: server.url, preloaded: server.preloaded, sessionID: target,
+    }
   }
   if (sub === 'compare' || sub === 'scorecard') {
     if (!positional.length || (sub === 'compare' && positional.length !== 1)) return rejected(`Usage: /obs ${sub} <session|path>${sub === 'scorecard' ? ' [<session|path>...]' : ''}`)
@@ -267,7 +273,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
   if (sub === 'setup') {
     const extras = parseExtras(flags.extras), source = flags.source
     if (!extras || source === true || (typeof source === 'string' && !source.trim())) return rejected('Usage: /obs setup [--extras all|none|charts,app] [--source <requirement|path>]')
-    const runtime = source === undefined ? backend.runtime : new Runtime({ ...backend.options, trajvizSource: source }, backend.ctx.location.directory)
+    const runtime = source === undefined ? backend.runtime : new Runtime({ ...backend.options, cacheRoot: backend.runtime.cache, trajvizSource: source }, backend.ctx.location.directory)
     try {
       const env = await runtime.ready(extras, signal)
       return { text: `TrajViz ready: ${env.python}\nSource: ${env.source}\nExtras: ${env.extras.join(', ') || 'none'}${source !== undefined && source !== backend.options.trajvizSource ? '\nThis source applies to setup only; set trajvizSource in plugin options to keep it.' : ''}` }
@@ -275,7 +281,8 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
   }
   if (sub === 'doctor') {
     const doc = await run<Doc>(['doctor', '--cwd', backend.ctx.location.directory], 120_000)
-    return { text: `obs doctor\n${json(doc)}\nModel mode: ${backend.options.llm ?? 'session'}; OpenCode 2.2.2 plugin contract`, data: doc }
+    const host = backend.isV1 ? `OpenCode ${backend.ctx.app.version} terminal` : 'OpenCode 2.2.2 plugin contract'
+    return { text: `obs doctor\n${json(doc)}\nModel mode: ${backend.options.llm ?? (backend.isV1 ? 'off' : 'session')}; ${host}`, data: doc }
   }
   return { text: 'Unknown command. /obs help lists the supported commands.' }
 }

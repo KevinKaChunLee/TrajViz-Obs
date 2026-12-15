@@ -13,6 +13,7 @@ import { agentFailureTone, healthRowTone, healthStatusLabel, metricTone, resultF
 import { TerminalCharts, TerminalText, terminalPalette } from './tui-charts.js'
 import { updatePlugin } from './update.js'
 import { UpdateNotices } from './update-notice.js'
+import { openDashboard } from './open-dashboard.js'
 import type { UpdateNoticeState } from './shared/update-notice.js'
 import type { EmptySnapshot, Snapshot } from './types.js'
 
@@ -202,15 +203,7 @@ export function setup(context: Plugin.Context): () => void {
     } catch (error) { notice(errorText(error), true) }
   }
 
-  async function openURL(value: string): Promise<void> {
-    try {
-      const url = new URL(value)
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('Only HTTP dashboard URLs can be opened.')
-      const command = process.platform === 'darwin' ? ['open', url.href] : process.platform === 'win32' ? ['rundll32.exe', 'url.dll,FileProtocolHandler', url.href] : ['xdg-open', url.href]
-      const child = Bun.spawn(command, { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' })
-      if (await child.exited) notice(`Open this URL in your browser: ${url.href}`)
-    } catch (error) { notice(`Browser unavailable: ${errorText(error)}. URL: ${value}`, true) }
-  }
+  const openURL = (value: string) => openDashboard(value, notice)
 
   const palette = () => terminalPalette(context.theme)
   const Action = (props: { label: string; run(): void }): ReturnType<typeof Text> => <text fg={palette().tone('info')} onMouseDown={props.run}>{`[${props.label}]`}</text>

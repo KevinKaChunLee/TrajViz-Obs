@@ -3,24 +3,22 @@
 [![Checks](https://github.com/rshu/TrajViz-Obs/actions/workflows/checks.yml/badge.svg?branch=main&event=push)](https://github.com/rshu/TrajViz-Obs/actions/workflows/checks.yml)
 [![Claude Code supported](https://img.shields.io/badge/Claude_Code-supported-D97757)](#claude-code)
 [![Pi supported](https://img.shields.io/badge/Pi-supported-8B5CF6)](#pi)
-[![OpenCode 2 supported](https://img.shields.io/badge/OpenCode_2-supported-3B82F6)](#opencode-2-terminal-and-desktop)
+[![OpenCode 1 and 2 supported](https://img.shields.io/badge/OpenCode_1_%26_2-supported-3B82F6)](#opencode)
 [![DevEco Code experimental](https://img.shields.io/badge/DevEco_Code-experimental-2563eb)](#deveco-code-experimental)
 [![Claude Code plugin version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Frshu%2FTrajViz-Obs%2Fmain%2F.claude-plugin%2Fplugin.json&query=%24.version&label=Claude%20plugin&prefix=v&color=blue)](https://github.com/rshu/TrajViz-Obs/blob/main/.claude-plugin/plugin.json)
 [![OpenCode plugin version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Frshu%2FTrajViz-Obs%2Fmain%2Fopencode%2Fpackage.json&query=%24.version&label=OpenCode%20plugin&prefix=v&color=blue)](https://github.com/rshu/TrajViz-Obs/blob/main/opencode/package.json)
 [![Pi plugin version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Frshu%2FTrajViz-Obs%2Fmain%2Fpi%2Fpackage.json&query=%24.version&label=Pi%20plugin&prefix=v&color=blue)](https://github.com/rshu/TrajViz-Obs/blob/main/pi/package.json)
 [![License](https://img.shields.io/github/license/rshu/TrajViz-Obs)](LICENSE)
 
-Visualize and diagnose Claude Code, OpenCode 2, Pi, and DevEco Code sessions with [TrajViz](https://github.com/rshu/TrajViz). Use `/obs` to check session health and `/obs dashboard` to inspect steps, tools, subagents, and context use; the experimental DevEco adapter exposes these diagnostics through its `obs` agent tool.
+Use [TrajViz](https://github.com/rshu/TrajViz) to inspect coding sessions in Claude Code, OpenCode, Pi, and DevEco Code. Run `/obs` for session health and `/obs dashboard` to explore individual steps, tools, subagents, and prompts. DevEco Code uses the `obs` agent tool.
 
 ## Install
 
-All adapters require [uv](https://docs.astral.sh/uv/) or **Python 3.11+ with `venv` and `pip`**. The first diagnostic command prepares a private TrajViz runtime; `/obs dashboard` adds its dashboard dependencies automatically. First-time setup requires network access.
+Install [uv](https://docs.astral.sh/uv/) or **Python 3.11+ with `venv` and `pip`**. The first diagnostic and first dashboard launch download their dependencies into a private runtime.
 
 ### Claude Code
 
-Requires Claude Code with [mods](https://code.claude.com/docs/en/plugins/mods/overview) and process execution. Validated on **2.1.311**.
-
-In Claude Code:
+In Claude Code with [mods](https://code.claude.com/docs/en/plugins/mods/overview) and process execution enabled, run the following command. Tested on **2.1.311**.
 
 ```text
 /plugin install trajviz-obs --marketplace rshu/TrajViz-Obs
@@ -28,11 +26,9 @@ In Claude Code:
 
 Confirm the marketplace and installation scope, then restart Claude Code or run `/reload-plugins`. Run `/obs help` to verify the plugin loaded.
 
-### OpenCode 2 terminal and Desktop
+### OpenCode
 
-Requires [OpenCode 2](https://opencode.ai/docs/), Git, and [Bun](https://bun.sh) **1.3.0+**. Tested on terminal **2.2.5** and Desktop **2.3.2** on macOS.
-
-Build the adapter:
+Check `opencode --version` for the terminal and **About OpenCode** for Desktop. They can differ. Build once for both with Git and [Bun](https://bun.sh) **1.3.0+**. If you already cloned the repository, run the last three commands in its `opencode` directory.
 
 ```sh
 git clone https://github.com/rshu/TrajViz-Obs.git
@@ -42,33 +38,35 @@ bun run build
 pwd
 ```
 
-Add the adapter to `~/.config/opencode/opencode.json` on macOS/Linux, replacing the example path below with the absolute path printed by `pwd`. Create the directory and file if needed; edit an existing `opencode.jsonc` instead if present. Preserve other settings and append to an existing `plugins` array:
+On macOS or Linux, edit the file below in `~/.config/opencode/`. Replace `/path/to/opencode` with the **absolute directory printed by `pwd`**. Append to existing arrays and keep the checkout in place. If you use `opencode.jsonc`, edit it instead of creating `opencode.json`.
 
-```json
-{
-  "$schema": "https://opencode.ai/config.json",
-  "plugins": ["/absolute/path/TrajViz-Obs/opencode"]
-}
-```
+| Interface | File | Example entry for a new file |
+| --- | --- | --- |
+| [1.x terminal](opencode/README.md#opencode-1-terminal) | `tui.json` | `{"plugin":["/path/to/opencode/dist/tui-v1.js"]}` |
+| [1.x Desktop](opencode/README.md#opencode-1-desktop) | `opencode.json` | `{"plugin":["/path/to/opencode/dist/desktop-v1.js"]}` |
+| [2.x terminal and Desktop](opencode/README.md#opencode-2-terminal-and-desktop) | `opencode.json` | `{"plugins":["/path/to/opencode"]}` |
 
-Keep the checkout in place. Restart the interface you use:
+**Running both versions?** [Use separate configuration directories](opencode/README.md#running-both-versions). Version 1 loads individual files with `plugin`. Version 2 loads the directory with `plugins`.
 
-- **Terminal:** close the TUI, run `opencode service restart`, then run `opencode` from your project.
-- **Desktop:** quit (**Cmd+Q** on macOS), restart its managed server with `"/Applications/OpenCode.app/Contents/Resources/opencode-cli" service restart`, then reopen. Enable **trajviz-obs** in **Settings → Extensions → Plugins** on the built-in local server. Use the matching Desktop CLI and the server's original launch environment; quitting the app alone can leave its server running.
+- **1.x** — Restart the terminal or fully quit and reopen Desktop. Check the slash picker for **TrajViz Obs**. Desktop requires the built-in local server and passes each result through your chat model. Each command adds a turn and may incur charges.
+- **2.x terminal** — Close the terminal UI, run `opencode service restart`, then start `opencode` in your project.
+- **2.x Desktop** — Quit Desktop and [restart its managed server](opencode/README.md#opencode-desktop) with the matching Desktop CLI. Reopen Desktop and enable **trajviz-obs** in **Settings → Extensions → Plugins**.
 
-Run `/obs help` to verify installation. See the [OpenCode guide](opencode/README.md) for custom config paths, project-only installs, standalone and remote servers, updates, and removal.
+After an assistant response, try `/obs` and `/obs dashboard`. See the [OpenCode guide](opencode/README.md) for tested versions, project settings, and remote servers.
 
 ### DevEco Code (experimental)
 
-A separate adapter targets the legacy plugin interface shipped with **DevEco Code 0.2.6**. Build it with Bun **1.3.0+**:
+Build the **DevEco Code 0.2.6** adapter with Git and Bun **1.3.0+**. If you already cloned the repository, start in its `deveco` directory and skip the first two commands.
 
 ```sh
-cd /absolute/path/TrajViz-Obs/deveco
+git clone https://github.com/rshu/TrajViz-Obs.git
+cd TrajViz-Obs/deveco
 bun install --frozen-lockfile
 bun run build
+pwd
 ```
 
-Append its built entry to the singular `plugin` array in `~/.config/deveco/deveco.jsonc`, preserving existing settings:
+Add `dist/index.js` under the directory printed by `pwd` to the `plugin` array in `~/.config/deveco/deveco.jsonc`. Keep other settings.
 
 ```jsonc
 {
@@ -76,13 +74,11 @@ Append its built entry to the singular `plugin` array in `~/.config/deveco/devec
 }
 ```
 
-Restart DevEco Code, complete a response, and ask it to **call the `obs` tool with command `dashboard`**. Open the returned local URL for trajectory diagnostics and Prompt Evolution. The optional TUI entry adds native [update commands](deveco/README.md#update-remove-or-troubleshoot). The Captured components tab shows independent component observations without inferred request links or automatic deltas.
-
-A separate [complete HTTP request capture opt-in](deveco/README.md#capture-complete-provider-requests) records the serialized provider body and feeds Prompt Evolution for the host-selected native session. Native trace ancestry and the matching processor identity log provide a step link only after native assistant ownership is verified. Pending requests and title/auxiliary requests remain unlinked. See the [DevEco Code guide](deveco/README.md) for setup, commands, capture boundaries, and limitations.
+Restart DevEco Code, complete a response, and ask it to **call the `obs` tool with command `dashboard`**. Open the returned local URL. See the [DevEco Code guide](deveco/README.md) for the optional TUI updater and private request capture.
 
 ### Pi
 
-Requires [Pi](https://pi.dev/), **Node.js 22.19+**, npm, and Git. Tested on **Pi 1.5.2 and 1.6.0**. Install the plugin for your user account, then start Pi in the project you want to observe:
+Requires [Pi](https://pi.dev/), **Node.js 22.19+**, npm, and Git. Tested on **Pi 1.5.2 and 1.6.0**. Install the plugin for your user account, then start Pi in your project.
 
 ```sh
 pi install git:github.com/rshu/TrajViz-Obs
@@ -96,63 +92,44 @@ See the [Pi guide](pi/README.md) for installing Pi itself, provider setup, confi
 
 ## Updates and removal
 
-In Claude Code, OpenCode TUI or Desktop, and Pi TUI:
+In Claude Code, Pi, the OpenCode 1 terminal, or OpenCode 2, run `/obs update --check` to compare versions. Finish active tasks before running `/obs update`. Your settings and telemetry preferences are preserved.
 
-```text
-/obs update --check
-/obs update
-```
+| Host | How to load the update | How to remove the plugin |
+| --- | --- | --- |
+| Claude Code | The terminal requests a reload when idle. If needed, run `/reload-plugins` or restart. | Run `claude plugin uninstall trajviz-obs@trajviz-obs --scope user` in your shell and reload. Match the installation scope. |
+| [OpenCode 1](opencode/README.md#update-or-remove) | Run the commands **in the terminal** to rebuild both interfaces, then restart each. Desktop-only installs require a manual rebuild. | Remove the corresponding file from `plugin` and restart. |
+| [OpenCode 2](opencode/README.md#update-or-remove) | Update in the terminal or Desktop. Verify with `/obs update --check` after reconnecting. Restart the connected server if needed. | Remove the directory from `plugins` and restart the server and interface. |
+| [Pi](pi/README.md#update-or-remove) | Pi reloads when idle. Run `/reload` in other sessions sharing the installation. | Run `pi remove git:github.com/rshu/TrajViz-Obs` and reload. Add `--local` for project installs. |
+| [DevEco Code](deveco/README.md#update-remove-or-troubleshoot) | With the optional TUI entry, use `/obs-update-check` and `/obs-update`, then restart. | Remove the adapter entries and restart. |
 
-The check is read-only. Wait for active tasks to finish before updating. Configuration and telemetry preferences are preserved.
+Automatic updates of local OpenCode and Pi checkouts require a clean official checkout on `main` tracking `origin/main`. Explicit pins stay pinned. To disable version notices, set `TRAJVIZ_OBS_UPDATE_NOTICES=0` in the host or server launch environment.
 
-Your coding agent may already announce package updates. For eligible installs that need an Obs notice, the plugin checks in the background when you use `/obs` (the `obs` tool in DevEco Code). Obs checks at most daily and shows each available release once. Set `TRAJVIZ_OBS_UPDATE_NOTICES=0` in the agent’s launch environment, or the OpenCode server’s environment, to turn off Obs notices.
+<details>
+<summary>Updating older Claude Code and Pi installations</summary>
 
-### Claude Code plugin
-
-Updates use Claude Code's native updater for the loaded installation and scope, preserving its marketplace ref. In the interactive terminal, `/obs update` requests a plugin reload when Claude Code is idle. If the host declines it, run `/reload-plugins` yourself. Upgrading from 0.3.11 or earlier requires this one-time reload to activate automatic reloads. Other Claude Code surfaces require `/reload-plugins` or a restart. Local checkouts require a manual update; administrator-managed installations require your administrator.
-
-If `/obs update` is unavailable, update from your shell:
+If Claude Code lacks `/obs update`, run these commands in your project, then run `/reload-plugins`.
 
 ```sh
 claude plugin marketplace update trajviz-obs
 claude plugin update trajviz-obs@trajviz-obs
 ```
 
-Run the shell update from the project where you use the plugin. It selects that project's most specific installation; add `--scope user`, `--scope project`, or `--scope local` to choose explicitly.
+Use `--scope user`, `--scope project`, or `--scope local` to select a specific installation. An administrator must update managed installs.
 
-To remove a user installation, run `claude plugin uninstall trajviz-obs@trajviz-obs --scope user`, then reload plugins. Use `--scope project` or `--scope local` if you installed it in that scope.
+For a Pi Git install, run `pi update git:github.com/rshu/TrajViz-Obs`, then restart Pi or run `/reload`.
 
-### OpenCode TUI and Desktop
-
-Host-managed packages use OpenCode's native updater and reload affected plugin instances. For a clean local checkout on the official repository's `main` branch tracking `origin/main`, `/obs update` confirms the revision, fast-forwards the checkout, installs locked dependencies, and builds both interfaces automatically. Exact version and commit pins stay pinned; local changes or custom branches require manual attention.
-
-OpenCode can reload a local build after it changes. Run `/obs update --check` after the interface reconnects to verify the loaded versions. If the earlier build is still loaded, restart the connected server with its matching-version CLI and reopen the TUI or Desktop. See the [OpenCode guide](opencode/README.md#update-or-remove) for restart commands and remote servers.
-
-To remove the plugin, delete its entry from your `plugins` configuration, then restart the server and interface.
-
-### Pi TUI
-
-Pi-managed Git installations use Pi's package manager. Clean local source checkouts on the official repository's `main` branch tracking `origin/main` update after confirmation, without a Bun build. Pi reloads after the update when the session is idle. If automatic reload cannot finish, run `/reload` after current work ends. Other sessions sharing the checkout also need `/reload`. Explicit refs stay pinned, and local changes or custom branches require manual attention.
-
-For an older Git-installed plugin without `/obs update`, run `pi update git:github.com/rshu/TrajViz-Obs`, then restart Pi or run `/reload`. For a local checkout, see the manual update steps in the [Pi guide](pi/README.md#update-or-remove).
-
-To remove the Git installation, run `pi remove git:github.com/rshu/TrajViz-Obs`; for a local checkout, pass its path instead. Add `--local` for a project installation and run it from that trusted project. Restart Pi or run `/reload` afterward. See the [Pi guide](pi/README.md#update-or-remove) for details.
-
-### DevEco Code
-
-With the [TUI entry configured](deveco/README.md#install-from-a-checkout), run `/obs-update-check` to review the available version and `/obs-update` to confirm the update and rebuild. Restart DevEco Code to load the build. The [DevEco guide](deveco/README.md#update-remove-or-troubleshoot) also covers updating from a regular shell and resuming a session.
+</details>
 
 ## Use
 
-The `/obs` commands below apply to Claude Code, OpenCode 2, and Pi. DevEco Code uses the [`obs` agent tool](deveco/README.md#inspect-a-session) instead.
+After the first assistant response, run `/obs`.
 
-Run `/obs` after the session’s first assistant response.
+- **Claude Code** opens the live pane when supported. Use `/obs overview` for an inline summary. In the pane, press **1–7** for tabs, **r** to refresh, **w** for watch, and **d** for the dashboard.
+- **OpenCode 1 terminal** opens a seven-tab summary. Press **Esc** to close it or run `/obs pane` to pin live metrics for the current session.
+- **OpenCode 2** shows a summary in the terminal or Desktop. Use `/obs pane` for the live panel.
+- **Pi** shows a summary above the editor. Use `/obs pane` for the seven-tab overlay.
 
-- **Claude Code** shows the live pane and keeps the conversation clear. The prompt stays ready for input. The pane docks beside the conversation in wide fullscreen terminals and opens above the prompt in narrower or main-screen layouts. Run `/obs overview` to print a summary in the transcript. Bare `/obs` also prints the summary when the host cannot show a pane, including in headless mode.
-- **OpenCode 2** shows the summary in the terminal or Desktop. Run `/obs pane` for the live panel.
-- **Pi** shows a compact summary above the editor. Run `/obs pane` for the seven-tab overlay; press **Esc** to close it.
-
-In Claude Code, run `/obs pane` to open or focus the pane. With the pane focused, use **1–7** for tabs, **r** to refresh, **w** to toggle watch, and **d** for the browser dashboard.
+For **OpenCode 1 Desktop**, use the [shorter chat command list](opencode/README.md#opencode-1-desktop). **DevEco Code** uses the [`obs` tool](deveco/README.md#inspect-a-session). The other interfaces support these commands.
 
 | Task | Command |
 | --- | --- |
@@ -169,7 +146,7 @@ In Claude Code, run `/obs pane` to open or focus the pane. With the pane focused
 
 Find saved sessions with `/obs sessions 20`, then add `--session <id|prefix|path>` to a session command. Run bare `/obs` to return to the current session.
 
-All four adapters default to TrajViz **0.7.1**, with **37 single-run views** and **54 JSON Schema files** (view schema version **2**). `/obs view data_quality` explains missing or partial evidence. The dashboard distinguishes recorded zeros from missing or partial data. By default, the **Prompt Evolution** tab and `prompt_construction` view inspect prompt evidence present in the ordinary trajectory; native evidence is labeled by its boundary, while transcript-derived prompt candidates remain estimates. DevEco Code can also show privately captured serialized HTTP bodies through its [separate complete request capture opt-in](deveco/README.md#capture-complete-provider-requests), with source-verified native step links. In Pi, Claude Code, or OpenCode, select a request with `/obs view prompt_construction request_id=<id>`; in DevEco Code, use the `obs` command `view prompt_construction --request-id <id>`.
+All four adapters use TrajViz **0.7.1** by default, with **37 views** and **54 JSON schemas**. Use `/obs view data_quality` to inspect missing measurements and `/obs view prompt_construction request_id=<id>` to inspect a prompt. DevEco uses `view prompt_construction --request-id <id>`.
 
 Watch refreshes an open pane as the current session progresses. Use `/obs watch off` to turn it off. `/obs statusline on` shows a compact summary in the host UI, and `/obs statusline off` hides it.
 
@@ -178,7 +155,7 @@ Watch refreshes an open pane as the current session progresses. Use `/obs watch 
 
 Imports include CodeAgent session exports, OpenCode Desktop and Windows exports, Codex, Pi, and compressed DeepSeek sessions. JSON view exports use schema version **2**.
 
-Saved OTLP captures can contain several sessions. List them with `/obs sessions --session /path/to/capture`, then open one with `/obs pane --session /path/to/capture --session-id <id>`. Use `overview` in place of `pane` for a summary. JSON, JSONL, bundle manifests, directories, and ZIP captures are supported. This imports saved telemetry; it does not enable live telemetry collection.
+Saved OTLP captures can contain several sessions. List them with `/obs sessions --session /path/to/capture`, then open one with `/obs overview --session /path/to/capture --session-id <id>`. JSON, JSONL, bundle manifests, directories, and ZIP captures are supported. Importing a file leaves live telemetry settings unchanged.
 
 `/obs json` exports the selected session as a reloadable `trajectory.json` alongside its views. Use `--views-only` with a fresh output directory to omit the trajectory. `/obs bundle` preserves a complete OTLP capture, including its other sessions.
 
@@ -188,7 +165,8 @@ Saved OTLP captures can contain several sessions. List them with `/obs sessions 
 
 - **Overview → Summary** shows health, issues, and issue JSON export. Open **Chart guide** for examples. Click a token bar for its breakdown or a duration bar to jump to the step. Use **True wall-clock** below the execution timeline to include idle time.
 - **Overview → Deep Dive** shows timing, token, efficiency, tool, and model metrics. Click a step number in the latency, token-load, lowest cache-read, context-growth, or Per-Message Diagnostics tables to open it in **Workflow**.
-- **Workflow** offers **Cards** for scanning and **Expanded** for full step content.
+- **Workflow** offers **Cards** for scanning and **Expanded** for full step content. In [DevEco traces](deveco/README.md#follow-an-agent-call-in-workflow), select a delegation under **Step into** and use **Step out** to return to its exact call. **Mark step** saves your place.
+- **Prompt Evolution** shows how a prompt changes between steps. Transcript-based estimates are labeled separately from recorded requests.
 
 The selected session and cached labels load automatically. Run `/obs dashboard stop` when done. In OpenCode, use the stop command shown when the dashboard starts to target a saved session.
 
@@ -208,9 +186,9 @@ Terminal images are rendered from recorded output. The dashboard Summary uses a 
 
 ![OpenCode 2 Agents tab in light mode with per-agent steps, tokens, tools, and duration](assets/demo-opencode-agents-light.png)
 
-**OpenCode Desktop: metrics and charts**
+**OpenCode 2 Desktop: metrics and charts**
 
-![OpenCode Desktop pane in light mode with session metrics, health, token usage, and step timing](assets/demo-opencode-desktop-light.png)
+![OpenCode 2 Desktop pane in light mode with session metrics, health, token usage, and step timing](assets/demo-opencode-desktop-light.png)
 
 **Pi: native pane overview**
 
@@ -228,9 +206,9 @@ Terminal images are rendered from recorded output. The dashboard Summary uses a 
 
 In Claude Code, use `/plugin configure trajviz-obs@trajviz-obs` or `/config` for plugin options. Model features default to `llm=session`, using Claude Code's client: `analysisModel=sonnet` for analysis and fixes, and `labelModel=haiku` for labeling. Set either model option to `session` to follow the main conversation's model.
 
-OpenCode uses [options in its configuration file](opencode/README.md#options). Pi uses [a small settings file](pi/README.md#configure). Both default to the host’s selected model.
+OpenCode 2 and Pi default to the host’s selected model. The OpenCode 1 terminal requires `llm=env` for analysis, fixes, and labeling. See [OpenCode options](opencode/README.md#options) and [Pi settings](pi/README.md#configure).
 
-Run `/obs dashboard port` to see the default port or `/obs dashboard port 7863` to save a new one during a session. The change applies the next time you run `/obs dashboard`. Use `auto` for automatic selection or `default` to restore the `dashboardPort` plugin option (`0` means automatic). `/obs dashboard --port N` overrides the default for one launch.
+In Claude Code, Pi, the OpenCode 1 terminal, or OpenCode 2, run `/obs dashboard port` to see the default port or `/obs dashboard port 7863` to save a new one during a session. The change applies the next time you run `/obs dashboard`. Use `auto` for automatic selection or `default` to restore the `dashboardPort` plugin option (`0` means automatic). `/obs dashboard --port N` overrides the default for one launch.
 
 <details>
 <summary>Use an external model provider</summary>
@@ -260,7 +238,7 @@ The **Attribution workspace** opens saved results, evidence graphs, and reports.
 
 ## Data and model use
 
-Overview, diagnostic views, and exports run locally without model calls. `/obs analyze`, `/obs fixes`, and `/obs label` send redacted prompts to a model and may incur usage charges. They show a call plan first; interactive sessions ask before more than four calls. Labeling defaults to at most 50 steps.
+Diagnostics and exports are computed locally. OpenCode 1 Desktop sends a short summary, status, or local link through your chat model. DevEco invokes Obs through an agent tool. `/obs analyze`, `/obs fixes`, and `/obs label` send redacted prompts to a model and may incur usage charges. They show a call plan first; interactive sessions ask before more than four calls. Labeling defaults to at most 50 steps.
 
 In the live `/obs dashboard`, go to **Overview → Summary → Issues** and choose **Analyze issue with AI** on a finding to send a focused question to the analysis panel. Saved HTML exports are for offline review.
 
@@ -268,17 +246,18 @@ The dashboard's AI analysis panel has its own **Settings**, independently of `ll
 
 Exports and cached analysis contain session data and stay on the host unless shared. Plugin dashboards bind to `127.0.0.1` and stop on request or plugin unload. For a remote dashboard with authentication, run the standalone TrajViz CLI with `TRAJVIZ_AUTH` and upload an exported trajectory. [Standalone dashboard options](https://github.com/rshu/TrajViz/blob/v0.7.1/README.md#quickstart)
 
-The experimental **Captured components** tab in the browser dashboard shows prompt composition, available component comparisons, and bounded session history. Open it with `/obs dashboard` in Pi, Claude Code, or OpenCode, or the `obs` tool in DevEco Code. DevEco component observations in this tab support composition/content inspection without automatic deltas or request-level comparisons. This read-only tab requires a [local component capture opt-in](PROMPT_CAPTURE.md). These component sidecars do not feed the built-in **Prompt Evolution** tab.
+[Captured components](PROMPT_CAPTURE.md) is a separate, read-only opt-in for Claude Code, Pi, OpenCode 2, and DevEco Code. These private records stay out of ordinary exports and Prompt Evolution.
 
-DevEco's [complete HTTP request capture](deveco/README.md#capture-complete-provider-requests) is a separate opt-in path that supplies Prompt Evolution with actual request bodies and verified native assistant links. Both private capture stores remain excluded from ordinary session exports and usage telemetry. An explicit DevEco `view prompt_construction` result can write the captured body to its view artifact JSON. Ordinary trajectory exports can still include native prompt evidence already recorded by the host; review them before sharing.
+DevEco’s optional [complete HTTP request capture](deveco/README.md#capture-complete-provider-requests) supplies actual provider requests to Prompt Evolution. Captured bodies stay out of ordinary exports and usage telemetry, but an explicit `view prompt_construction` result can include one. Review files before sharing.
 
 ### Compare paired prompt experiments
 
-Open **Comparison → Paired A/B experiments** in the dashboard. Upload a study JSON and choose a recorded pair to see A and B together. The view shows each arm's independent grade, test counts, and measured changes in tokens, elapsed time, request count, and cost. **Inspect prompt and responses** opens a text diff and the available response evidence.
+Open **Comparison → Paired A/B experiments** and upload a study JSON. Pick a pair to compare grades, test counts, token use, elapsed time, requests, and cost. **Inspect prompt and responses** shows the available evidence. For agent runs, the comparison aligns actions and keeps unmatched steps visible.
 
-For agent runs, the aligned rows keep tool order within each arm. Observed actions, agent scope, and targets anchor matching. Phase labels describe the events, and unmatched actions stay in the comparison. Single-request trials show the responses and evaluation without an agent timeline.
+<details>
+<summary>Load a study directory or create a portable JSON file</summary>
 
-To open an existing local model comparison directory from the Prompt Evolution study, run from this checkout:
+Run this command from the checkout to open an existing Prompt Evolution study directory.
 
 ```sh
 uv run --project bridge python bridge/trajviz_obs_cli.py dashboard --ab-study /path/to/model-study
@@ -286,7 +265,7 @@ uv run --project bridge python bridge/trajviz_obs_cli.py dashboard --ab-study /p
 
 The results directory contains `request-results.json` and `agent-results.json`. When present, `private-trial-evidence.tar.gz` supplies archived prompts, replies, and native trajectory records. The prompt diff identifies the recorded boundary as submitted task text or archived request messages. The browser labels unavailable evidence explicitly.
 
-Create a portable file for the dashboard upload using:
+To upload the study through the dashboard, create a portable JSON file.
 
 ```sh
 uv run --project bridge python bridge/trajviz_obs_cli.py ab-study \
@@ -297,17 +276,19 @@ Keep the portable JSON private when it includes archived prompts, responses, or 
 
 For studies that track downstream effects, each arm can record `source`, `behavior`, `build`, `launch`, and `interaction` under `downstream`. Set each stage's `status` to `observed`, `pass`, `fail`, `blocked`, or `not_run`, and use `detail` and `detail_zh` for brief observations. Use operation `model` when the model changes and the prompt stays fixed.
 
+</details>
+
 ### Usage telemetry
 
-Usage telemetry is on by default in the Claude Code, OpenCode 2, and Pi plugins; saved opt-outs are preserved. Run `/obs disable_telemetry` to stop recording and pause uploads, `/obs enable_telemetry` to turn it back on, and `/obs telemetry` to check delivery. The default collector is local at `127.0.0.1:8765`. Use `/obs telemetry_destination <URL>` to change it during a session. The initial DevEco Code adapter does not collect usage telemetry.
+Claude Code, OpenCode, and Pi enable usage telemetry by default and respect saved opt-outs. Run `/obs disable_telemetry` to stop recording and pause uploads, `/obs enable_telemetry` to resume, or `/obs telemetry` to check status. DevEco Code collects no usage telemetry.
 
-Events contain allowlisted feature names, outcomes, coarse timing, plugin and coding agent versions, and random installation IDs. Prompts, transcripts, paths, and command arguments stay on the host. See [telemetry configuration and reports](telemetry/README.md).
+The default destination is `127.0.0.1:8765`. The collector is installed separately. Events include feature names, outcomes, coarse timing, versions, and random installation IDs. They exclude prompts, transcripts, paths, and command arguments. See [collector settings and reports](telemetry/README.md).
 
 ## Troubleshooting and limits
 
-Run `/obs doctor` to check setup or `/obs setup` to install dependencies. If `/obs` is missing in Claude Code, check its debug log for disabled function hooks or an API mismatch. For the other hosts, follow the [OpenCode restart and verification steps](opencode/README.md#3-restart-and-verify) or [Pi installation steps](pi/README.md#install).
+In Claude Code, Pi, the OpenCode 1 terminal, or OpenCode 2, use `/obs doctor` to check setup or `/obs setup` to install dependencies. If `/obs` is missing in Claude Code, check its debug log for disabled function hooks or an API mismatch. For the other hosts, follow the [OpenCode restart and verification steps](opencode/README.md#install) or [Pi installation steps](pi/README.md#install).
 
-If the dashboard is empty, export `/obs bundle` and load its ZIP manually. Over SSH, forward the displayed port; set `openBrowser=false` to disable browser opening.
+If the dashboard is empty, run `/obs bundle` in the terminal and load its ZIP manually. Over SSH, forward the displayed port; set `openBrowser=false` to disable browser opening.
 
 - Timing uses native host durations when available and recorded timestamps otherwise; workflow-spawned work and subagent finish times may be incomplete.
 - Operation-based OTLP captures support observed metrics and inspection; transcript alignment and reference-based capability diagnosis require supported native transcripts.

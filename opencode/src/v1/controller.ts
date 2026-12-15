@@ -1,0 +1,135 @@
+import { randomUUID } from 'node:crypto'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { Backend } from '../backend.js'
+import { runCommand } from '../commands.js'
+import { validateArguments } from '../command-args.js'
+import { cancelModel } from '../llm.js'
+import type { CommandResult } from '../rpc.js'
+import { parseArgs } from '../shared/args.js'
+import { LocalCheckoutUpdater } from '../shared/local-update.js'
+import { checkFileUpdateNotice } from '../shared/update-notice-store.js'
+import { formatUpdateNotice, newerRelease, updateNoticesEnabled } from '../shared/update-notice.js'
+import { commandUsageOutcome, createUsageReporter, usageOutcome, type UsageOutcome } from '../telemetry.js'
+import { usageFeature } from '../usage-features.js'
+import { errorMessage } from '../tui-model.js'
+import manifest from '../../package.json' with { type: 'json' }
+
+type Actions = {
+  confirm(title: string, message: string, signal: AbortSignal): Promise<boolean>
+  notify(text: string): void
+  preference(name: 'watch' | 'statusline', value?: boolean): boolean
+  closePane(): void
+}
+
+export class TerminalController {
+  private active?: { controller: AbortController; sub: string }
+  private readonly updater = new LocalCheckoutUpdater({ entryURL: import.meta.url,
+    workerSource: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/shared/local-update.ts') })
+  private readonly usage: ReturnType<typeof createUsageReporter>
+  private checked = false
+  constructor(readonly backend: Backend, private readonly actions: Actions, private readonly lifetime: AbortSignal) {
+    this.usage = createUsageReporter(backend.runtime, backend.ctx.app.version)
+    this.track('activation')
+    backend.progress = async (_id, text) => actions.notify(text)
+  }
+
+  track(feature: string, outcome: UsageOutcome = 'success', durationMs = 0) {
+    this.usage({ feature, outcome, durationMs, surface: 'terminal' })
+  }
+
+  private async notice() {
+    if (this.checked || !updateNoticesEnabled(process.env.TRAJVIZ_OBS_UPDATE_NOTICES)) return
+    this.checked = true
+    const notice = await checkFileUpdateNotice({
+      directory: path.join(this.backend.runtime.cache, 'update-notices'), key: 'opencode:' + import.meta.url,
+      signal: AbortSignal.any([this.lifetime, AbortSignal.timeout(10_000)]),
+      check: async signal => {
+        const release = await this.updater.checkReleaseVersion(signal)
+        return release && newerRelease(release.installed, release.available)
+      },
+    })
+    if (notice && !this.lifetime.aborted) this.actions.notify(formatUpdateNotice(notice))
+  }
+
+  private async update(check: boolean, signal: AbortSignal): Promise<CommandResult> {
+    const status = await this.updater.check(signal)
+    signal.throwIfAborted()
+    const header = 'TrajViz Obs ' + manifest.version + ' · OpenCode ' + this.backend.ctx.app.version + '\n'
+    const plan = status.plan
+    if (check || !plan) return { text: header + status.text }
+    // The host confirmation dialog cannot scroll. Keep the full report in --check.
+    const detail = [
+      plan.root, 'From ' + plan.effectiveRemote,
+      `main · ${plan.currentVersion} → ${plan.availableVersion}`, plan.available,
+      'Close this terminal’s dashboards, fast-forward the shared checkout and rebuild with locked dependencies.',
+      'Restart the terminal and Desktop after updating.',
+    ].join('\n')
+    if (!await this.actions.confirm('Update TrajViz Obs?', detail, signal)) return { text: 'Update cancelled.' }
+    const result = await this.updater.apply(plan.token, { signal, progress: this.actions.notify,
+      beforeApply: async () => { await this.backend.stop('dashboard'); await this.backend.stop('converge') } })
+    return { text: result.text }
+  }
+
+  get busy() { return !!this.active }
+
+  async run(sessionID: string, args: string): Promise<CommandResult> {
+    const parsed = parseArgs(args), { sub, positional, flags } = parsed
+    const feature = usageFeature(args)
+    const invalid = validateArguments(args, parsed)
+    if (invalid) {
+      if (feature) this.track(feature, 'rejected')
+      return usageOutcome({ text: invalid }, 'rejected')
+    }
+    if (sub === 'cancel') {
+      if (!this.active) return { text: 'No active Obs command.' }
+      const { controller, sub: pending } = this.active
+      controller.abort()
+      return { text: pending === 'update' ? 'Cancellation requested. An update already being applied will finish.' : 'Cancelling Obs command…' }
+    }
+    if (this.active) return { text: 'Obs is busy. Run /obs cancel to stop the current command.' }
+    const controller = new AbortController()
+    this.active = { controller, sub }
+    const signal = AbortSignal.any([controller.signal, this.lifetime])
+    const runID = randomUUID(), started = performance.now()
+    const execute = async (): Promise<CommandResult> => {
+      if (sub === 'update') return this.update(flags.check === true, signal)
+      if (sub === 'watch' || sub === 'statusline') {
+        const value = this.actions.preference(sub, positional.length ? positional[0] === 'on' : undefined)
+        return { text: sub + (value ? ' on' : ' off') }
+      }
+      if (sub === 'pane' && positional[0] === 'close') {
+        this.actions.closePane()
+        return { text: 'Obs pane closed.' }
+      }
+      const command = (confirmationID?: string) => this.backend.withSources(false, () =>
+        runCommand(this.backend, { args, sessionID, runID, confirmationID }, signal))
+      const result = await command()
+      if (!result.confirmation) return result
+      const { title, message, id } = result.confirmation
+      if (!await this.actions.confirm(title, message, signal)) return usageOutcome({ text: 'Cancelled.' }, 'cancelled')
+      return command(id)
+    }
+    let outcome: UsageOutcome = 'error'
+    try {
+      if (feature) void this.notice().catch(() => {})
+      const result = await execute()
+      // The worker finishes an in-progress checkout change even after a cancellation request.
+      if (sub !== 'update') signal.throwIfAborted()
+      outcome = commandUsageOutcome(result)
+      return result
+    } catch (error) {
+      if (signal.aborted) outcome = 'cancelled'
+      return usageOutcome({ text: signal.aborted ? 'Cancelled.' : errorMessage(error) }, outcome)
+    } finally {
+      this.active = undefined
+      cancelModel(this.backend, runID)
+      if (feature) this.track(feature, outcome, performance.now() - started)
+    }
+  }
+
+  async close() {
+    this.active?.controller.abort()
+    await Promise.all([this.usage.flush(), this.backend.close()])
+  }
+}

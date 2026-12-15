@@ -622,9 +622,12 @@ def test_native_dsh_input_identity_and_protection_follow_only_the_consumed_gener
                                                                                     compressed, directory):
     parent, selected, child, stale, unrelated = dsh_family
     if compressed:
-        zstd = pytest.importorskip("zstandard")
+        try:
+            from compression import zstd
+        except ImportError:
+            zstd = pytest.importorskip("zstandard")
         target = selected.with_name(selected.name + ".zstd")
-        target.write_bytes(zstd.ZstdCompressor().compress(selected.read_bytes()))
+        target.write_bytes(zstd.compress(selected.read_bytes()))
         selected.unlink()
         selected = target
     source = parent if directory else selected

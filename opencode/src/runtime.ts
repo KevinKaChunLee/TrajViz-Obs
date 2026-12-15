@@ -61,7 +61,7 @@ export class Runtime {
   private readonly protectedInputs?: () => readonly string[]
   constructor(readonly options: Options, readonly cwd: string, host: { cacheNamespace?: string; bridge?: string; protectedInputs?: () => readonly string[] } = {}) {
     this.cache = path.resolve(cwd, options.cacheRoot ?? path.join(process.env.XDG_CACHE_HOME ?? path.join(homedir(), '.cache'), 'trajviz-obs', host.cacheNamespace ?? 'opencode2'))
-    this.bridge = host.bridge ?? fileURLToPath(new URL('../runtime/bridge/', import.meta.url))
+    this.bridge = host.bridge ?? fileURLToPath(new URL(/* @vite-ignore */ '../runtime/bridge/', import.meta.url))
     this.protectedInputs = host.protectedInputs
   }
   spawn(argv: readonly string[]): ChildProcessWithoutNullStreams {

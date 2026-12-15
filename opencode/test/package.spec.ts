@@ -16,11 +16,13 @@ test('published package contains only the adapter, shared runtime, license and f
     expect(names).toContain('src/rpc.ts')
     expect(names).toContain('dist/gui-experimental.cjs')
     expect(names).toContain('dist/tui.js')
+    expect(names).toContain('dist/tui-v1.js')
+    expect(names).toContain('dist/desktop-v1.js')
     expect(names).toContain('runtime/bridge/trajviz_obs/opencode.py')
     expect(names).toContain('runtime/bridge/telemetry_client.py')
     expect(names).toContain('runtime/bridge/telemetry_protocol.py')
     expect(names).toContain('LICENSE')
-    for (const name of names) expect(name).toMatch(/^(?:src\/.+\.(?:ts|tsx)|dist\/(?:gui-experimental\.cjs|tui\.js)|runtime\/bridge\/.+\.py|README\.md|LICENSE|package\.json)$/)
+    for (const name of names) expect(name).toMatch(/^(?:src\/.+\.(?:ts|tsx)|dist\/(?:gui-experimental\.cjs|(?:tui(?:-v1)?|desktop-v1)\.js)|runtime\/bridge\/.+\.py|README\.md|LICENSE|package\.json)$/)
   } finally { await rm(cache,{recursive:true,force:true}) }
 })
 
@@ -32,6 +34,7 @@ test('packaged terminal entry loads from node_modules without a consumer JSX con
     await mkdir(path.join(installed, 'dist'), { recursive: true })
     await cp(path.join(root, 'package.json'), path.join(installed, 'package.json'))
     await cp(path.join(root, 'dist/tui.js'), path.join(installed, 'dist/tui.js'))
+    await cp(path.join(root, 'dist/tui-v1.js'), path.join(installed, 'dist/tui-v1.js'))
     // Use the same host dependencies; bundling another Solid renderer breaks
     // native contexts even when a standalone import appears to succeed.
     for (const name of ['@opencode', '@opentui', 'solid-js', 'zod']) await symlink(path.join(root, 'node_modules', name), path.join(folder, 'node_modules', name))
@@ -41,5 +44,9 @@ test('packaged terminal entry loads from node_modules without a consumer JSX con
       cwd: folder, encoding: 'utf8', env: { ...process.env, BUN_OPTIONS: '' },
     })
     expect(output.trim()).toBe('installed-tui-ok')
+    const v1 = execFileSync(process.execPath, ['--eval', 'const { default: plugin } = await import("./node_modules/trajviz-obs-opencode/dist/tui-v1.js"); console.log(plugin.id, typeof plugin.tui)'], {
+      cwd: folder, encoding: 'utf8', env: { ...process.env, BUN_OPTIONS: '' },
+    })
+    expect(v1.trim()).toBe('trajviz-obs function')
   } finally { await rm(folder, { recursive: true, force: true }) }
 })

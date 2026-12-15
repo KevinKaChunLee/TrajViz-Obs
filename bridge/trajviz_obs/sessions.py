@@ -10,6 +10,7 @@ import argparse
 import contextlib
 import json
 import os
+import stat
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -94,7 +95,12 @@ def _looks_like_path(spec: str) -> bool:
 
 def _kind(target: Path) -> Literal["file", "dir"] | None:
     """Whether *target* is a file or a directory (None for neither); ``OSError`` when the OS cannot look it up."""
-    return "file" if target.is_file() else "dir" if target.is_dir() else None
+    # On Python 3.14, is_file() and is_dir() also suppress permission errors.
+    try:
+        mode = target.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return "file" if stat.S_ISREG(mode) else "dir" if stat.S_ISDIR(mode) else None
 
 
 def resolve_session(spec: str, *, cwd: str, config_dir: Path) -> Resolved:
