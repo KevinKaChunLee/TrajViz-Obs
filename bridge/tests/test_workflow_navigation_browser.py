@@ -1,0 +1,91 @@
+"""Run the shipped Workflow navigator in a local browser against a synthetic trace."""
+
+import json
+import os
+import shutil
+import subprocess
+from html import escape
+from pathlib import Path
+
+import pytest
+from test_workflow_navigation_model import _call, _load, _message, _session
+
+from trajviz_obs.workflow_navigation_model import workflow_navigation_data
+from trajviz_obs.workflow_navigation_ui import NAVIGATION_JS
+
+
+def test_shared_call_navigation_and_bookmarks(tmp_path):
+    chrome = os.getenv("TRAJVIZ_OBS_TEST_CHROME") or shutil.which("google-chrome") or shutil.which("chromium")
+    if not chrome:
+        pytest.skip("Set TRAJVIZ_OBS_TEST_CHROME to run the navigator in Chrome or Chromium")
+
+    leaf = _session("leaf", [_message("leaf", "tests", 30, _call("one", "", tool="bash"),
+                                     _call("two", "", tool="bash"))], parent="review")
+    review = _session("review", [_message("review", "work", 20, _call("nested", "leaf"))],
+                      parent="main", children=[leaf])
+    source = _session("main", [
+        _message("main", "first", 10, _call("first", "review")),
+        _message("main", "next", 40, _call("second", "review"), _call("third", "review")),
+    ], children=[review])
+    trace = workflow_navigation_data(_load(tmp_path, source))
+    # Keep selection, call resolution and markup in the actual navigator. Only stub the host jump.
+    page = tmp_path / "navigation.html"
+    checks = r"""
+    const control = key => document.querySelector('[data-control="' + key + '"]');
+    const click = key => control(key).click();
+    const check = (ok, message) => { if (!ok) throw new Error(message); };
+    try {
+      const oldRow = control("agent-0");
+      oldRow.focus();
+      click("agent-1");
+      control("agent-1").focus();
+      check(oldRow.tabIndex === 0, "Focus changed a detached agent tree");
+      control("agent-1").dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowDown", bubbles:true}));
+      check(document.activeElement === control("agent-2"), "Cannot move through the new agent tree");
+      const selected = control("step-1");
+      const jump = new CustomEvent("trajviz:workflow-step", {detail: 1});
+      document.dispatchEvent(Object.assign(jump, {workflowAction: "step"}));
+      check(selected && selected === control("step-1"), "Jump rebuilt the selected timeline twice");
+      check(control("out").disabled, "Ambiguous caller was guessed");
+      const picker = control("chooseCaller");
+      picker.value = "3";
+      picker.dispatchEvent(new Event("change"));
+      click("into");
+      check(control("step-2").textContent.includes("bash +1"), "Missing second tool");
+      click("out");
+      check(control("out").textContent.includes("#3 · Call 2"), "Lost manual caller on nested return");
+      click("mark");
+      click("out");
+      check(control("into-1").classList.contains("obs-trace-return"), "Highlighted wrong call");
+      click("into-0");
+      check(control("mark").getAttribute("aria-pressed") === "false", "Mark matched a different call");
+      click("marked");
+      check(control("out").textContent.includes("#3 · Call 2"), "Mark lost the caller");
+      document.documentElement.lang = "zh-CN";
+      document.dispatchEvent(new Event("trajviz:language"));
+      check(control("out").textContent.includes("#3 · 调用 2"), "Translation lost the caller");
+      click("out");
+      click("mark");
+      click("into-0");
+      click("out");
+      click("marked");
+      check(control("into-1").classList.contains("obs-trace-return"), "Mark lost the highlighted call");
+      control("step-3").focus();
+      control("step-3").dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowUp", bubbles:true}));
+      check(control("step-0").tabIndex === 0 && control("step-3").tabIndex === -1, "Stale tab stop");
+      document.title = "passed";
+    } catch (error) { document.title = String(error); }
+    """
+    page.write_text(
+        '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>pending</title></head>'
+        '<body><div class="obs-workflow-navigation">'
+        f'<template class="obs-trace-data" data-obs-trace="{escape(json.dumps(trace))}"></template></div>'
+        f'<script>window.tvGotoWorkflowStep = () => {{}}; ({NAVIGATION_JS})(document.body);{checks}</script></body></html>',
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [str(Path(chrome)), "--headless", "--disable-background-networking", "--no-first-run",
+         f"--user-data-dir={tmp_path / 'profile'}", "--dump-dom", page.as_uri()],
+        capture_output=True, text=True, encoding="utf-8", timeout=30, check=True,
+    )
+    assert "<title>passed</title>" in result.stdout, result.stdout.partition("</title>")[0]

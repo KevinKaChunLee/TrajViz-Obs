@@ -48,6 +48,9 @@ def test_initial_workflow_load_does_not_prerender_detail_panels(fixture_session,
     assert all(isinstance(block, gr.State) for block in detail.inputs[:3])
     assert detail.trigger_mode == "always_last"
     assert any(fn.js == DETAIL_JS for fn in app.fns.values())
+    assert DETAIL_JS.index("target.innerHTML = result.html") < DETAIL_JS.index(
+        "document.dispatchEvent(new CustomEvent('trajviz:workflow-detail', {detail: result.index}))"
+    )
     assert detail_store(steps) != detail_store(steps)  # A reload invalidates pending responses, even for the same file.
 
 
