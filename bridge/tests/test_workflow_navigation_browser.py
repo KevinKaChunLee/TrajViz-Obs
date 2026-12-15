@@ -35,7 +35,17 @@ def test_shared_call_navigation_and_bookmarks(tmp_path):
     const click = key => control(key).click();
     const check = (ok, message) => { if (!ok) throw new Error(message); };
     try {
+      const oldRow = control("agent-0");
+      oldRow.focus();
       click("agent-1");
+      control("agent-1").focus();
+      check(oldRow.tabIndex === 0, "Focus changed a detached agent tree");
+      control("agent-1").dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowDown", bubbles:true}));
+      check(document.activeElement === control("agent-2"), "Cannot move through the new agent tree");
+      const selected = control("step-1");
+      const jump = new CustomEvent("trajviz:workflow-step", {detail: 1});
+      document.dispatchEvent(Object.assign(jump, {workflowAction: "step"}));
+      check(selected && selected === control("step-1"), "Jump rebuilt the selected timeline twice");
       check(control("out").disabled, "Ambiguous caller was guessed");
       const picker = control("chooseCaller");
       picker.value = "3";

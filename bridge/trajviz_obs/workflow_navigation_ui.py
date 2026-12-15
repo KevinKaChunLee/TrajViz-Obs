@@ -629,10 +629,11 @@ NAVIGATION_JS = r"""(root) => {
     }
     rail.replaceChildren(heading, group);
     rail.scrollTop = scroll;
-    bindRowKeys(rail);
+    // The rail survives rerenders. Bind listeners to the new tree so old rows can be collected.
+    bindRowKeys(group, rail);
   }
 
-  function bindRowKeys(list) {
+  function bindRowKeys(list, scroller = list) {
     const controls = [...list.querySelectorAll("button:not(:disabled)")];
     const selected = controls.find(row => row.hasAttribute("aria-current")) ?? controls[0];
     for (const row of controls) row.tabIndex = row === selected ? 0 : -1;
@@ -654,10 +655,10 @@ NAVIGATION_JS = r"""(root) => {
       const next = controls[Math.max(0, Math.min(target, controls.length - 1))];
       setTabStop(next);
       next.focus({preventScroll: true});
-      revealRow(list, next);
+      revealRow(scroller, next);
     };
     if (selected) browser.requestAnimationFrame(() => {
-      if (tabStop?.isConnected) revealRow(list, tabStop);
+      if (tabStop?.isConnected) revealRow(scroller, tabStop);
     });
   }
 
@@ -1127,6 +1128,12 @@ NAVIGATION_JS = r"""(root) => {
   document.addEventListener("trajviz:workflow-detail", updateStepDetails);
   document.addEventListener("trajviz:workflow-step", event => {
     if (!template?.isConnected || template.getAttribute("data-obs-trace") !== payload) return;
+    // openStep already selected this row. The native jump still updates history and the detail panel.
+    if (event.workflowAction && Number(event.detail) === index) {
+      remember();
+      updateStepDetails();
+      return;
+    }
     synchronize(Number(event.detail), browser.history.state?.obsTraceLocation);
   });
   browser.addEventListener("popstate", event => {
