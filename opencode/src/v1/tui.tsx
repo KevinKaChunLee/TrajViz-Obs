@@ -29,6 +29,7 @@ function confirm(api: TuiPluginApi, title: string, message: string, signal: Abor
     signal.addEventListener('abort', cancel, { once: true })
     api.ui.dialog.replace(() => api.ui.DialogConfirm({ title, message: safeText(message), onConfirm: () => finish(true), onCancel: cancel }),
       () => { signal.removeEventListener('abort', cancel); resolve(false) })
+    api.ui.dialog.setSize('xlarge')
   })
 }
 

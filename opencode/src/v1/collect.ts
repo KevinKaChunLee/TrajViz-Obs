@@ -6,6 +6,7 @@ import { record, validateSource, type NativeSource } from '../collect.js'
 
 type SessionInfo = Pick<Session, 'id' | 'parentID' | 'workspaceID' | 'projectID' | 'directory' | 'version' | 'model'>
 type Row = { info: Message | DesktopMessage; parts: Part[] }
+type TaskReferences = Map<string, Record<string, unknown>[]>
 // Both 1.x SDKs return the same records, but have different request builders.
 // Keep the connection, directory and authentication provided by the host.
 type ReadResult<T> = Promise<{ data?: T; response: Response }>
@@ -23,19 +24,23 @@ function failure(error: NonNullable<AssistantMessage['error']>) {
   return { type: error.name, message: typeof message === 'string' && message ? message : error.name }
 }
 
-function tool(part: ToolPart, children: Set<string>) {
+function tool(part: ToolPart, children: TaskReferences) {
   const state = part.state
   const clock = 'time' in state ? state.time : undefined
   const metadata = { ...('metadata' in state ? state.metadata : {}) }
-  // 1.x task tools use sessionId. Only an unambiguous spawn can link a child.
+  // Preserve the 1.x reference as sessionId. The bridge treats sessionID as
+  // a spawn link, so publish it only after the host confirms the parent.
   if (['task', 'subagent', 'agent'].includes(part.tool.toLowerCase())) {
     const { sessionId, sessionID, parentSessionId } = metadata
     const id = sessionId ?? sessionID
+    delete metadata.sessionID
+    if (sessionId === undefined && sessionID !== undefined) metadata.sessionId = sessionID
     if (validID(id) && (sessionId === undefined || sessionID === undefined || sessionId === sessionID)
       && (parentSessionId === undefined || parentSessionId === part.sessionID)) {
-      metadata.sessionID = id
-      children.add(id)
-    } else delete metadata.sessionID
+      const calls = children.get(id) ?? []
+      calls.push(metadata)
+      children.set(id, calls)
+    }
   }
   return { ...part, name: part.tool, state: { ...state, metadata },
     time: { ran: clock?.start, completed: clock && 'end' in clock ? clock.end : undefined } }
@@ -43,7 +48,7 @@ function tool(part: ToolPart, children: Set<string>) {
 
 /** Map the legacy info/parts records onto the bridge's flat message schema.
  * Clocks are already milliseconds. The five token components are disjoint. */
-function messages(rows: Row[], children: Set<string>) {
+function messages(rows: Row[], children: TaskReferences) {
   const compactions = new Map<string, string>()
   return rows.map(({ info, parts }): Record<string, unknown> => {
     if (info.role === 'user') {
@@ -93,6 +98,9 @@ export async function readHistory(history: History, sessionID: string, directory
   signal?.throwIfAborted()
   if (!projectID) throw new Error('Could not verify the current OpenCode project.')
   const root = await canonical(directory)
+  // A reference in another branch may be encountered before the actual spawn.
+  // Bound host lookups independently of the sessions accepted into the tree.
+  const sessions = new Map<string, SessionInfo | null>()
   const seen = new Set<string>()
   let bytes = 0
   const account = (value: unknown) => {
@@ -103,13 +111,21 @@ export async function readHistory(history: History, sessionID: string, directory
     signal?.throwIfAborted()
     if (seen.has(id)) return
     if (depth > 32) throw new Error('OpenCode session nesting exceeds the supported depth.')
-    if (seen.size >= 64) throw new Error('OpenCode session family exceeds 64 sessions.')
-    seen.add(id)
-    const result = await history.get(id)
-    signal?.throwIfAborted()
-    if (parent && result.response?.status === 404) return
-    const session = result.data
-    if (!session || session.id !== id) throw new Error('OpenCode did not return the requested session.')
+    let session = sessions.get(id)
+    if (session === null) return
+    if (session === undefined) {
+      if (sessions.size >= 64) throw new Error('OpenCode session family exceeds 64 sessions.')
+      const result = await history.get(id)
+      signal?.throwIfAborted()
+      if (parent && result.response?.status === 404) {
+        sessions.set(id, null)
+        return
+      }
+      session = result.data
+      if (!session || session.id !== id) throw new Error('OpenCode did not return the requested session.')
+      account(session)
+      sessions.set(id, session)
+    }
     const raw = record(session)
     if (parent && (session.parentID !== parent.id || session.workspaceID !== parent.workspaceID ||
       raw.fork || raw.forkedFrom || raw.forkedFromID)) return
@@ -117,7 +133,7 @@ export async function readHistory(history: History, sessionID: string, directory
       if (parent) return
       throw new Error('OpenCode session belongs to another project or directory.')
     }
-    account(session)
+    seen.add(id)
     // Pages arrive newest first, with each page internally in chronological order.
     const pages: Row[][] = [], ids = new Set<string>(), cursors = new Set<string>()
     let before: string | undefined
@@ -125,7 +141,10 @@ export async function readHistory(history: History, sessionID: string, directory
       signal?.throwIfAborted()
       const page = await history.page(id, 200, before)
       signal?.throwIfAborted()
-      if (parent && page.response?.status === 404) return
+      if (parent && page.response?.status === 404) {
+        sessions.set(id, null)
+        return
+      }
       if (!Array.isArray(page.data)) throw new Error('OpenCode did not return the requested message history.')
       account(page.data)
       for (const row of page.data) {
@@ -142,12 +161,14 @@ export async function readHistory(history: History, sessionID: string, directory
       if (before && (cursors.has(before) || !page.data.length)) throw new Error('OpenCode returned an invalid message cursor.')
       if (before) cursors.add(before)
     } while (before)
-    const references = new Set<string>()
+    const references: TaskReferences = new Map()
     const records = messages(pages.reverse().flat(), references)
     const children: NativeSource[] = []
-    for (const childID of references) {
+    for (const [childID, calls] of references) {
       const child = await read(childID, session, depth + 1)
-      if (child) children.push(child)
+      if (!child) continue
+      children.push(child)
+      for (const metadata of calls) metadata.sessionID = childID
     }
     const model = session.model ?? records.findLast(m => m.type === 'assistant' || m.type === 'user')?.model
     return { source_format: 'opencode_v2', schema_version: 1, host_version: session.version,
@@ -155,5 +176,7 @@ export async function readHistory(history: History, sessionID: string, directory
   }
   const source = await read(sessionID)
   signal?.throwIfAborted()
-  return validateSource(source)
+  // Missing children still need the warning normally inferred by the bridge.
+  const warnings = [...sessions].flatMap(([id, info]) => info ? [] : [`Subagent ${id} was referenced but its messages were unavailable.`])
+  return validateSource(warnings.length ? { ...source, warnings } : source)
 }

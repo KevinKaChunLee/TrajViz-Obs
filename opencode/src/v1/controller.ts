@@ -23,7 +23,7 @@ type Actions = {
 }
 
 export class TerminalController {
-  private active?: AbortController
+  private active?: { controller: AbortController; sub: string }
   private readonly updater = new LocalCheckoutUpdater({ entryURL: import.meta.url,
     workerSource: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/shared/local-update.ts') })
   private readonly usage: ReturnType<typeof createUsageReporter>
@@ -54,11 +54,17 @@ export class TerminalController {
 
   private async update(check: boolean, signal: AbortSignal): Promise<CommandResult> {
     const status = await this.updater.check(signal)
+    signal.throwIfAborted()
     const header = 'TrajViz Obs ' + manifest.version + ' · OpenCode ' + this.backend.ctx.app.version + '\n'
     const plan = status.plan
     if (check || !plan) return { text: header + status.text }
-    const detail = [header + status.text, ...plan.steps,
-      'This closes Obs dashboards running in this terminal.'].join('\n')
+    // The host confirmation dialog cannot scroll. Keep the full report in --check.
+    const detail = [
+      plan.root, 'From ' + plan.effectiveRemote,
+      `main · ${plan.currentVersion} → ${plan.availableVersion}`, plan.available,
+      'Close this terminal’s dashboards, fast-forward the shared checkout and rebuild with locked dependencies.',
+      'Restart the terminal and Desktop after updating.',
+    ].join('\n')
     if (!await this.actions.confirm('Update TrajViz Obs?', detail, signal)) return { text: 'Update cancelled.' }
     const result = await this.updater.apply(plan.token, { signal, progress: this.actions.notify,
       beforeApply: async () => { await this.backend.stop('dashboard'); await this.backend.stop('converge') } })
@@ -77,12 +83,13 @@ export class TerminalController {
     }
     if (sub === 'cancel') {
       if (!this.active) return { text: 'No active Obs command.' }
-      this.track('cancel')
-      this.active.abort()
-      return { text: 'Cancelling Obs command…' }
+      const { controller, sub: pending } = this.active
+      controller.abort()
+      return { text: pending === 'update' ? 'Cancellation requested. An update already being applied will finish.' : 'Cancelling Obs command…' }
     }
     if (this.active) return { text: 'Obs is busy. Run /obs cancel to stop the current command.' }
-    const controller = this.active = new AbortController()
+    const controller = new AbortController()
+    this.active = { controller, sub }
     const signal = AbortSignal.any([controller.signal, this.lifetime])
     const runID = randomUUID(), started = performance.now()
     const execute = async (): Promise<CommandResult> => {
@@ -107,7 +114,8 @@ export class TerminalController {
     try {
       if (feature) void this.notice().catch(() => {})
       const result = await execute()
-      signal.throwIfAborted()
+      // The worker finishes an in-progress checkout change even after a cancellation request.
+      if (sub !== 'update') signal.throwIfAborted()
       outcome = commandUsageOutcome(result)
       return result
     } catch (error) {
@@ -121,7 +129,7 @@ export class TerminalController {
   }
 
   async close() {
-    this.active?.abort()
+    this.active?.controller.abort()
     await Promise.all([this.usage.flush(), this.backend.close()])
   }
 }

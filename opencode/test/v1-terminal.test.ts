@@ -7,7 +7,7 @@ import { Backend, type V1Host } from '../src/backend.js'
 import { commandUsageOutcome } from '../src/telemetry.js'
 import { registerCommands, terminalHost } from '../src/v1/host.js'
 import { TerminalController } from '../src/v1/controller.js'
-import { LocalCheckoutUpdater } from '../src/shared/local-update.js'
+import { LocalCheckoutUpdater, type LocalUpdatePlan } from '../src/shared/local-update.js'
 
 function terminalPrompt() {
   const calls: string[] = []
@@ -99,7 +99,8 @@ test('the 1.x session picker stays in the current directory and never queries a 
 
 const keys = ['TRAJVIZ_OBS_TELEMETRY', 'TRAJVIZ_OBS_TELEMETRY_STATE_DIR', 'TRAJVIZ_OBS_UPDATE_NOTICES'] as const
 let env: [string, string | undefined][], directory: string, backend: Backend, controller: TerminalController
-let confirm = mock(async () => false)
+const decline = async (_title: string, _message: string) => false
+let confirm = mock(decline)
 const closePane = mock(() => {})
 beforeEach(async () => {
   env = keys.map(key => [key, process.env[key]])
@@ -113,7 +114,7 @@ beforeEach(async () => {
     capture: async id => ({ source_format: 'opencode_v2', schema_version: 1, session: { id }, directory, messages: [], children: [], window: 128000 }),
   }
   backend = new Backend(host, { cacheRoot: directory })
-  confirm = mock(async () => false)
+  confirm = mock(decline)
   const preferences = { watch: true, statusline: false }
   controller = new TerminalController(backend, {
     confirm, closePane, notify() {}, preference(name, value) { return preferences[name] = value ?? preferences[name] },
@@ -160,15 +161,49 @@ test('cancel interrupts work, prevents overlapping commands and releases the ter
   expect((await run('help')).text).toContain('OpenCode 1')
 })
 
+function availableUpdate() {
+  const plan: LocalUpdatePlan = {
+    token: 'reviewed', root: directory, branch: 'main', remote: 'https://github.com/rshu/TrajViz-Obs.git',
+    effectiveRemote: 'file:///local/mirror', current: 'a'.repeat(40), available: 'b'.repeat(40),
+    version: '0.6.0', currentVersion: '0.6.0', availableVersion: '0.6.1', expiresAt: Date.now() + 60_000, steps: ['Rebuild'],
+  }
+  spyOn(LocalCheckoutUpdater.prototype, 'check').mockResolvedValue({ state: 'available', text: 'Available', plan })
+  return plan
+}
+
 test('update checks and declined plans never apply changes, confirmation uses only the reviewed token', async () => {
-  const plan = { token: 'reviewed', root: directory, effectiveRemote: 'origin', steps: ['Rebuild'] }
-  spyOn(LocalCheckoutUpdater.prototype, 'check').mockResolvedValue({ state: 'available', text: 'Available', plan: plan as import('../src/shared/local-update.js').LocalUpdatePlan })
+  const plan = availableUpdate()
   const apply = spyOn(LocalCheckoutUpdater.prototype, 'apply').mockResolvedValue({ state: 'updated', text: 'Updated to 0.6.1. Restart the OpenCode 1 terminal.' })
   expect((await run('update --check')).text).toContain('Available')
   expect(confirm).not.toHaveBeenCalled()
   expect((await run('update')).text).toContain('cancelled')
+  const detail = confirm.mock.calls[0]![1]
+  for (const item of [directory, plan.effectiveRemote, plan.available, '0.6.0 → 0.6.1', 'dashboards', 'rebuild', 'Restart']) {
+    expect(detail).toContain(item)
+  }
+  expect(detail.split('\n').length).toBeLessThanOrEqual(7)
   expect(apply).not.toHaveBeenCalled()
   confirm.mockResolvedValue(true)
   expect((await run('update')).text).toContain('Updated to 0.6.1')
   expect(apply.mock.calls[0]![0]).toBe('reviewed')
+})
+
+test('late cancellation preserves the update worker’s final result', async () => {
+  availableUpdate()
+  confirm.mockResolvedValue(true)
+  const apply = spyOn(LocalCheckoutUpdater.prototype, 'apply')
+  const track = spyOn(controller, 'track')
+  for (const result of [
+    { state: 'updated', text: 'Updated. Restart OpenCode.' },
+    { state: 'error', text: 'Build incomplete. Repair before restarting.' },
+    { state: 'cancelled', text: 'No checkout update was applied.' },
+  ] as const) {
+    apply.mockImplementationOnce(async () => {
+      expect((await run('cancel')).text).toContain('will finish')
+      return result
+    })
+    expect((await run('update')).text).toBe(result.text)
+    expect(controller.busy).toBe(false)
+  }
+  expect(track).not.toHaveBeenCalled()
 })

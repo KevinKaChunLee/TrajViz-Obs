@@ -69,11 +69,58 @@ describe('OpenCode 1.x history', () => {
     expect(tools.at(-1)).toMatchObject({ name: 'bash', state: { status: 'error', error: 'Failed' },
       time: { ran: start + 1300, completed: start + 1400 } })
     expect(source.children.map(child => child.session.id)).toEqual(['child'])
+    expect(source).toMatchObject({ warnings: ['Subagent missing was referenced but its messages were unavailable.'] })
     expect(h.requests.filter(p => p.endsWith('/message'))).toEqual(['/session/root/message', '/session/root/message', '/session/child/message'])
     expect(h.requests).not.toContain('/session/unconfirmed')
     expect(h.requests).not.toContain('/session/conflict')
     expect(h.requests).not.toContain('/session/other')
     expect(h.requests).not.toContain('/session/read')
+  })
+
+  test('only the verified parent links a shared reference regardless of traversal order', async () => {
+    for (const order of [['left', 'right'], ['right', 'left']]) {
+      const h = reader(path => {
+        const id = path.split('/')[2]!
+        if (path === '/session/root/message') return [row('r', 'assistant', order.map(sessionId => spawn({ sessionId })))]
+        if (path === '/session/left' || path === '/session/right') return session(id, { parentID: 'root' })
+        if (path === '/session/child') return session('child', { parentID: 'right' })
+        if (path === '/session/left/message' || path === '/session/right/message') {
+          return [row('m', 'assistant', [spawn({ sessionId: 'child' }), spawn({ sessionID: 'child' })], {}, id)]
+        }
+        if (path === '/session/child/message') return [row('c', 'assistant', [spawn({ sessionId: 'root' })], {}, 'child')]
+      })
+      const source = await h.capture()
+      const left = source.children.find(c => c.session.id === 'left')!
+      const right = source.children.find(c => c.session.id === 'right')!
+      expect(left.children).toEqual([])
+      expect(right.children.map(c => c.session.id)).toEqual(['child'])
+      const child = right.children[0]!
+      expect(child.children).toEqual([])
+      for (const [node, target] of [[left, 'child'], [child, 'root']] as const) {
+        for (const part of node.messages[0]!.content as object[]) {
+          expect(part).toMatchObject({ state: { metadata: { sessionId: target } } })
+          expect(part).not.toHaveProperty('state.metadata.sessionID')
+        }
+      }
+      for (const part of right.messages[0]!.content as object[]) expect(part).toHaveProperty('state.metadata.sessionID', 'child')
+      for (const path of ['/session/child', '/session/child/message', '/session/root']) {
+        expect(h.requests.filter(p => p === path)).toHaveLength(1)
+      }
+    }
+  })
+
+  test('missing and rejected references cannot bypass the family lookup limit', async () => {
+    const h = reader(path => {
+      if (path === '/session/root/message') {
+        const refs = Array.from({ length: 64 }, (_, i) => spawn({ sessionId: 'child' + i }))
+        return [row('a', 'assistant', refs)]
+      }
+      if (path === '/session/child0') return session('child0', { parentID: 'root' }) // history unavailable
+      if (path === '/session/child1') return session('child1', { parentID: 'other' })
+    })
+    await expect(h.capture()).rejects.toThrow('64 sessions')
+    expect(h.requests).not.toContain('/session/child63')
+    expect(h.requests).not.toContain('/session/child1/message')
   })
 
   test('pairs compaction summaries with their requests, preserving incomplete and failed states', async () => {
