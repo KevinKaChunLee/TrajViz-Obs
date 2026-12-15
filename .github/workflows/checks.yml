@@ -73,7 +73,7 @@ jobs:
           bun test
 
   opencode:
-    name: OpenCode 2 adapter
+    name: OpenCode 1 and 2 adapters
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:

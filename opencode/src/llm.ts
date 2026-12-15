@@ -24,9 +24,15 @@ export function cancelModel(backend: Backend, runID?: string): boolean {
   return cancelled
 }
 
+function modelHost(backend: Backend) {
+  if ('capture' in backend.ctx) throw new Error('OpenCode 1 model commands require llm=env in the plugin options and a configured environment provider.')
+  return backend.ctx
+}
+
 async function request(backend: Backend, input: RunInput, signal: AbortSignal): Promise<Pending | CommandResult> {
   const parsed = parseArgs(input.args), {sub:feature,flags} = parsed
   if (!['analyze', 'fixes', 'label'].includes(feature)) throw new Error('Unknown model feature.')
+  const host = backend.options.llm === 'env' ? undefined : modelHost(backend)
   const analyze = feature === 'analyze' ? analyzeSelection(input.args) : undefined
   const selector = analyze ? analyze.session : typeof flags.session === 'string' ? flags.session : undefined
   const captureSessionID = analyze ? analyze.captureSessionId : typeof flags['session-id'] === 'string' ? flags['session-id'] : undefined
@@ -70,8 +76,8 @@ async function request(backend: Backend, input: RunInput, signal: AbortSignal): 
   let model: Pending['model']
   const explicit = feature === 'label' && typeof flags.model === 'string' ? flags.model : undefined
   const configured = explicit ?? (backend.options.llm === 'env' ? undefined : feature === 'label' ? backend.options.labelModel : backend.options.analysisModel)
-  if (backend.options.llm !== 'env') {
-    const session = input.sessionID === 'home' ? {} : record(await backend.ctx.session.get({sessionID:input.sessionID} as Parameters<Backend['ctx']['session']['get']>[0]))
+  if (host) {
+    const session = input.sessionID === 'home' ? {} : record(await host.session.get({sessionID:input.sessionID} as Parameters<typeof host.session.get>[0]))
     model = input.model ?? (Object.keys(record(session.model)).length ? record(session.model) as Pending['model'] : undefined)
     if (configured && configured !== 'session') {
       const slash = configured.indexOf('/')
@@ -79,7 +85,7 @@ async function request(backend: Backend, input: RunInput, signal: AbortSignal): 
       model = { providerID: configured.slice(0, slash), id: configured.slice(slash + 1) }
     }
     if (!model) {
-      const fallback = await backend.ctx.model.default()
+      const fallback = await host.model.default()
       if (fallback.data) model = { providerID: fallback.data.providerID, id: fallback.data.id }
     }
     if (!model) throw new Error('Select an OpenCode model before using analysis or labeling.')
@@ -117,6 +123,7 @@ export async function runModel(backend: Backend, input: RunInput, signal: AbortS
   if (backend.options.llm === 'env') {
     doc = await backend.runtime.run([feature === 'analyze' ? 'ask' : feature, ...argv, ...(feature === 'label' && labelModel ? ['--model', labelModel] : [])], signal, 600_000)
   } else {
+    const host = modelHost(backend)
     const captured = plan.prompts ? plan : JSON.parse(await readFile(plan.path, 'utf8')) as Plan
     if (captured.hash !== plan.hash || !Array.isArray(captured.prompts) || captured.prompts.length !== plan.plan.calls) throw new Error('The model prompt plan changed. Run the command again.')
     const replies: {index:number;text?:string;error?:string}[] = []
@@ -125,7 +132,7 @@ export async function runModel(backend: Backend, input: RunInput, signal: AbortS
       if (prompt.delay_s) await delay(prompt.delay_s * 1000, undefined, { signal })
       await backend.progress(input.runID, `${line}\nRunning call ${replies.length + 1} of ${captured.prompts.length}…`)
       try {
-        const result = await backend.ctx.experimental.generate.text({ model, prompt: `${prompt.system ? `${prompt.system}\n\n` : ''}${prompt.prompt}` } as Parameters<Backend['ctx']['experimental']['generate']['text']>[0], { signal: AbortSignal.any([signal, AbortSignal.timeout(prompt.timeout_s * 1000)]) })
+        const result = await host.experimental.generate.text({ model, prompt: `${prompt.system ? `${prompt.system}\n\n` : ''}${prompt.prompt}` } as Parameters<typeof host.experimental.generate.text>[0], { signal: AbortSignal.any([signal, AbortSignal.timeout(prompt.timeout_s * 1000)]) })
         if (Buffer.byteLength(result.text) > 1024 * 1024) throw new Error('Model response exceeded 1 MiB.')
         replies.push({ index: prompt.index, text: result.text })
       } catch (error) {

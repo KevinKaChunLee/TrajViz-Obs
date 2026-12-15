@@ -33,7 +33,7 @@ async function fixture(count: number, mode: 'session' | 'env' = 'session') {
         generations.push(input); return { text: 'Controlled reply' }
       } } },
     },
-  } as unknown as Backend
+  } as unknown as Backend & { ctx: import('@opencode/plugin').Plugin.Context }
   const input: RunInput = { sessionID: 'ses_test', args: 'analyze Explain the failure', runID: 'run_test', model: { providerID: 'test', id: 'selected' } }
   return { backend, input, folder, transcript, original, plan, calls, generations, progress, replies }
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an OpenCode 1.x terminal plugin alongside OpenCode 2 terminal and Desktop support. Both builds share the session dashboard, diagnostics, and exports. Use `tui.json` for 1.x and `opencode.json` for 2.x.
+
 - Add quiet version notices across the coding agent adapters, using native package notices where available and checking supported checkouts when you use Obs. Pi can now wait for an active response to finish before reloading after an update. OpenCode reports whether a rebuilt local adapter is active in its server and interface.
 
 - Upgrade the default analysis engine to TrajViz 0.7.1: 37 single-run views, 54 JSON Schema files (schema version 2), and the built-in Prompt Evolution / `prompt_construction` view. Private component sidecars remain separate and excluded from ordinary session exports; their dashboard tab is now named Captured components. DevEco supports a bounded `view prompt_construction --request-id <id>` selector.

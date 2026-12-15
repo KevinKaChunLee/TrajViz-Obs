@@ -1,0 +1,143 @@
+import type { AssistantMessage, Message, OpencodeClient, Part, Session, ToolPart } from '@opencode-ai/sdk/v2'
+import { realpath } from 'node:fs/promises'
+import path from 'node:path'
+import { record, validateSource, type NativeSource } from '../collect.js'
+
+type Reader = Pick<OpencodeClient, 'project' | 'session'>
+type Row = { info: Message; parts: Part[] }
+const validID = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{1,256}$/.test(value)
+const canonical = (directory: string) => realpath(directory).catch(() => path.resolve(directory))
+
+// Keep the error message without copying the HTTP response body or headers into exports.
+function failure(error: NonNullable<AssistantMessage['error']>) {
+  const message = error.data?.message
+  return { type: error.name, message: typeof message === 'string' && message ? message : error.name }
+}
+
+function tool(part: ToolPart, children: Set<string>) {
+  const state = part.state
+  const clock = 'time' in state ? state.time : undefined
+  const metadata = { ...('metadata' in state ? state.metadata : {}) }
+  // 1.x task tools use sessionId. Only an unambiguous spawn can link a child.
+  if (['task', 'subagent', 'agent'].includes(part.tool.toLowerCase())) {
+    const { sessionId, sessionID, parentSessionId } = metadata
+    const id = sessionId ?? sessionID
+    if (validID(id) && (sessionId === undefined || sessionID === undefined || sessionId === sessionID)
+      && (parentSessionId === undefined || parentSessionId === part.sessionID)) {
+      metadata.sessionID = id
+      children.add(id)
+    } else delete metadata.sessionID
+  }
+  return { ...part, name: part.tool, state: { ...state, metadata },
+    time: { ran: clock?.start, completed: clock && 'end' in clock ? clock.end : undefined } }
+}
+
+/** Map the legacy info/parts records onto the bridge's flat message schema.
+ * Clocks are already milliseconds. The five token components are disjoint. */
+function messages(rows: Row[], children: Set<string>) {
+  const compactions = new Map<string, string>()
+  return rows.map(({ info, parts }): Record<string, unknown> => {
+    if (info.role === 'user') {
+      const marker = parts.find(p => p.type === 'compaction')
+      if (marker) compactions.set(info.id, marker.auto ? 'auto' : 'manual')
+      const text = parts.flatMap(p => {
+        if (p.type === 'text' && !p.ignored && !p.synthetic) return [p.text]
+        if (p.type === 'file') return ['[Attached ' + (p.filename || p.mime) + ']']
+        if (p.type === 'subtask') return [p.prompt]
+        return []
+      }).join('\n')
+      // Automatic continuation prompts and compaction requests are host records.
+      const synthetic = marker || parts.length > 0 && parts.every(p => p.type === 'text' && (p.synthetic || p.ignored))
+      return { ...info, type: synthetic ? 'synthetic' : 'user', text, content: parts,
+        model: { ...info.model, id: info.model?.modelID } }
+    }
+    const reason = info.summary && compactions.get(info.parentID)
+    const model = { id: info.modelID, providerID: info.providerID, variant: info.variant }
+    const error = info.error && failure(info.error)
+    const content = parts.map(p => {
+      if (p.type === 'tool') return tool(p, children)
+      if (p.type === 'retry') return { ...p, error: failure(p.error) }
+      return p
+    })
+    const message = { ...info, model, error, content }
+    if (!reason) return { ...message, type: 'assistant' }
+    // Only a successful, finished summary actually resets the context.
+    const summary = parts.flatMap(p => p.type === 'text' ? [p.text.trim()] : []).filter(Boolean).join('\n\n')
+    return { ...message, type: 'compaction', reason, summary,
+      status: error ? 'failed' : info.finish ? 'completed' : 'running' }
+  })
+}
+
+export async function captureSession(client: Reader, sessionID: string, directory: string, signal?: AbortSignal): Promise<NativeSource> {
+  if (!validID(sessionID) || !directory || directory.includes('\0')) throw new Error('Invalid OpenCode session selection.')
+  signal?.throwIfAborted()
+  const options = { signal, throwOnError: false }
+  const projectID = (await client.project.current({ directory }, options)).data?.id
+  signal?.throwIfAborted()
+  if (!projectID) throw new Error('Could not verify the current OpenCode project.')
+  const root = await canonical(directory)
+  const seen = new Set<string>()
+  let bytes = 0
+  const account = (value: unknown) => {
+    bytes += Buffer.byteLength(JSON.stringify(value))
+    if (bytes > 32 * 1024 * 1024) throw new Error('OpenCode session family exceeds 32 MiB.')
+  }
+  async function read(id: string, parent?: Session, depth = 0): Promise<(NativeSource & {host_version: string}) | undefined> {
+    signal?.throwIfAborted()
+    if (seen.has(id)) return
+    if (depth > 32) throw new Error('OpenCode session nesting exceeds the supported depth.')
+    if (seen.size >= 64) throw new Error('OpenCode session family exceeds 64 sessions.')
+    seen.add(id)
+    const params = { sessionID: id, directory }
+    const result = await client.session.get(params, options)
+    signal?.throwIfAborted()
+    if (parent && result.response?.status === 404) return
+    const session = result.data
+    if (!session || session.id !== id) throw new Error('OpenCode did not return the requested session.')
+    const raw = record(session)
+    if (parent && (session.parentID !== parent.id || session.workspaceID !== parent.workspaceID ||
+      raw.fork || raw.forkedFrom || raw.forkedFromID)) return
+    if (session.projectID !== projectID || !session.directory || path.relative(root, await canonical(session.directory))) {
+      if (parent) return
+      throw new Error('OpenCode session belongs to another project or directory.')
+    }
+    account(session)
+    // Pages arrive newest first, with each page internally in chronological order.
+    const pages: Row[][] = [], ids = new Set<string>(), cursors = new Set<string>()
+    let before: string | undefined
+    do {
+      signal?.throwIfAborted()
+      const page = await client.session.messages({ ...params, limit: 200, before }, options)
+      signal?.throwIfAborted()
+      if (parent && page.response?.status === 404) return
+      if (!Array.isArray(page.data)) throw new Error('OpenCode did not return the requested message history.')
+      account(page.data)
+      for (const row of page.data) {
+        const info = row?.info
+        if (!validID(info?.id) || ids.has(info.id) || info.sessionID !== id || !['assistant', 'user'].includes(info.role)
+          || !Array.isArray(row.parts) || row.parts.some(p => !p || p.sessionID !== id || p.messageID !== info.id)) {
+          throw new Error('Invalid or inconsistent OpenCode message history.')
+        }
+        ids.add(info.id)
+        if (ids.size > 200_000) throw new Error('OpenCode session exceeds 200,000 messages.')
+      }
+      pages.push(page.data)
+      before = page.response.headers.get('X-Next-Cursor') || undefined
+      if (before && (cursors.has(before) || !page.data.length)) throw new Error('OpenCode returned an invalid message cursor.')
+      if (before) cursors.add(before)
+    } while (before)
+    const references = new Set<string>()
+    const history = messages(pages.reverse().flat(), references)
+    const children: NativeSource[] = []
+    for (const childID of references) {
+      const child = await read(childID, session, depth + 1)
+      if (child) children.push(child)
+    }
+    const model = session.model ?? history.findLast(m => m.type === 'assistant' || m.type === 'user')?.model
+    return { source_format: 'opencode_v2', schema_version: 1, host_version: session.version,
+      directory: session.directory, session: { ...session, location: { directory: session.directory }, model }, messages: history, children }
+  }
+  const source = await read(sessionID)
+  signal?.throwIfAborted()
+  return validateSource(source)
+}

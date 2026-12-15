@@ -1,6 +1,5 @@
 import type { Plugin } from '@opencode/plugin'
-import { OpenCode, type OpenCodeClient } from '@opencode/client'
-import { Service } from '@opencode/client/service'
+import type { OpenCodeClient } from '@opencode/client'
 import { createHash, randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { lstat, mkdir, readFile, rmdir, unlink } from 'node:fs/promises'
@@ -27,6 +26,14 @@ const sourceIdentity = (file: string, captureSessionID?: string): string => {
   return captureSessionID === undefined ? file : JSON.stringify([file, captureSessionID])
 }
 
+/** The 1.x terminal owns the SDK connection. It must never discover a separate 2.x service. */
+export type TerminalHost = {
+  app: { version: string }
+  location: { directory: string }
+  capture(sessionID: string, signal?: AbortSignal): Promise<NativeSource>
+  sessions(limit?: number): Promise<{ id: string; title: string }[]>
+}
+
 export class Backend {
   readonly runtime: Runtime
   readonly revisions = new Revisions()
@@ -49,11 +56,12 @@ export class Backend {
   requestCapture?: (request: { requestID: string; sessionID: string }) => Promise<void>
   progress: (runID: string, text: string) => Promise<void> = async () => {}
   readonly root: string
-  constructor(readonly ctx: Plugin.Context, readonly options: Options) {
-    this.runtime = new Runtime(options, ctx.location.directory)
+  constructor(readonly ctx: Plugin.Context | TerminalHost, readonly options: Options) {
+    this.runtime = new Runtime(options, ctx.location.directory, { cacheNamespace: 'capture' in ctx ? 'opencode1' : 'opencode2' })
     this.root = path.join(this.runtime.cache, 'sessions', hash(ctx.location.directory).slice(0, 24))
   }
   async sync(value: unknown, requestID?: string): Promise<{ sessionID: string }> {
+    if ('capture' in this.ctx) throw new Error('OpenCode 1 reads directly from the connected session.')
     const source = validateSource(value), sessionID = String(source.session.id)
     const request = requestID === undefined ? undefined : this.captureRequests.get(requestID)
     if (requestID !== undefined && (!request || request.claimed || request.sessionID !== sessionID)) throw new Error('This capture request expired or belongs to another session.')
@@ -73,9 +81,14 @@ export class Backend {
     }
     return { sessionID }
   }
+  get terminalOnly(): boolean { return 'capture' in this.ctx }
+  private async sessionPage(limit?: number, cursor?: string) {
+    if ('capture' in this.ctx) return { data: await this.ctx.sessions(limit), cursor: { next: undefined } }
+    const filter = cursor ? { cursor } : { directory: this.ctx.location.directory }
+    return this.ctx.session.list({ ...filter, limit: limit ?? 200 } as Parameters<Plugin.Context['session']['list']>[0])
+  }
   async sessions(limit = 20): Promise<Record<string, unknown>[]> {
-    const page = await this.ctx.session.list({ directory: this.ctx.location.directory, limit } as Parameters<Plugin.Context['session']['list']>[0])
-    return page.data.map(record)
+    return (await this.sessionPage(limit)).data.map(record)
   }
   async resolve(currentID: string, selector?: string, captureSessionID?: string): Promise<{ sessionID: string; path?: string }> {
     if (captureSessionID !== undefined && (!captureSessionID.trim() || captureSessionID.length > 4096 || captureSessionID.includes('\u0000') || !selector)) throw new Error('--session-id requires --session <capture path> and an exact nonempty captured session id up to 4096 characters, without NUL.')
@@ -90,7 +103,7 @@ export class Backend {
     let cursor: string | undefined
     const cursors = new Set<string>()
     do {
-      const page = await this.ctx.session.list((cursor ? { cursor, limit: 200 } : { directory: this.ctx.location.directory, limit: 200 }) as Parameters<Plugin.Context['session']['list']>[0])
+      const page = await this.sessionPage(undefined, cursor)
       for (const item of page.data) if (item.id === selector) return { sessionID: item.id }; else if (item.id.startsWith(selector)) found.push(item.id)
       cursor = page.cursor.next ?? undefined
       if (cursor && cursors.has(cursor)) throw new Error('OpenCode repeated a session cursor.')
@@ -100,7 +113,10 @@ export class Backend {
     return { sessionID: found[0]! }
   }
   private async connection(sessionID: string): Promise<OpenCodeClient | undefined> {
+    if ('capture' in this.ctx) return
     if (this.client) return this.client
+    const { Service } = await import('@opencode/client/service')
+    const { OpenCode } = await import('@opencode/client')
     const discovered = await Service.discover({ version: this.ctx.app.version })
     const password = process.env[this.options.serverPasswordEnv ?? 'OPENCODE_PASSWORD'] ?? process.env.OPENCODE_SERVER_PASSWORD
     const endpoint = this.options.serverUrl
@@ -126,7 +142,8 @@ export class Backend {
     if (pending) return pending
     const next = (async () => {
       const client = await this.connection(sessionID)
-      const source = client ? validateSource(await captureSession(client, sessionID, signal)) : await this.captureFromUI(sessionID, signal)
+      const source = 'capture' in this.ctx ? await this.ctx.capture(sessionID, signal)
+        : client ? validateSource(await captureSession(client, sessionID, signal)) : await this.captureFromUI(sessionID, signal)
       this.remember(source)
       return source
     })()
@@ -193,7 +210,7 @@ export class Backend {
     const artifacts = path.join(this.root, hash(sessionID).slice(0, 32))
     let captured = source
     const model = record(source.session.model)
-    if (typeof model.id === 'string') {
+    if (!('capture' in this.ctx) && typeof model.id === 'string') {
       const models = await this.ctx.model.list()
       const info = models.data.find(m => m.id === model.id && m.providerID === model.providerID)
       if (info && Number.isSafeInteger(info.limit.context) && info.limit.context > 0) captured = { ...source, window: info.limit.context }
@@ -209,6 +226,7 @@ export class Backend {
   }
   /** A private live alias is separate from immutable diagnostic/export revisions. */
   async promptSource(source: SourceRef): Promise<string> {
+    if ('capture' in this.ctx) throw new Error('OpenCode 1 does not expose the live prompt capture hook.')
     if (this.closing) throw new Error('The obs plugin is unloading.')
     if (!source.native || source.captureSessionID !== undefined) throw new Error('Live prompt capture requires a native OpenCode session.')
     const native = validateSource(source.native)

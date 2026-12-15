@@ -1,6 +1,6 @@
 # Captured components and read-only capture
 
-The experimental **Captured components** tab in the browser dashboard shows captured prompt composition and available component comparisons for Pi, Claude Code, and OpenCode. DevEco Code contributes independent component observations for timeline, composition, and content inspection; these component observations have no automatic deltas or request-level comparisons. Its separate [complete HTTP request capture](deveco/README.md#capture-complete-provider-requests) supplies actual bodies to Prompt Evolution. Open the component tab with `/obs dashboard` in the first three hosts, or the `obs` tool with `command: "dashboard"` in DevEco Code. It reads local observations without editing prompts, replaying requests, or making model calls. Capture is **off by default**, independently of usage telemetry. Private capture sidecars stay out of session exports and the usage collector.
+The experimental **Captured components** tab in the browser dashboard shows captured prompt composition and available component comparisons for Pi, Claude Code, and OpenCode 2. OpenCode 1 supports the transcript-based Prompt Evolution view only. DevEco Code contributes independent component observations for timeline, composition, and content inspection; these component observations have no automatic deltas or request-level comparisons. Its separate [complete HTTP request capture](deveco/README.md#capture-complete-provider-requests) supplies actual bodies to Prompt Evolution. Open the component tab with `/obs dashboard` in the first three hosts, or the `obs` tool with `command: "dashboard"` in DevEco Code. It reads local observations without editing prompts, replaying requests, or making model calls. Capture is **off by default**, independently of usage telemetry. Private capture sidecars stay out of session exports and the usage collector.
 
 ## Prompt Evolution and private captures
 
@@ -35,7 +35,7 @@ export TRAJVIZ_OBS_PROMPT_CAPTURE_DIR="$private_dir/captures"
 
 Launch Pi, Claude Code, DevEco Code, or the OpenCode server from that shell. Both variables are required; only the exact value `1` enables capture. An existing capture directory must be owned by the current user and accessible only to that user. Symlink components in its path are rejected.
 
-OpenCode TUI and Desktop share server-side capture. Set these variables on the **server**, not just a client connecting to an existing server. Restart that server from the configured shell to apply launch settings. For Desktop's built-in server, finish active tasks, fully quit Desktop, run the matching Desktop CLI below, then reopen Desktop. Quitting Desktop alone can leave its server running. Preserve any existing configuration/data-directory launch variables.
+OpenCode 2 TUI and Desktop share server-side capture. Set these variables on the **server**, not just a client connecting to an existing server. Restart that server from the configured shell to apply launch settings. For Desktop's built-in server, finish active tasks, fully quit Desktop, run the matching Desktop CLI below, then reopen Desktop. Quitting Desktop alone can leave its server running. Preserve any existing configuration/data-directory launch variables.
 
 ```sh
 "/Applications/OpenCode.app/Contents/Resources/opencode-cli" service restart

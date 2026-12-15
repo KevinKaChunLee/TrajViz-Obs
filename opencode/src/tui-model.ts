@@ -154,7 +154,8 @@ export function metrics(snap: Snapshot): { label: string; value: string; detail?
 
 export function statusText(snap: Snapshot | EmptySnapshot | undefined): string {
   if (!snap || snap.empty) return 'obs: waiting for session activity'
-  return `obs: ${compact(snap.counts.assistant_steps)} steps · ctx ${percent(snap.context.current_pct)} · ${failures(snap.tools.failed, snap.tools.unknown)} · ${snap.counts.issues ?? snap.issues.length} issues`
+  const steps = snap.counts.assistant_steps, issues = snap.counts.issues ?? snap.issues.length
+  return `obs: ${compact(steps)} step${steps === 1 ? '' : 's'} · ctx ${percent(snap.context.current_pct)} · ${failures(snap.tools.failed, snap.tools.unknown)} · ${issues} issue${issues === 1 ? '' : 's'}`
 }
 
 const issueLines = (snap: Snapshot, limit: number): string[] => {
