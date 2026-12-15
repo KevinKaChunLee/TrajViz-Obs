@@ -216,7 +216,6 @@ test('wrapper forwards SIGINT and drains the final authenticated native export',
   const root = resolve(parent, 'capture'), executable = resolve(parent, 'deveco')
   await writeFile(executable, `#!/usr/bin/env node
 const timer=setInterval(()=>{},1000);
-process.stdout.write('READY\\n');
 process.on('SIGINT',async()=>{
  clearInterval(timer);
  const token=process.env.OTEL_EXPORTER_OTLP_HEADERS.split('=')[1];
@@ -224,6 +223,7 @@ process.on('SIGINT',async()=>{
  await fetch(process.env.OTEL_EXPORTER_OTLP_ENDPOINT+'/v1/traces',{method:'POST',headers:{'content-type':'application/json','x-trajviz-trace-token':token},body:JSON.stringify(payload)});
  process.exit(0);
 });
+process.stdout.write('READY\\n');
 `, { mode: 0o700 })
   const env = { ...process.env }
   for (const name of Object.keys(env)) if (name.startsWith('OTEL_') || name.startsWith('TRAJVIZ_NATIVE_') || name === 'TRAJVIZ_OBS_REQUEST_CAPTURE_DIR') delete env[name]
