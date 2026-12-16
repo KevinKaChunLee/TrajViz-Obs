@@ -257,6 +257,10 @@ def category_for(issue: OverviewIssue) -> str:
     return subtype if subtype in _GUIDES else "other"
 
 
+def issue_title(category: str) -> Pair:
+    return _GUIDES[category].title
+
+
 def instruction_for(category: str) -> str | None:
     """Never use diagnostic excerpts or generated text as project instructions."""
     guide = _GUIDES.get(category)

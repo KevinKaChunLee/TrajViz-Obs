@@ -76,12 +76,16 @@ def test_preview_and_single_instruction_only_after_fork(run_cli, checkout, comma
     code, plan = run_cli(argv)
     assert code == 0 and plan["needs_fork"], plan
     tree = Path(plan["directory"])
+    marker = tree.parent / "auto-fix.json"
+    assert not marker.exists()
     assert tree.is_relative_to(tree_root) and git(tree, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
     assert git(tree, "status", "--porcelain") == ""
     assert run_cli([*argv, "--fork-id", command[6]])[0] == 1
     assert git(tree, "status", "--porcelain") == ""
     code, result = run_cli([*argv, "--fork-id", "new-child"])
     assert code == 0 and result["fork_id"] == "new-child", result
+    assert json.loads(marker.read_text())["fork_id"] == "new-child"
+    assert "private trace" not in marker.read_text()
     assert git(tree, "diff", "--name-only") == "AGENTS.md"
     assert git(tree, "rev-parse", "HEAD") == git(checkout, "rev-parse", "HEAD")
     assert len((tree / "AGENTS.md").read_text().splitlines()) == 2
@@ -90,6 +94,19 @@ def test_preview_and_single_instruction_only_after_fork(run_cli, checkout, comma
     assert Path(command[2]).read_bytes() == original
     assert run_cli(argv)[0] == 1
     assert run_cli([*argv, "--fork-id", "repeated"])[0] == 1
+
+
+def test_baseline_failure_never_retries_or_overwrites_a_file(run_cli, checkout, command):
+    argv = approval(run_cli, command)
+    _, plan = run_cli(argv)
+    tree = Path(plan["worktree"])
+    marker = tree.parent / "auto-fix.json"
+    marker.write_text("unrelated file")
+    code, result = run_cli([*argv, "--fork-id", "child"])
+    assert code == 0 and "baseline could not be saved" in result["text"]
+    assert marker.read_text() == "unrelated file"
+    assert len((tree / "AGENTS.md").read_text().splitlines()) == 2
+    assert git(checkout, "status", "--porcelain") == ""
 
 
 def test_auto_fix_fails_closed(run_cli, checkout, command):

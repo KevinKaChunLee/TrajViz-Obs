@@ -170,6 +170,8 @@ In **Claude Code, Pi or OpenCode 2**, run `/obs auto_fix` to preview one change 
 
 Start with a clean Git checkout. Review the line and run the approval command within 15 minutes, before the next conversation turn. Obs forks the session into a detached worktree under `~/.codex/worktrees/` and adds the line to `CLAUDE.md` or `AGENTS.md`. Use the displayed command to resume the fork. Obs leaves application code alone and never commits or merges.
 
+**Check the result.** In the fork, repeat the exact prompt from the turn shown after approval. The next `/obs` refresh, dashboard load or `/obs issue_export` automatically compares the original turn with the first matching retry. The verdict tracks the selected issue. Check tool errors, tokens, timing and the task result separately. Obs never resends prompts on your behalf.
+
 ### Browser dashboard
 
 The dashboard opens in Simplified Chinese. Use **EN | 中** to switch languages. Your browser remembers the selection for that dashboard address.

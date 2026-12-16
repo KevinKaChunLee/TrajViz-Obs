@@ -129,6 +129,8 @@ def render_overview(snap: dict) -> str:
     steps and evidence, bottlenecks, hints (the top issues' ``why``) and TrajViz's load warnings."""
     lines = [_health(snap), _numbers(snap), _context(snap), *_issues(snap), *_bottlenecks(snap), *_hints(snap),
              *_warnings(snap)]
+    if snap.get("auto_fix_comparison"):
+        lines.insert(0, snap["auto_fix_comparison"]["summary"])
     return "\n".join(_clip(line, LINE_CHARS) for line in lines)
 
 

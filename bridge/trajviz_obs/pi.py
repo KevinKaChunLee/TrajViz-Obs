@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from agent_trajviz import LoadError
 
 CAPTURE_KEY = "_trajviz_obs_pi"
+FORK_NOTICE = "Pi fork includes inherited history. Elapsed time covers the selected recorded steps."
 _EVENT_STREAM: ContextVar[bool] = ContextVar("trajviz_obs_pi_event_stream", default=False)
 
 
@@ -348,8 +349,9 @@ def _fork_timing(selected: list, result: dict) -> None:
     result["timing"] = {"total_duration": round((finish - start) / 1000, 3),
                         "started_at": started, "finished_at": finished}
     result["_pi_inherited_timing"] = {"basis": "selected_branch_steps", "fork_created_at": header["timestamp"]}
-    result.setdefault("_load_warnings", []).append(
-        "Pi fork includes inherited history; elapsed time covers the selected recorded steps, not the fork file's age.")
+    warnings = result.setdefault("_load_warnings", [])
+    if FORK_NOTICE not in warnings:
+        warnings.append(FORK_NOTICE)
 
 
 def install() -> None:

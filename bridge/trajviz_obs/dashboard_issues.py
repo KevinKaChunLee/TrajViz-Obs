@@ -6,7 +6,8 @@ from agent_trajviz.i18n import paired_text
 from agent_trajviz.insight import issue_export
 from agent_trajviz.insight.presenters import issues
 
-from .issue_guidance import guidance_for, issue_row
+from .fix_comparison import REASONS, comparison
+from .issue_guidance import guidance_for, issue_row, issue_title
 from .native_quality import _clone_native_function as clone
 
 
@@ -33,6 +34,49 @@ def _guided_card(issue, number, *, workflow_links):
     return card.removesuffix("</div>") + details + "</div>"
 
 
+_VERDICTS = {
+    "pending": ("Waiting", "等待重试", "#64748b"),
+    "inconclusive": ("Inconclusive", "证据不足", "#b45309"),
+    "improved": ("Improved", "有所改善", "#07845e"),
+    "unchanged": ("Unchanged", "未见变化", "#64748b"),
+    "regressed": ("Regressed", "表现变差", "#c2410c"),
+}
+_MEASURES = {
+    "affected_steps": ("Flagged steps", "问题步骤数"),
+    "largest_output_chars": ("Largest result (chars)", "最长工具输出（字符）"),
+    "tool_calls": ("Tool calls", "工具调用"),
+    "tool_errors": ("Tool errors", "工具错误"),
+    "total_tokens": ("Total tokens", "Token 总量"),
+    "step_seconds": ("Step time (s)", "步骤总耗时（秒）"),
+}
+
+
+def _comparison_card(report):
+    en, zh, color = _VERDICTS[report["status"]]
+    before, after = report["before_turn"], report["after_turn"]
+    caption = paired_text(f"Original turn {before}", f"原始第 {before} 轮")
+    cells = ""
+    if report["after"]:
+        caption += " → " + paired_text(f"Retry turn {after}", f"重试第 {after} 轮")
+        for key, label in _MEASURES.items():
+            values = ["—" if side[key] is None else f"{side[key]:,}" for side in (report["before"], report["after"])]
+            cells += (f"<div><div style='font-size:12px;opacity:.85'>{paired_text(*label)}</div>"
+                      f"<strong>{values[0]} → {values[1]}</strong></div>")
+    scope = paired_text(
+        "This compares two main-agent turns. The issues below include earlier history. Verify the task result separately.",
+        "仅对比主智能体的这两轮操作。下方的问题列表包含继承的历史记录，请另行核对任务结果。",
+    ) if cells else ""
+    return (
+        f"<section class='obs-fix-comparison' style='border:1px solid var(--ov-border,#cbd5e1);"
+        f"border-left:4px solid {color};border-radius:8px;padding:12px 16px;margin:0 0 14px;overflow-wrap:anywhere'>"
+        f"<strong>{paired_text('Auto-fix comparison', '自动修复前后对比')} · "
+        f"{paired_text(*issue_title(report['category']))} · {paired_text(en, zh)}</strong>"
+        f"<div>{caption} · {paired_text(*REASONS[report['reason']])}</div>"
+        f"<div style='display:flex;flex-wrap:wrap;gap:8px 24px;font-variant-numeric:tabular-nums;margin:6px 0'>{cells}</div>"
+        f"<div style='font-size:12px;opacity:.85'>{scope}</div></section>"
+    )
+
+
 @cache
 def guided_issues_renderer():
     """Bind the leaf renderer locally, retaining native grouping, numbering and AI controls."""
@@ -40,7 +84,13 @@ def guided_issues_renderer():
     group = clone(issues._issue_group_html, {"_issue_card": _guided_card, "_issue_group_children_html": children})
     cards = clone(issues._issue_cards_html, {"_issue_group_html": group})
     render = clone(issues.render_overview_issues_html, {"_issue_cards_html": cards})
-    return clone(issues.build_overview_issues_html, {"render_overview_issues_html": render})
+    native = clone(issues.build_overview_issues_html, {"render_overview_issues_html": render})
+
+    def overview(session, **kwargs):
+        report = comparison(session.run)
+        return (_comparison_card(report) if report else "") + native(session, **kwargs)
+
+    return overview
 
 
 def guided_issues_download():
@@ -48,5 +98,12 @@ def guided_issues_download():
     def pack(issue, number, steps):
         return issue_row(issue, number) | issue_export._pack_issue(issue, number, steps)
 
-    build = clone(issue_export.build_issues_agent_export, {"_pack_issue": pack})
+    native = clone(issue_export.build_issues_agent_export, {"_pack_issue": pack})
+
+    def build(session, issues=None):
+        doc = native(session, issues=issues)
+        if report := comparison(session.run):
+            doc["auto_fix_comparison"] = report
+        return doc
+
     return clone(issue_export.write_issues_agent_export, {"build_issues_agent_export": build})

@@ -112,6 +112,7 @@ export function renderCard($: EngineInterface, e: CardEvent, snap: Snapshot, opt
       )}
       {HealthChips({ els, health: snap.health })}
       {KpiRow({ els, snap, usage: usage ?? undefined, columns, summary: !full })}
+      {snap.auto_fix_comparison ? <Text wrap="wrap">{snap.auto_fix_comparison.summary}</Text> : null}
       {DataQualityNote({ els, snap })}
       <Box flexDirection="column">
         <Text weight="semibold">Top issues</Text>

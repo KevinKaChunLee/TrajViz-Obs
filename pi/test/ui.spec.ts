@@ -22,6 +22,14 @@ const harness = (initial: Partial<PaneState> = {}, rows = 60) => {
 }
 
 describe('Pi diagnostics presentation', () => {
+  test('the widget and live pane display a fork comparison', () => {
+    const summary = 'Auto-fix · unchanged · Oversized tool output · flagged steps 1 → 1'
+    const snap = { ...snapshot(), auto_fix_comparison: { summary } }
+    const { pane } = harness({ snapshot: snap })
+    expect(plain(renderOverview(snap, 90, theme))).toContain(summary)
+    expect(plain(pane.render(90))).toContain(summary)
+  })
+
   test('framed screens cover every terminal cell through Pi’s native compositor', () => {
     for (const width of [1, 2, 4, 6, 12, 32, 80, 140]) for (const rows of [1, 2, 3, 4, 12, 30, 60]) {
       const { pane } = harness({}, Math.max(1, rows - 2))

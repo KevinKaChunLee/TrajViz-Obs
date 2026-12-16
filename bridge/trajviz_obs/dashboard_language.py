@@ -84,6 +84,19 @@ PLUGIN_TRANSLATIONS = {
 }
 
 
+def localized_warnings(session) -> str:
+    from agent_trajviz.i18n import paired_text
+    from agent_trajviz.insight.presenters.overview import load_warnings_html
+
+    from .pi import FORK_NOTICE
+
+    markup = load_warnings_html(session)
+    if session.raw.get("_pi_inherited_timing"):
+        return markup.replace(FORK_NOTICE, paired_text(
+            FORK_NOTICE, "此 Pi 分支会话继承了原会话的历史记录。总耗时涵盖当前分支中的全部已记录步骤。"))
+    return markup
+
+
 def translation_head(head: str) -> str:
     from .attribution_ui import public_translation_head
     from .dashboard_metrics import METRIC_TRANSLATIONS

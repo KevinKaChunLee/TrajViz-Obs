@@ -475,6 +475,9 @@ def test_legacy_idless_source_is_preserved_before_conversion_and_through_export(
 
 def test_fork_elapsed_covers_retained_history_and_matches_the_true_wall_clock_chart(tmp_path):
     from agent_trajviz.insight.charts.gantt import build_execution_gantt_chart
+    from agent_trajviz.insight.session import session_from_run
+
+    from trajviz_obs.dashboard_language import localized_warnings
 
     rows = entries()
     rows = [rows[0], rows[1], rows[3]]
@@ -491,7 +494,9 @@ def test_fork_elapsed_covers_retained_history_and_matches_the_true_wall_clock_ch
     assert session["finished_at"] == "2026-10-30T02:00:03.000Z"
     assert run.raw["_pi_inherited_timing"] == {
         "basis": "selected_branch_steps", "fork_created_at": "2026-10-30T03:00:00.000Z"}
-    assert any("inherited history" in warning for warning in run.warnings)
+    assert sum("inherited history" in warning for warning in run.warnings) == 1
+    notice = localized_warnings(session_from_run(run))
+    assert "继承了原会话" in notice and "Pi fork includes" in notice
     figure = build_execution_gantt_chart(run.steps, axis_mode="wallclock")
     ends = [float(base) + float(duration) for trace in figure.data if trace.type == "bar"
             for base, duration in zip(trace.base or [], trace.x or []) if base is not None and duration is not None]

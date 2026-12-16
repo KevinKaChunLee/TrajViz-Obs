@@ -64,6 +64,7 @@ To remove the Git installation, run `pi remove git:github.com/rshu/TrajViz-Obs`;
 | Open the browser dashboard | `/obs dashboard`; stop with `/obs dashboard stop` |
 | Save findings and suggestions | `/obs issue_export [-o review.json]` |
 | Preview an isolated fix | [`/obs auto_fix [--issue N]`](../README.md#review-and-fix-issues) in a saved, idle session |
+| Check the fix | Repeat the same prompt in the fork. The overview, dashboard and issue export compare the two turns automatically. |
 | Export data | `/obs json`, `/obs bundle`, `/obs collect pi session.jsonl` |
 | Save offline HTML | `/obs dashboard --html session.html` |
 | Compare sessions | `/obs compare <id-or-path>`, `/obs converge` |

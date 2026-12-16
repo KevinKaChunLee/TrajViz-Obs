@@ -16,6 +16,7 @@ from agent_trajviz import Trajectory
 from .cli import register
 from .compat import EmptySession, protect_run_outputs
 from .errors import BridgeError
+from .fix_comparison import comparison, record_baseline, summary
 from .issue_guidance import instruction_for, issue_export
 from .native_records import local_command_text, text_content
 from .views_cmd import _artifacts, _load, _session_args, _write_json
@@ -46,6 +47,9 @@ def export_issues(args: argparse.Namespace) -> dict:
         raise BridgeError("bad_output", "Choose a regular .json file for the issue export.")
     protect_run_outputs(run, [path])
     report = issue_export(run)
+    observation = comparison(run)
+    if observation:
+        report["auto_fix_comparison"] = observation
     if path.exists():
         # A typo such as "-o package.json" must not destroy project configuration.
         try:
@@ -60,8 +64,10 @@ def export_issues(args: argparse.Namespace) -> dict:
     size = _write_json(path, report)
     count = report["issue_count"]
     note = f" (first {report['steps_shown']} of {report['steps_total']} steps)" if report["truncated"] else ""
-    return {"path": str(path), "bytes": size, "issue_count": count,
-            "text": f"Exported {count} dashboard issue(s){note} to {path}"}
+    text = f"Exported {count} dashboard issue(s){note} to {path}"
+    if observation:
+        text += "\n" + summary(observation)
+    return {"path": str(path), "bytes": size, "issue_count": count, "text": text}
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -248,6 +254,13 @@ def auto_fix(args: argparse.Namespace) -> dict:
             return {"directory": str(directory), "worktree": str(tree), "needs_fork": True}
         else:
             fork_id = args.fork_id
-        return _apply(tree, directory, name, previous, line, fork_id, args)
+        result = _apply(tree, directory, name, previous, line, fork_id, args)
+        try:
+            note = record_baseline(run, issue, fork_id, tree)
+        except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, RecursionError):
+            # The reviewed instruction has already been written. Never ask the user to apply it again.
+            note = "The instruction was applied, but the automatic comparison baseline could not be saved."
+        result["text"] += "\n" + note
+        return result
     except (BridgeError, OSError) as exc:
         raise BridgeError("auto_fix", f"{exc} Inspect the isolated worktree at {tree}.") from exc

@@ -436,9 +436,11 @@ def write_dashboard_report(writer, source, *, dest, dark, inline_plotly):
     """Use the same Deep Dive presentation in the downloadable and live dashboard."""
     from agent_trajviz.insight import report
 
-    from .dashboard_language import localize_report
+    from .dashboard_language import localize_report, localized_warnings
 
-    render = _clone_native_function(report.build_report_html, {"build_overview_outputs": _dashboard_overview_presenter()})
+    render = _clone_native_function(report.build_report_html, {
+        "build_overview_outputs": _dashboard_overview_presenter(), "load_warnings_html": localized_warnings,
+    })
 
     def localized(*args, **kwargs):
         return localize_report(render(*args, **kwargs))
@@ -452,6 +454,7 @@ def _dashboard_load_packer():
     from agent_trajviz.insight.presenters import overview, workflow
     from agent_trajviz.insight.ui import load
 
+    from .dashboard_language import localized_warnings
     from .dashboard_step_charts import overview_figure
     from .dashboard_timeline import timeline_builder
     from .dashboard_tokens import token_presenters
@@ -469,6 +472,7 @@ def _dashboard_load_packer():
     })
     packers = {
         "shell": clone(load.pack_shell, {"build_analysis_brief_from_session": build_brief}),
+        "upload": clone(load.upload.pack_load, {"load_warnings_html": localized_warnings}),
         "workflow_tab": clone(load.workflow_tab.pack_load, {"build_workflow_outputs": workflow_outputs}),
         "overview_tab": clone(load.overview_tab.pack_load, {
             "build_overview_outputs": _dashboard_overview_presenter(),

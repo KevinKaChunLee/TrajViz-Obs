@@ -446,14 +446,22 @@ class _Projection:
         return project_hotspots(self.message_rows, steps=self.steps)
 
     @cached_property
+    def auto_fix_comparison(self):
+        from .fix_comparison import observe_retry
+
+        return observe_retry(self._original)
+
+    @cached_property
     def user_repeats(self):
         from agent_trajviz.insight.patterns import detect_user_repeats
 
         from .pi import is_user_prompt
 
+        # One identical prompt is required for the experiment. Keep any other repeats.
+        retry = (self.auto_fix_comparison or {}).get("after_prompt_step")
         conversations = defaultdict(list)
         for step in self.steps:
-            if (step.get("role") == "user" and not step.get("is_sub_agent")
+            if (step.get("role") == "user" and step.get("index") != retry and not step.get("is_sub_agent")
                     and not step.get("parent_session_id")
                     and (not self._original.raw.get("_pi_format") or is_user_prompt(step))):
                 conversations[step.get("session_id") or ""].append(step)

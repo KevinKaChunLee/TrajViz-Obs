@@ -401,6 +401,16 @@ test('a narrow overview keeps readable metrics and trends with a route to detail
   await ui.unmount()
 })
 
+test('the overview shows the auto-fix verdict inside a resumed worktree', async ($, on) => {
+  const summary = 'Auto-fix · improved · Oversized tool output · flagged steps 1 → 0'
+  host(on, [{ ...SNAPSHOT, auto_fix_comparison: { summary } }])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 56))
+  expect(await ui.find({ type: 'Text', text: summary })).toBeDefined()
+  await ui.unmount()
+})
+
 test('the default dock leads with compact metrics and issue titles while preserving detailed issue navigation', async ($, on) => {
   host(on, [SNAPSHOT])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })

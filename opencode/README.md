@@ -162,6 +162,8 @@ The [browser dashboard guide](https://github.com/rshu/TrajViz-Obs#browser-dashbo
 
 Use `/obs issue_export [-o review.json]` to export the dashboard’s findings and bilingual suggestions. **OpenCode 2** also supports `/obs auto_fix [--issue N]` in the terminal and Desktop. [Preview and approve one project instruction](../README.md#review-and-fix-issues) in a fork on the connected server. OpenCode 1.19.6 keeps forks in the original directory, so automatic edits are unavailable there.
 
+In the OpenCode 2 fork, repeat the same prompt. The next overview refresh, dashboard load or issue export compares the retry with the original turn automatically.
+
 Use `/obs dashboard --html session.html` to save an offline copy. Add `--dark` for dark charts, or `--inline-plotly` to a live dashboard command to make its browser HTML exports work offline.
 
 The 1.x terminal summary and 2.x panel have seven tabs. Use **1–7** to switch between Overview, Tools, Issues, Patterns, Agents, Context, and Timeline. `/obs pane close` hides the sidebar or panel, `/obs watch off` pauses refresh, and `/obs statusline on` adds a compact summary. `/obs cancel` requests cancellation.
