@@ -8,6 +8,21 @@ import pytest
 from trajviz_obs.compat import load_plugins, load_run
 
 
+@pytest.mark.parametrize("tail", [
+    "\tfile名\r./a\u00a0b # comment ;&|()\ncat input.txt > output.txt",
+    " && echo 'one two' \"\" 'a;b' | grep x",
+    r" && C:\work\tool.exe --input C:\project\input.txt",
+    " 'unterminated",
+])
+def test_long_shell_tokens_match_native_diagnostics_and_charts(tail):
+    from agent_trajviz.insight import diagnostics, shell_cmd
+
+    load_plugins()
+    command = "echo " + "x" * 8192 + tail
+    expected = shell_cmd._shell_tokens.__wrapped__(command)
+    assert shell_cmd._shell_tokens(command) == diagnostics._shell_tokens(command) == expected
+
+
 @pytest.mark.parametrize("command,expected", [
     ("python3 -m unittest -v", "unittest"),
     ("cd /work && ls -la && python3 -m unittest -v", "Bash"),

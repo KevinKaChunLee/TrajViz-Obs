@@ -45,22 +45,41 @@ def _affected(category: str, steps: list[dict]) -> set[int]:
 
 
 def _hash(value) -> str:
-    return hashlib.sha256(json.dumps(value, separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def prompt_attachments(step: dict) -> list:
+    """Keep attachment positions and available content separate from the visible prompt text."""
+    attachments = []
+    for i, part in enumerate(step.get("parts") or []):
+        if not isinstance(part, dict):
+            continue
+        metadata = part.get("metadata")
+        if isinstance(metadata, dict) and "pi_image" in metadata:
+            # Pi's normalized image placeholder contains the MIME type only.
+            attachments.append((i, "image", metadata["pi_image"]))
+        elif part.get("type") in {"image", "file", "document", "audio", "video", "attachment"}:
+            attachments.append((i, part["type"], part.get("raw", part.get("data", part))))
+    return attachments
 
 
 def _turns(run) -> list[tuple[str, list[dict]]]:
     # Forking may rewrite every native message ID and timestamp. Main-agent user
     # prompts retain their order, including repeated identical prompts.
     turns = []
+    companions = set(run.raw.get("_trajviz_obs_turn_companions", [])) if run.format == "claude_code" else set()
     for step in run.steps:
         if step.get("is_sub_agent"):
             continue
         if is_user_prompt(step):
-            prompt = text_content(step.get("parts")).strip()
-            if not prompt or (run.format == "claude_code" and local_command_text(
-                    prompt, is_meta=True, confirmed_command=True)):
+            if step.get("id") in companions:
                 continue
-            turns.append((_hash(prompt), [step]))
+            prompt = text_content(step.get("parts")).strip()
+            attachments = prompt_attachments(step)
+            local = run.format == "claude_code" and local_command_text(prompt, is_meta=True, confirmed_command=True)
+            if not attachments and (not prompt or local):
+                continue
+            turns.append((_hash([prompt, attachments] if attachments else prompt), [step]))
         elif turns and step.get("role") == "assistant":
             turns[-1][1].append(step)
     return turns
@@ -119,6 +138,8 @@ def record_baseline(run, issue: dict, fork_id: str, tree: Path) -> str:
     fd = os.open(tree.parent / _MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as out:
         json.dump(baseline, out, allow_nan=False)
+    if prompt_attachments(turn[0]):
+        return REASONS["attachments"][0]
     if not baseline["complete"] or not before["affected_steps"]:
         return "This finding has no complete single-turn baseline. The comparison will be inconclusive."
     return (f"Repeat the same prompt from turn {index + 1} in the fork. "
@@ -178,6 +199,8 @@ def _compare(run, baseline: dict) -> dict:
     turns = _turns(run)
     if _hash([key for key, _ in turns[:count]]) != baseline["prefix"]:
         return finish("history_changed")
+    if prompt_attachments(turns[source - 1][1][0]):
+        return finish("attachments")
     if len(turns) == count:
         return finish("waiting", "pending")
     for number, (key, turn) in enumerate(turns[count:], count + 1):
@@ -247,6 +270,8 @@ REASONS = {
     "no_baseline": ("The issue could not be isolated to one completed turn.", "无法在单轮完整对话中复现该问题。"),
     "truncated": ("This session exceeds the analysis limit.", "会话超出分析上限。"),
     "history_changed": ("The inherited history has changed.", "继承的会话历史已发生变化。"),
+    "attachments": ("Obs cannot verify identical attachments across turns. Compare the results manually.",
+                    "无法核实两轮对话的附件是否相同，请手动对比结果。"),
     "instruction_missing": ("The reviewed instruction is no longer present.", "未找到已确认的修复指令。"),
     "incomplete": ("The matching retry did not finish normally.", "匹配的重试未正常完成。"),
     "different_model": ("The model changed between attempts.", "两次尝试所用的模型不同。"),

@@ -212,6 +212,13 @@ def _install_native_record_filter() -> None:
             children[agent] = {**bundle, "events": records} if isinstance(bundle, dict) else records
         result = native_convert(parent, source_path=source_path, child_event_lists=children,
                                 child_warnings=child_warnings)
+        # Claude can send a separate image-source message to the model. Keep
+        # that evidence in Workflow without counting it as a new human turn.
+        companions = [row["uuid"] for row in parent if isinstance(row, dict) and row.get("type") == "user"
+                      and row.get("isMeta") is True and row.get("turnCompanion") is True
+                      and isinstance(row.get("uuid"), str) and row["uuid"]]
+        if companions:
+            result["_trajviz_obs_turn_companions"] = companions
         if ignored:
             result["_trajviz_obs_ignored_ui_records"] = ignored
         return result

@@ -35,6 +35,7 @@ def test_default_restore_and_switch(kind, fixture_session, tmp_path):
     assert selector.elem_id == "tv-language-selector"
     assert selector.choices == [("EN", "en"), ("中", "zh-CN")]
     assert change.inputs == [selector] and change.outputs[:2] == [locale, preference]
+    assert change.targets == [(selector._id, "input")]  # Keep clicks independent of preload and restore.
     assert any(header.elem_id in ("tv-app-header", "tv-converge-header") for header in page.children[0].children)
     assert "tvSetLanguage" in restore.js and "tvSetLanguage" in change.js
     for event, value, language in ((restore, None, "zh-CN"), (restore, "en", "en"),

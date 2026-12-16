@@ -20,6 +20,8 @@ from trajviz_obs.compat import (
     project_analysis,
     project_view,
 )
+from trajviz_obs.fix_comparison import prompt_attachments
+from trajviz_obs.issue_commands import _history_digest
 from trajviz_obs.opencode import NATIVE_KEY, normalize, spawn_origins
 
 BASE = 1_790_000_000_000
@@ -99,6 +101,27 @@ def test_v2_roles_tokens_tools_and_native_source_are_preserved(source):
     assert sum(s["tokens"]["total"] for s in run.steps) == 97
     compaction = next(s for s in run.steps if s["role"] == "compaction")
     assert compaction["compaction_reason"] == "manual" and compaction["tokens"]["total"] == 3
+
+
+@pytest.mark.parametrize("field", ["files", "agents", "skills"])
+def test_native_prompt_attachments_affect_retry_identity_without_leaking_data(tmp_path, field):
+    path = tmp_path / "session.json"
+
+    def load(items):
+        user = {"id": "u", "type": "user", "text": "Review", "time": {"created": BASE}, field: items}
+        path.write_text(json.dumps(native(messages=[user, assistant()])))
+        return load_run(str(path))
+
+    item = {"name": "input.txt", "data": "QUJD", "mime": "text/plain"} if field == "files" else {"name": "test"}
+    original = load([item])
+    marker = prompt_attachments(original.steps[0])
+    assert marker and "QUJD" not in json.dumps(original.steps[0]["parts"])
+    assert marker == prompt_attachments(load([dict(reversed(item.items()))]).steps[0])
+    assert not prompt_attachments(load([]).steps[0])
+    key = "data" if field == "files" else "name"
+    changed = load([{**item, key: "changed"}])
+    assert marker != prompt_attachments(changed.steps[0])
+    assert _history_digest(original) != _history_digest(changed)
 
 
 def test_snapshot_counts_real_main_prompts_and_compactions(source, run_cli):

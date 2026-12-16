@@ -162,12 +162,15 @@ def test_existing_instruction_is_not_duplicated(run_cli, checkout, command):
     assert code == 0 and "already" in result["text"] and "token" not in result
 
 
-@pytest.mark.parametrize("mutation", ["new_turn", "edited_request", "edited_output"])
+@pytest.mark.parametrize("mutation", ["new_turn", "edited_request", "edited_output", "edited_attachment"])
 def test_approval_rejects_history_changes_even_if_the_ranked_issue_is_unchanged(
         run_cli, checkout, command, mutation):
-    argv = approval(run_cli, command)
     path = Path(command[2])
     rows = [json.loads(line) for line in path.read_text().splitlines()]
+    if mutation == "edited_attachment":
+        rows[3]["message"]["content"].append({"type": "image", "source": {"type": "base64", "data": "YQ=="}})
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    argv = approval(run_cli, command)
     if mutation == "new_turn":
         user, reply = rows[3], rows[6]
         rows.extend([{**user, "uuid": "new-user", "parentUuid": reply["uuid"],
@@ -176,6 +179,8 @@ def test_approval_rejects_history_changes_even_if_the_ranked_issue_is_unchanged(
                       "message": {**reply["message"], "id": "new-answer"}}])
     elif mutation == "edited_request":
         rows[3]["message"]["content"][0]["text"] = "A different task"
+    elif mutation == "edited_attachment":
+        rows[3]["message"]["content"][1]["source"]["data"] = "Yg=="
     else:
         rows[5]["message"]["content"][0]["content"] += "different output beyond the preview"
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))

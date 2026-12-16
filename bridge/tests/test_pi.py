@@ -34,6 +34,21 @@ def write(tmp_path, rows):
     return path
 
 
+def test_pi_images_with_identical_mime_types_do_not_share_an_approval(tmp_path):
+    from trajviz_obs.fix_comparison import prompt_attachments
+    from trajviz_obs.issue_commands import _history_digest
+
+    rows = entries()
+    image = {"type": "image", "mimeType": "image/png", "data": "YQ=="}
+    rows[1]["message"]["content"] = [{"type": "text", "text": "Review this"}, image]
+    first = load_run(str(write(tmp_path, rows)))
+    image["data"] = "Yg=="
+    second = load_run(str(write(tmp_path, rows)))
+    assert prompt_attachments(first.steps[0])
+    assert first.steps[0]["parts"] == second.steps[0]["parts"]
+    assert _history_digest(first) != _history_digest(second)
+
+
 @pytest.mark.parametrize("version", [2, 3])
 def test_pi_active_branch_matches_session_manager_leaf_and_preserves_all_source_entries(tmp_path, version):
     rows = entries(version)

@@ -219,7 +219,12 @@ def configure_language(page) -> None:
                 window.tvSetLanguage?.(selected);
                 return selected;
             }"""
-        elif event.fn.__name__ != "change":
+        elif event.fn.__name__ == "change":
+            # A large preload can still be writing the radio's initial
+            # value when the first click arrives. Listen for user input
+            # directly, independently of programmatic restore updates.
+            event.targets = [(component, "input") for component, _ in event.targets]
+        else:
             continue
         event.outputs = list(event.outputs)
         event.fn = localized(event.fn, event.outputs)

@@ -107,6 +107,57 @@ def test_removed_instruction_cannot_earn_credit(observed, tree):
     assert observe_retry(observed)["status"] == "inconclusive"
 
 
+@pytest.mark.parametrize("attachment", [
+    {"type": "image", "raw": {"source": {"data": "private-image"}}},
+    {"type": "file", "data": {"url": "file:///private-document"}},
+    {"type": "text", "text": "[Image: image/png]", "metadata": {"pi_image": {"mimeType": "image/png"}}},
+])
+def test_attachment_identity_is_not_inferred_from_text_or_mime_type(tree, attachment):
+    parent = turn(0, output="big " * 10000)
+    parent[0]["parts"].append(attachment)
+    run = SimpleNamespace(format="pi", raw={"metadata": {"session_id": "fork"}}, steps=parent)
+    note = record_baseline(run, {"category": "oversized_output", "related_steps": [1]}, "fork", tree)
+    assert "attachments" in note
+    assert "private" not in (tree.parent / "auto-fix.json").read_text()
+    run.steps.extend(turn(3))
+    assert observe_retry(run)["reason"] == "attachments"
+    run.steps[3]["parts"].append(attachment)
+    assert observe_retry(run)["status"] == "inconclusive"
+
+
+def test_attachment_changes_do_not_match_or_extend_a_text_retry(observed):
+    retry = turn(3)
+    image = {"type": "image", "raw": {"source": {"data": "private-image"}}}
+    retry[0]["parts"].append(image)
+    observed.steps.extend(retry)
+    assert observe_retry(observed)["reason"] == "different_prompt"
+    observed.steps.extend(turn(6))
+    # An image-only request starts a new turn even without a text block.
+    other = turn(9, output="big " * 10000)
+    other[0]["parts"] = [image]
+    observed.steps.extend(other)
+    report = observe_retry(observed)
+    assert report["after_turn"] == 3 and report["status"] == "improved"
+    assert report["after"]["tool_calls"] == 1
+
+
+def test_claude_image_source_is_evidence_in_the_same_turn(tree, tmp_session):
+    rows = [json.loads(line) for line in Path(tmp_session.transcript).read_text().splitlines()][3:7]
+    rows[0]["message"]["content"].append({"type": "image", "source": {"type": "base64", "data": "YQ=="}})
+    rows[2]["message"]["content"][0]["content"] = "big " * 10000
+    companion = {**rows[0], "uuid": "source", "isMeta": True, "turnCompanion": True,
+                 "message": {"role": "user", "content": "[Image: source: example.png]"}}
+    rows.insert(1, companion)
+    source = tree / "image.jsonl"
+    source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    run = load_run(str(source))
+    assert run.steps[1]["text_preview"] == "[Image: source: example.png]"
+    issue = next(row for row in issue_export(run)["issues"] if row["category"] == "oversized_output")
+    assert "attachments" in record_baseline(run, issue, tmp_session.id, tree)
+    report = observe_retry(run)
+    assert report["before_turn"] == 1 and report["reason"] == "attachments"
+
+
 @pytest.mark.parametrize("case, status, reason", [
     ("new", "pending", "running"), ("tool_only", "pending", "running"),
     ("interrupted", "inconclusive", "incomplete"), ("failed", "regressed", "more_errors"),

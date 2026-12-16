@@ -16,7 +16,7 @@ from agent_trajviz import Trajectory
 from .cli import register
 from .compat import EmptySession, protect_run_outputs
 from .errors import BridgeError
-from .fix_comparison import comparison, record_baseline, summary
+from .fix_comparison import comparison, prompt_attachments, record_baseline, summary
 from .issue_guidance import instruction_for, issue_export
 from .native_records import local_command_text, text_content
 from .views_cmd import _artifacts, _load, _session_args, _write_json
@@ -159,12 +159,22 @@ def _history_digest(run: Trajectory) -> str:
     for step in run.steps:
         role, parts = step.get("role"), step.get("parts") or []
         # A running slash command may already have an entry but no matching stdout yet.
-        if (run.format == "claude_code" and role == "user" and len(parts) == 1
+        attachments = prompt_attachments(step) if role == "user" else []
+        if (run.format == "claude_code" and role == "user" and len(parts) == 1 and not attachments
                 and local_command_text(text_content(parts), is_meta=True, confirmed_command=True)):
             continue
         content = [{key: part[key] for key in fields if key in part} for part in parts]
         record = [role, step.get("session_id"), step.get("id"), step.get("message_id"),
                   content or step.get("text_preview")]
+        if attachments:
+            record.append(attachments)
+            # Pi normalizes images into MIME-only placeholders. Bind approval
+            # to the native content without adding it to the exported views.
+            if run.format == "pi":
+                entries = run.raw.get("_pi_entries") or []
+                index = step.get("raw_index")
+                if isinstance(index, int) and 0 <= index < len(entries):
+                    record.append(entries[index].get("message", {}).get("content"))
         digest.update(json.dumps(record, sort_keys=True, separators=(",", ":")).encode())
     return digest.hexdigest()
 
