@@ -1,5 +1,5 @@
 import type { CommandRunResult, EngineInterface } from 'claude-code'
-import { flagValues, valueArgv } from '../lib/args'
+import { autoFixArgs, flagValues, valueArgv } from '../lib/args'
 import { runBridge } from '../lib/bridge'
 import { fmtBytes, fmtInt } from '../lib/format'
 import { artifactsDir } from '../lib/paths'
@@ -92,6 +92,22 @@ export async function exportCmd($: EngineInterface, ctx: CommandContext): Promis
   const spec = sessionSpec(ctx)
   try {
     switch (ctx.parsed.sub) {
+      case 'issue_export':
+      case 'auto_fix': {
+        const sub = ctx.parsed.sub
+        if (sub === 'auto_fix' && !ctx.personRequested) return { text: 'Run /obs auto_fix directly in your current session.' }
+        await ensureReady($, ctx.options)
+        const { argv, transcript } = await sessionArgv($, spec, undefined, captureSessionSpec(ctx))
+        const call = [sub, ...argv]
+        const out = outFlag(ctx)
+        if (out) call.push(...valueArgv('out', out))
+        if (sub === 'auto_fix') {
+          if (transcript.sessionId !== await $.session.id()) return { text: 'The active session changed. Run /obs auto_fix again.' }
+          call.push('--host', 'claude', '--current-id', transcript.sessionId, ...autoFixArgs(ctx.parsed.flags))
+        }
+        const doc = await runBridge<Empty | { text: string }>($, call, { timeoutMs: EXPORT_TIMEOUT_MS })
+        return { text: 'empty' in doc ? EMPTY_TEXT : doc.text }
+      }
       case 'json':
         return { text: await exportJson($, ctx, spec) }
       case 'bundle':

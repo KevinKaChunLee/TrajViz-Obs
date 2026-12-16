@@ -2,7 +2,8 @@ import type { Plugin } from '@opencode/plugin'
 import type { OpenCodeClient } from '@opencode/client'
 import { createHash, randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { lstat, mkdir, readFile, rmdir, unlink } from 'node:fs/promises'
+import { lstat, mkdir, readFile, realpath, rmdir, unlink } from 'node:fs/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import path from 'node:path'
 import { captureSession, record, validateSource, type NativeSource } from './collect.js'
 import { Runtime, atomicFile, exists, stopChild, type Options } from './runtime.js'
@@ -54,6 +55,8 @@ export class Backend {
   private client?: OpenCodeClient
   private readonly captureRequests = new Map<string, CaptureRequest>()
   requestCapture?: (request: { requestID: string; sessionID: string }) => Promise<void>
+  private readonly pendingForks = new Map<string, (forkID?: string) => void>()
+  requestFork?: (request: { requestID: string; sessionID: string; runID: string }) => Promise<void>
   progress: (runID: string, text: string) => Promise<void> = async () => {}
   readonly root: string
   constructor(readonly ctx: Plugin.Context | V1Host, readonly options: Options) {
@@ -82,6 +85,82 @@ export class Backend {
     return { sessionID }
   }
   get isV1(): boolean { return 'capture' in this.ctx }
+  acceptFork(requestID: string, forkID?: string): void {
+    this.pendingForks.get(requestID)?.(forkID)
+  }
+  // Only the authenticated UI client has session.fork. Bind its single reply
+  // to this command, then verify the fork through the plugin's own host API.
+  private async forkFromUI(sessionID: string, runID: string, signal: AbortSignal): Promise<string> {
+    const request = this.requestFork
+    if (!request || !runID) throw new Error('Run /obs auto_fix from OpenCode 2 Desktop or the terminal.')
+    const requestID = randomUUID()
+    signal.throwIfAborted()
+    return new Promise<string>((resolve, reject) => {
+      const finish = (forkID?: string) => {
+        if (!this.pendingForks.delete(requestID)) return
+        signal.removeEventListener('abort', abort)
+        if (forkID) resolve(forkID)
+        else reject(signal.reason ?? new Error('OpenCode could not fork this session. Check that it has messages and is idle.'))
+      }
+      const abort = () => finish()
+      this.pendingForks.set(requestID, finish)
+      signal.addEventListener('abort', abort, { once: true })
+      void Promise.resolve().then(() => {
+        if (this.pendingForks.has(requestID)) return request({ requestID, runID, sessionID })
+      }).catch(abort)
+    })
+  }
+  /** Fork only on the connected host. Never move, prompt or edit the original session. */
+  async forkForFix(sessionID: string, directory: string, signal: AbortSignal, runID: string): Promise<string> {
+    // In 1.19.6 a fork inherits its source directory even when the caller
+    // supplies a different directory, and there is no session.move API.
+    if ('capture' in this.ctx) throw new Error('OpenCode 1 cannot move a session fork into a worktree. Use /obs issue_export.')
+    signal.throwIfAborted()
+    const host = this.ctx.session
+    if (!sessionID || sessionID === 'home' || !path.isAbsolute(directory) || !(await lstat(directory)).isDirectory()) {
+      throw new Error('A current session and an existing worktree directory are required.')
+    }
+    const [source, target] = await Promise.all([realpath(this.ctx.location.directory), realpath(directory)])
+    if (source === target) throw new Error('The auto_fix worktree must be separate from the current project.')
+    const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) }
+    const local = await host.get({ sessionID }, options)
+    if (!host.move || local.id !== sessionID || !local.projectID || await realpath(local.location.directory) !== source) {
+      throw new Error('The active session does not match the OpenCode server and project.')
+    }
+    const snapshot = this.pinned.getStore()?.get(sessionID) ?? this.sources.get(sessionID)
+    const updated = record(snapshot?.session.time).updated
+    const busy = (session: typeof local) => (session.time.busy ?? 0) > (session.time.idle ?? 0)
+    if (busy(local) || (updated !== undefined && local.time.updated !== updated)) {
+      throw new Error('The session is busy or changed. Wait for it to finish and preview the fix again.')
+    }
+    const requestedAt = Date.now()
+    const forkID = await this.forkFromUI(sessionID, runID, options.signal)
+    if (forkID === sessionID) throw new Error('OpenCode did not return a distinct fork of this session.')
+    const valid = (session: typeof local) => session.id === forkID && session.fork?.sessionID === sessionID &&
+      session.projectID === local.projectID && session.time.created >= requestedAt
+    const child = { sessionID: forkID }
+    const current = await host.get(child, options)
+    if (!valid(current) || busy(current) || current.location.directory !== local.location.directory) throw new Error('The connected host could not verify the session fork.')
+    options.signal.throwIfAborted()
+    await host.move({ ...child, directory: target }, options)
+    // A move is queued. Wait for the host to report the new location before
+    // allowing the caller to use the fork, even when move() has resolved.
+    for (;;) {
+      const moved = await host.get(child, options)
+      options.signal.throwIfAborted()
+      if (!valid(moved) || moved.outcome === 'failed' || moved.outcome === 'interrupted') break
+      if (moved.location.directory === target && !busy(moved)) {
+        const latest = await host.get({ sessionID }, options)
+        options.signal.throwIfAborted()
+        if (latest.id !== sessionID || latest.location.directory !== local.location.directory ||
+            latest.time.updated !== local.time.updated || busy(latest)) throw new Error('The original session changed while forking. Preview the fix again.')
+        return forkID
+      }
+      if (moved.location.directory !== target && moved.location.directory !== local.location.directory) break
+      await delay(100, undefined, options)
+    }
+    throw new Error(`OpenCode could not confirm fork ${forkID} in the auto_fix worktree.`)
+  }
   private async sessionPage(limit?: number, cursor?: string) {
     if ('capture' in this.ctx) {
       if (!this.ctx.sessions) throw new Error('Only the current session is available in OpenCode 1 Desktop.')
@@ -438,6 +517,7 @@ export class Backend {
         prompt.timer = undefined; prompt.dirty = false; prompt.controller?.abort()
       }
       for (const request of this.captureRequests.values()) request.reject(new Error('The obs plugin is unloading.'))
+      for (const finish of this.pendingForks.values()) finish()
       for (const start of this.starting.values()) start.controller.abort()
       const children = [...new Set([...this.runtime.children, ...[...this.servers.values()].map(server => server.child)])]
       this.runtime.close()

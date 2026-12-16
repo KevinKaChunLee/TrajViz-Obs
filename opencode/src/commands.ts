@@ -5,7 +5,8 @@ import type { Backend } from './backend.js'
 import type { CommandResult, RunInput } from './rpc.js'
 import type { EmptySnapshot } from './types.js'
 import { Runtime, atomicFile, exists } from './runtime.js'
-import { dashboardPortValue, flagValues, parseArgs, passArgs, quoteOption, valueArgv } from './shared/args.js'
+import { autoFix } from './shared/auto-fix.js'
+import { autoFixArgs, dashboardPortValue, flagValues, parseArgs, passArgs, quoteOption, valueArgv } from './shared/args.js'
 import { isDashboardPortCommand, pageArguments, parseExtras, validateArguments } from './command-args.js'
 import { dashboardPortPreference, defaultDashboardPort } from './dashboard-port.js'
 import { runModel } from './llm.js'
@@ -26,6 +27,9 @@ const helpText = (isV1: boolean) => [
   '  issues | health | patterns | agents | context | timeline · diagnostic views',
   '  view [<id>] [k=v]... [--limit 1–500] [--offset N] [--json] · catalog or one view',
   'Export',
+  '  issue_export [-o FILE.json] · dashboard findings and suggestions',
+  isV1 ? '  auto_fix unavailable · OpenCode 1 cannot move a session fork to a detached worktree'
+    : '  auto_fix [--issue N] · preview one isolated project instruction for the current session',
   '  json [-o DIR] [--view ID]... [--views-only] · views and a reloadable trajectory',
   '  bundle [-o PATH]    schemas [DIR]',
   'Browser',
@@ -181,12 +185,20 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     if ('views' in doc) return { text: [`${doc.views.length} TrajViz views; /obs view <id> inspects one:`, ...doc.views.map(v => `${v.id} · ${v.title}${Object.keys(v.options).length ? ` (${Object.keys(v.options).join(', ')})` : ''}`)].join('\n'), data: doc, sessionID: source.sessionID }
     return { text: [`${doc.view.title} · ${doc.rows_total} rows`, ...(doc.notice ? [doc.notice] : []), doc.inline.data === undefined ? doc.inline.table ?? doc.inline.series ?? '' : json(doc.inline.data), `Full view: ${doc.path}`].join('\n'), path: doc.path, data: doc, sessionID: source.sessionID, tab: sub === 'view' || sub === 'health' ? undefined : sub }
   }
-  if (sub === 'json' || sub === 'bundle') {
+  if (sub === 'auto_fix') {
+    if (backend.isV1) return rejected('OpenCode 1 cannot move a session fork to the copied worktree. Use /obs issue_export to review fixes manually.')
+    const source = await session()
+    const argv = [sub, ...source.argv, '--host', 'opencode', '--current-id', source.sessionID, ...autoFixArgs(flags)]
+    const doc = await autoFix(argv, args => run<Record<string, unknown>>(args),
+      directory => backend.forkForFix(source.sessionID, directory, signal, input.runID))
+    return result(doc as Written | EmptySnapshot, 'Auto-fix', source.sessionID)
+  }
+  if (sub === 'json' || sub === 'bundle' || sub === 'issue_export') {
     const views = sub === 'json' ? flagValues(input.args, 'view') : []
     if (views.some(v => v === true || !v.trim())) return rejected('--view needs a view id (/obs view lists them).')
     const source = await session()
-    const args = sub === 'json' ? ['json', ...source.argv] : ['bundle', '--transcript', source.transcript, '--artifacts', source.artifacts, ...(source.captureSessionID === undefined ? [] : valueArgv('session-id', source.captureSessionID))]
-    if (output) args.push('--out', output)
+    const args = sub !== 'bundle' ? [sub, ...source.argv] : ['bundle', '--transcript', source.transcript, '--artifacts', source.artifacts, ...(source.captureSessionID === undefined ? [] : valueArgv('session-id', source.captureSessionID))]
+    if (output) args.push(...valueArgv('out', output))
     for (const id of views) args.push('--view', String(id))
     if (flags['with-trajectory'] !== undefined) args.push('--with-trajectory')
     if (flags['views-only'] !== undefined) args.push('--views-only')

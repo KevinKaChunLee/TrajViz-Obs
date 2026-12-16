@@ -285,3 +285,31 @@ describe('OpenCode obs command contract', () => {
     expect(calls[2]!.argv).toEqual(['labels', '--sidecar', '/tmp/one labels.json', '--artifacts', '/tmp/controlled obs/label-views', '--other', '/tmp/two labels.json'])
   })
 })
+
+test('issue commands export saved sessions but only fork the current native session', async () => {
+  const { execute, calls, backend } = fixture({ auto_fix: { text: 'Preview' } })
+  await execute('issue_export --session saved --out "example report.json"')
+  expect(calls[0]?.argv.slice(-2)).toEqual(['--out', 'example report.json'])
+  expect(calls[0]?.argv[1]).toBe('--transcript')
+  expect((await execute('auto_fix')).text).toBe('Preview')
+  expect(calls[1]?.argv.slice(-4)).toEqual(['--host', 'opencode', '--current-id', 'ses_current'])
+  for (const bad of ['--session other', '--host pi', '--fork-id x', '--apply', '--issue 0', '--issue 1 --issue 2']) {
+    expect(validateArguments('auto_fix ' + bad)).toBeTruthy()
+  }
+  Object.assign(backend, { isV1: true })
+  expect((await execute('auto_fix --issue 2 --apply 0123456789abcdef01234567')).text).toContain('OpenCode 1')
+  expect(calls).toHaveLength(2)
+})
+
+test('a failed native fork never authorizes the instruction write', async () => {
+  const { execute, calls, backend } = fixture({ auto_fix: { needs_fork: true, worktree: '/copy', directory: '/copy/sub' } })
+  backend.forkForFix = async () => { throw new Error('missing host') }
+  await expect(execute('auto_fix --issue 1 --apply 0123456789abcdef01234567')).rejects.toThrow('No instruction applied')
+  expect(calls).toHaveLength(1)
+  backend.forkForFix = async (id, directory) => {
+    expect([id, directory]).toEqual(['ses_current', '/copy/sub'])
+    return 'ses_child'
+  }
+  await execute('auto_fix --issue 1 --apply 0123456789abcdef01234567')
+  expect(calls[2]?.argv.slice(-2)).toEqual(['--fork-id', 'ses_child'])
+})

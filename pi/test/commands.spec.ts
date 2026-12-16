@@ -425,3 +425,18 @@ describe('Pi commands through the real shared bridge', () => {
     expect(await readFile(h.source.transcript)).toEqual(before)
   }, 30000)
 })
+
+bridgeTest('issue_export writes bilingual JSON locally and auto_fix never edits an unsaved session', async () => {
+  const f = await harness(invokeBridge)
+  const result = await f.run('issue_export')
+  expect(result.path).toBe(path.join(f.source.artifacts, 'issues.json'))
+  const report = JSON.parse(await readFile(result.path!, 'utf8'))
+  expect(report.schema).toBe('trajviz_obs.issues.v1')
+  expect(report.issue_count).toBe(report.issues.length)
+  expect(JSON.stringify(report)).not.toContain('Controlled coding task')
+  expect((await f.run('auto_fix --issue 1 --apply 0123456789abcdef01234567')).text).toContain('saved, idle')
+  await f.run('auto_fix --session saved')
+  await f.run('auto_fix --fork-id fake')
+  expect(f.calls).toHaveLength(1)
+  expect(f.state().streams).toBe(0)
+})

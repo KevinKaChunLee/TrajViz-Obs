@@ -68,7 +68,7 @@ In `~/.config/opencode/opencode.json` or your existing `opencode.jsonc`, add thi
 2. Complete a task. Type `/obs` or `/obs overview` for metrics up to the start of this command. If Enter selects the command in the picker, press Enter again to send it.
 3. Run `/obs dashboard` and open the localhost link for charts, step details, and Prompt Evolution. Run `/obs dashboard stop` to close the server for that session.
 
-**Desktop 1.x uses chat.** The plugin computes the result locally and gives your selected model a short summary, status, or localhost link to display. Each command adds a turn to the session and may incur model charges. Later snapshots include these turns. Use the terminal for model-free diagnostics, the live sidebar, exports, and updates.
+**Desktop 1.x uses chat.** The plugin computes the result locally and gives your selected model a short summary, status, or localhost link to display. Each command adds a turn to the session and may incur model charges. Later snapshots include these turns. Run `/obs issue_export` to save `issues.json` in the session folder. Chat receives only a status message. Use the terminal for model-free diagnostics, custom export paths, the live sidebar and updates.
 
 `/obs help` lists Desktop commands. `/obs telemetry` shows the local setting. Use `/obs disable_telemetry` or `/obs enable_telemetry` to change it. The first diagnostic prepares the private runtime and requires network access.
 
@@ -159,6 +159,8 @@ For 1.x Desktop, see [Desktop commands](#opencode-1-desktop). The following comm
 After an assistant response, run `/obs` or `/obs overview` for a summary. Open the live panel with `/obs pane`, or start the browser dashboard with `/obs dashboard`. Press **o** in the 1.x terminal. In 2.x, use **Open dashboard** in Desktop or **Open URL** in the terminal. If the 2.x server is remote, forward its displayed port.
 
 The [browser dashboard guide](https://github.com/rshu/TrajViz-Obs#browser-dashboard) covers per-step charts, Workflow, the execution timeline, and Deep Dive. For a saved session, use the stop command shown in the launch result. It includes the session selector and any capture session ID.
+
+Use `/obs issue_export [-o review.json]` to export the dashboard’s findings and bilingual suggestions. **OpenCode 2** also supports `/obs auto_fix [--issue N]` in the terminal and Desktop. [Preview and approve one project instruction](../README.md#review-and-fix-issues) in a fork on the connected server. OpenCode 1.19.6 keeps forks in the original directory, so automatic edits are unavailable there.
 
 Use `/obs dashboard --html session.html` to save an offline copy. Add `--dark` for dark charts, or `--inline-plotly` to a live dashboard command to make its browser HTML exports work offline.
 

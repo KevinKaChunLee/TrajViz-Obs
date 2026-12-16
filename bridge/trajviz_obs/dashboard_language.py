@@ -1,0 +1,306 @@
+"""Apply the plugin's language defaults and captions to the native dashboard."""
+
+from __future__ import annotations
+
+import re
+from functools import wraps
+
+DEFAULT_LANGUAGE = "zh-CN"
+
+PLUGIN_TRANSLATIONS = {
+    "Session source and labels": "会话来源与步骤标签",
+    "Attribution workspace": "归因工作区",
+    "Captured components": "已捕获的组件",
+    "Pairwise": "两条轨迹对比",
+    "Batch": "批量对比",
+    "Before/After": "前后对比",
+    "View": "视图",
+    "Cards": "卡片",
+    "Expanded": "展开",
+    "Token and duration charts": "Token 用量与耗时图表",
+    "Experiment study JSON": "实验数据 JSON",
+    "Recorded pair": "已记录的配对",
+    "Inspect prompt and responses": "查看提示词和回复",
+    "Capture lane": "捕获通道",
+    "Composition view": "组成视图",
+    "Request components": "请求组件",
+    "Pi active system / tools": "Pi 当前系统提示词与工具",
+    "Refresh captures": "刷新捕获记录",
+    "Request / observation": "请求或观测记录",
+    "Find component": "查找组件",
+    "Follow newest on refresh": "刷新后跳到最新记录",
+    "Changed components only": "仅显示有变化的组件",
+    "Older captures": "更早的记录",
+    "Newer captures": "更新的记录",
+    "Latest captures": "最新记录",
+    "Prompt capture is off": "尚未启用提示词捕获",
+    "Prompt capture is unavailable": "提示词捕获暂不可用",
+    "Capture limit reached": "已达到捕获上限",
+    "No prompt snapshots yet": "暂无提示词快照",
+    "Read-only · Local capture · Separate from usage telemetry": "只读 · 本地捕获 · 与使用情况遥测分开保存",
+    "Prompt capture is off. Enable local capture in the host's launch environment and reopen /obs dashboard.":
+        "在宿主的启动环境中启用本地捕获，然后重新运行 /obs dashboard。",
+    "Capture a new model request to inspect its composition and changes. Existing uncaptured history cannot be reconstructed here.":
+        "捕获新的模型请求后即可查看其组成和变化。未捕获的历史记录无法重建。",
+    "Load the host-selected session to inspect its captured prompts.": "加载宿主选定的会话，查看捕获的提示词。",
+    "Prompt captures are available only for the host-selected session. Imported trajectories do not grant capture access.":
+        "只能查看宿主选定会话的提示词，导入轨迹不会授予访问权限。",
+    "No supported native prompt capture is associated with this trajectory.": "此轨迹没有关联的原生提示词捕获记录。",
+    "This trajectory does not match the host-selected capture session.": "此轨迹与宿主选定的捕获会话不匹配。",
+    "Captured composition": "已捕获的提示词组成",
+    "Composition": "组成",
+    "Evolution in this lane": "当前通道中的变化",
+    "Changed components": "有变化的组件",
+    "Components": "组件",
+    "Changes from baseline": "与基准的差异",
+    "Before and after content": "变化前后的内容",
+    "Identity": "标识",
+    "Source": "来源",
+    "Top context-growth steps": "上下文增长最多的步骤",
+    "Context Growth": "上下文增长",
+    "Own Completion": "本步生成",
+    "New Content": "新增内容",
+    "No cache-read shares could be ranked.": "没有可排序的缓存读取占比。",
+    "No positive context growth could be measured between consecutive calls.": "未能测得相邻调用间的上下文增长。",
+    "Open Workflow step {n}": "在工作流中查看第 {n} 步",
+    "TrajViz HTML report": "TrajViz 轨迹报告",
+    "Deep dive": "详细分析",
+    "Hotspots": "重点步骤",
+    "Per-message metrics": "逐条消息指标",
+    "Context utilization": "上下文使用",
+    "Context-window pressure": "上下文窗口压力",
+    "Recurring tool sequences": "重复工具序列",
+    "Failure patterns": "失败模式",
+    "Token usage": "Token 使用情况",
+    "Step duration": "步骤耗时",
+    "Tool-call frequency": "工具调用频率",
+    "Tool-call duration": "工具调用耗时",
+    "Skill calls by agent": "各智能体的技能调用",
+    "Tool outcome timeline": "工具执行结果时间线",
+    "Tokens by agent": "各智能体 Token 使用分布",
+    "Agent swimlane": "智能体泳道图",
+    "File interactions": "文件交互",
+    "Plan timeline": "计划进度时间线",
+}
+
+
+def translation_head(head: str) -> str:
+    from .attribution_ui import public_translation_head
+    from .dashboard_metrics import METRIC_TRANSLATIONS
+    from .dashboard_timeline import TIMELINE_TRANSLATIONS
+
+    return public_translation_head(head, extra={**TIMELINE_TRANSLATIONS, **METRIC_TRANSLATIONS, **PLUGIN_TRANSLATIONS})
+
+
+_KPI_DETAILS = {
+    r"([\d.]+)% success across (\d+) calls": r"共调用 \2 次，成功率 \1%",
+    r"([\d.]+)% success — high failure rate across (\d+) calls": r"共调用 \2 次，成功率 \1%，失败率较高",
+    r"([\d.]+)% success — (\d+) failures out of (\d+) calls": r"共调用 \3 次，失败 \2 次，成功率 \1%",
+    r"No tool calls": "没有工具调用",
+    r"Tool outcomes were not recorded for every call": "部分工具调用缺少结果记录",
+    r"(\d+) issues? — review Overview Issues": r"共 \1 个问题，点击查看详情",
+    r"No major workflow issues detected": "未发现主要工作流问题",
+    r"No timing/output-token data": "缺少计时或输出 Token 数据",
+    r"([\d.]+) gen tok/s — strong throughput": r"每秒生成 \1 个 Token，吞吐量较高",
+    r"([\d.]+) gen tok/s — moderate throughput": r"每秒生成 \1 个 Token，吞吐量中等",
+    r"([\d.]+) gen tok/s — low throughput": r"每秒生成 \1 个 Token，吞吐量较低",
+    r"based on (\d+)/(\d+) assistant steps with timing": r"基于有计时记录的 \1/\2 个助手步骤",
+    r"tool wait excluded from denominator": "已扣除工具等待时间",
+    r"captured operations only": "仅限已捕获的操作",
+}
+
+
+def localize_kpis(markup: str) -> str:
+    """The native KPI presenter leaves its generated verdict captions unmarked."""
+    from agent_trajviz.i18n import paired_text
+
+    def translate(part):
+        for pattern, replacement in _KPI_DETAILS.items():
+            if match := re.fullmatch(pattern, part):
+                return match.expand(replacement)
+        return None
+
+    for detail in re.findall(r" title='([^']+)' data-status=", markup):
+        parts = [translate(part) for part in detail.split("; ")]
+        if not all(parts):
+            continue
+        translated = "，".join(parts)
+        markup = markup.replace(f" title='{detail}' data-status=",
+                                f" title='{detail}' data-tv-i18n='' data-tv-i18n-attr='title' "
+                                f"data-tv-i18n-en='{detail}' data-tv-i18n-zh='{translated}' data-status=")
+        for tag in ("p", "div"):
+            markup = markup.replace(f">{detail}</{tag}>", f">{paired_text(detail, translated)}</{tag}>")
+    return markup
+
+
+def _plugin_captions(page):
+    """Describe only plugin-authored static properties added after native binding."""
+    import gradio as gr
+
+    for block in page.blocks.values():
+        workflow = "obs-workflow-view" in (block.elem_classes or [])
+        if isinstance(block, (gr.Tab, gr.Accordion)) or workflow or block.elem_id == "obs-step-chart-scope":
+            key = "label"
+        elif (block.elem_id or "").startswith(("obs-prompt-", "obs-ab-")):
+            key = "value" if isinstance(block, (gr.Button, gr.Markdown)) else "label"
+        else:
+            continue
+        en = getattr(block, key, None)
+        zh = PLUGIN_TRANSLATIONS.get(en)
+        if block.elem_id == "obs-prompt-guide":
+            zh = ("宿主单独捕获的私有记录，与**提示词演变**中的轨迹证据和推算结果分开展示。"
+                  "大小按序列化后的 UTF-8 字节计算。查看记录不会调用模型。")
+        if not zh:
+            continue
+        original, translated = {key: en}, {key: zh}
+        if block.elem_id == "obs-step-chart-scope":
+            original["info"] = block.info
+            translated["info"] = "显示所有步骤，或选择一个智能体。"
+        if workflow or block.elem_id == "obs-prompt-mode":
+            original["choices"] = block.choices
+            translated["choices"] = [(PLUGIN_TRANSLATIONS.get(label, label), value) for label, value in block.choices]
+        yield block, original, translated
+
+
+def configure_language(page) -> None:
+    """Keep the native per-browser preference, including a saved English choice."""
+    import gradio as gr
+
+    captions = list(_plugin_captions(page))
+
+    def localized(callback, outputs):
+        # The native Workflow radio already receives a translated hint. Update
+        # its label and static choices in that same output, preserving values.
+        targets = []
+        for component, en, zh in captions:
+            if component not in outputs:
+                outputs.append(component)
+            targets.append((outputs.index(component), en, zh))
+
+        @wraps(callback)
+        def update(language):
+            language = "en" if language == "en" else DEFAULT_LANGUAGE
+            updates = list(callback(language))
+            for index, en, zh in targets:
+                if index == len(updates):
+                    updates.append(gr.update())
+                updates[index].update(zh if language == "zh-CN" else en)
+            return tuple(updates)
+
+        return update
+
+    for event in page.fns.values():
+        if (getattr(event.fn, "__module__", "") == "agent_trajviz.insight.ui.settings"
+                and event.fn.__name__ == "on_reply_language_change"):
+            event.outputs[0].value = event.fn(DEFAULT_LANGUAGE)
+        if getattr(event.fn, "__module__", "") != "agent_trajviz.i18n.ui":
+            continue
+        if event.fn.__name__ == "restore":
+            preference, = event.inputs
+            selector, locale = event.outputs[:2]
+            preference.default_value = selector.value = locale.value = DEFAULT_LANGUAGE
+            # A default selection need not emit a change event. Restore the
+            # translator as well as Gradio labels on first paint and reload.
+            event.js = """(language) => {
+                const selected = language === 'en' ? 'en' : 'zh-CN';
+                window.tvSetLanguage?.(selected);
+                return selected;
+            }"""
+        elif event.fn.__name__ != "change":
+            continue
+        event.outputs = list(event.outputs)
+        event.fn = localized(event.fn, event.outputs)
+
+
+def dashboard_guide(kind: str) -> str:
+    """Mark only authored text. The translator never scans recorded evidence."""
+    from agent_trajviz.i18n import paired_text as pair
+
+    if kind == "insight":
+        return f"""<section class="obs-guide" aria-label="Dashboard guide" data-tv-i18n="" data-tv-i18n-attr="aria-label"
+    data-tv-i18n-en="Dashboard guide" data-tv-i18n-zh="面板使用指南">
+<div class="obs-guide-header"><h1>TrajViz Obs</h1><p>{pair("Session health, evidence, and comparisons.", "会话概况、问题证据与轨迹对比")}</p>
+<a class="obs-guide-charts" href="#obs-summary-chart-guide">{pair("Chart guide", "图表说明")}</a></div>
+<details><summary>{pair("How to use this dashboard", "如何使用这个面板")}</summary><div class="obs-guide-grid">
+<p><strong>{pair("1 · Overview", "1 · 概览")}</strong>{pair(
+    "Review issues in Summary. Select Analyze issue with AI to discuss a finding in the sidebar. See Deep Dive for context growth.",
+    "在“摘要”中查看问题，选择“AI 深入分析”在侧栏中讨论。在“详细分析”中查看上下文增长情况。")}</p>
+<p><strong>{pair("2 · Workflow", "2 · 工作流")}</strong>{pair(
+    "Click a step number to jump to its evidence. Switch to Expanded to see each step in full.",
+    "点击问题中的步骤编号可跳转到对应证据。切换到展开视图可查看每一步的完整内容。")}</p>
+<p><strong>{pair("3 · Comparison", "3 · 对比")}</strong>{pair(
+    "Compare runs. Patterns, Raw Data, and Labels provide the supporting detail.",
+    "对比不同运行的结果，在“模式”“原始数据”和“步骤标签”中查看细节。")}</p>
+</div><p class="obs-model-note">{pair(
+    "Use /obs analyze or /obs fixes for your host’s configured model. The browser uses the connection in Settings, which defaults to your environment configuration.",
+    "使用 /obs analyze 或 /obs fixes 调用宿主配置的模型。浏览器使用“设置”中的模型连接，默认读取环境配置。")}</p></details></section>"""
+    return f"""<section class="obs-guide" aria-label="Comparison guide" data-tv-i18n="" data-tv-i18n-attr="aria-label"
+    data-tv-i18n-en="Comparison guide" data-tv-i18n-zh="轨迹对比指南">
+<div class="obs-guide-header"><h1>{pair("Compare trajectories", "轨迹对比")}</h1><p>{pair("Choose a comparison mode below.", "请选择对比方式。")}</p></div>
+<details><summary>{pair("How to compare runs", "如何对比运行结果")}</summary><div class="obs-guide-grid">
+<p><strong>{pair("1 · Pairwise", "1 · 两条轨迹对比")}</strong>{pair(
+    "Load a reference and a compared run. Add a patch to check write recall.", "加载参考轨迹和待对比轨迹。上传补丁可检查写入召回率。")}</p>
+<p><strong>{pair("2 · Batch", "2 · 批量对比")}</strong>{pair(
+    "Compare multiple pairs with a manifest. Paths resolve within the selected data root.",
+    "上传清单可对比多组轨迹。清单中的路径相对于所选的数据根目录。")}</p>
+<p><strong>{pair("3 · Before/After", "3 · 前后对比")}</strong>{pair(
+    "Load two manifests to see how an intervention changes results.", "加载两份清单，查看调整前后的差异。")}</p>
+</div></details></section>"""
+
+
+_REPORT_SELECTOR = """
+<style>
+#tv-language-selector {display:flex;float:right;align-items:center;gap:8px;}
+#tv-language-selector button {color:inherit;background:transparent;border:1px solid transparent;
+  border-radius:6px;cursor:pointer;font:inherit;padding:5px 10px;}
+#tv-language-selector [aria-pressed=true] {color:#1d4ed8;background:#eef2ff;font-weight:700;}
+</style>
+<div id="tv-language-selector" role="group" aria-label="Language / 语言">
+  <button type="button" lang="en" aria-label="English">EN</button> |
+  <button type="button" lang="zh-CN" aria-label="简体中文">中</button>
+</div>
+"""
+
+_REPORT_LANGUAGE = """
+<script>
+(() => {
+  // These headers belong to the report. Leave filenames, cells and evidence untouched.
+  const headings = '.tv-report-kicker, .tv-section > h2, .tv-section > h3, .tv-md > h2, .tv-md > h3, '
+    + '.tv-md th, .tv-md > p > strong, .tv-md > p > em';
+  for (const node of document.querySelectorAll(headings)) {
+    const key = node.textContent.trim();
+    if (!node.childElementCount && Object.hasOwn(window.__tvTranslations, key)) node.dataset.tvI18n = key;
+  }
+  const key = 'trajviz-obs-report-language';
+  const buttons = document.querySelectorAll('#tv-language-selector button');
+  function select(locale) {
+    window.tvSetLanguage(locale);
+    for (const button of buttons) button.setAttribute('aria-pressed', String(button.lang === locale));
+  }
+  // file: storage can be unavailable. Both controls still work in memory.
+  let language = 'zh-CN';
+  try { if (localStorage.getItem(key) === 'en') language = 'en'; } catch {}
+  select(language);
+  for (const button of buttons) button.addEventListener('click', () => {
+    select(button.lang);
+    try { localStorage.setItem(key, button.lang); } catch {}
+  });
+})();
+</script>
+"""
+
+
+def localize_report(markup: str) -> str:
+    """Give the self-contained report the dashboard translator without Gradio or a server."""
+    from agent_trajviz.i18n import paired_text
+    from agent_trajviz.i18n.ui import presentation
+
+    translator = translation_head(presentation({})["head"])
+    markup = markup.replace("<html lang='en'", "<html lang='zh-CN'", 1)
+    markup = markup.replace("<header>", "<header>" + _REPORT_SELECTOR, 1)
+    markup = markup.replace("&middot; generated ", "&middot; " + paired_text("generated", "生成时间") + " ", 1)
+    note = "Overview, charts, and Patterns (not a live Gradio session)"
+    markup = markup.replace("&middot; " + note, "&middot; " + paired_text(note, "静态报告，含概览、图表和模式"), 1)
+    # Install after Plotly renders so the observer skips the initial SVG construction.
+    body, close, tail = markup.rpartition("</body>")
+    return body + translator + _REPORT_LANGUAGE + close + tail

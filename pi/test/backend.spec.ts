@@ -299,3 +299,16 @@ describe('Pi settings', () => {
     await expect(dashboardPort()).rejects.toThrow('absolute state directory')
   })
 })
+
+test('a missing or truncated Pi session is never initialized by auto_fix', async () => {
+  const { backend, ctx, manager, directory } = await fixture()
+  const file = path.join(directory, 'parent.jsonl')
+  Object.assign(manager, { getSessionFile: () => file })
+  Object.assign(ctx, { isIdle: () => true, hasPendingMessages: () => false })
+  const fork = () => backend.forkForFix(ctx, manager.getSessionId(), path.join(directory, 'other'))
+  await expect(fork()).rejects.toThrow()
+  await expect(stat(file)).rejects.toThrow()
+  await writeFile(file, '')
+  await expect(fork()).rejects.toThrow('no longer matches')
+  expect(await readFile(file, 'utf8')).toBe('')
+})

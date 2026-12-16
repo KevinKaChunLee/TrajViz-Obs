@@ -15,6 +15,7 @@ Commands
   dashboard [--port N]      Local browser dashboard and opt-in Captured components
   dashboard stop           Stop this session's dashboard
   sessions [1–500]          Native sessions in this project
+  issue_export             Export dashboard issues and suggestions to issues.json
   json                     Export trajectory and views into private session artifacts
   doctor                   Analysis-runtime health
   update --check           Loaded, installed, and official Obs versions
@@ -66,7 +67,7 @@ export async function runCommand(backend: Backend, sessionID: string, input = ''
     const result = await backend.dashboard(sessionID, port, signal)
     return `TrajViz dashboard: ${result.url}\nUse Load to reload the current trajectory; the Captured components tab has a separate Refresh captures action.`
   }
-  if (sub === 'overview' || sub === 'brief' || sub === 'json') {
+  if (sub === 'overview' || sub === 'brief' || sub === 'json' || sub === 'issue_export') {
     if (positional.length) throw new Error(`Usage: ${sub}`)
     return rendered(await backend.inspect(sessionID, sub === 'overview' ? 'snapshot' : sub, [], signal))
   }

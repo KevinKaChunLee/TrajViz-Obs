@@ -3,6 +3,7 @@ import { ErrorBoundary, For, Match, Show, Switch, createEffect, createSignal, on
 import { useTerminalDimensions } from '@opentui/solid'
 import type { ScrollBoxRenderable } from '@opentui/core'
 import { captureSession } from './collect.js'
+import { listenForFork } from './fork.js'
 import { createInteractionReporter } from './interaction.js'
 import { Obs, type CommandResult, type UsageInteraction } from './rpc.js'
 import { analyzeSelection, parseArgs, passArgs, quoteOption } from './shared/args.js'
@@ -304,6 +305,7 @@ export function setup(context: Plugin.Context): () => void {
     })
     if (presentation === 'dialog') showResult(runID)
     let target = base
+    let stopFork: (() => void) | undefined
     let generation: number | undefined
     let dispatched = false
     let preflightOutcome: 'error' | 'rejected' = 'error'
@@ -353,6 +355,11 @@ export function setup(context: Plugin.Context): () => void {
         }
       }
       const selectedModel = context.ui.model.current()
+      if (parsed.sub === 'auto_fix' && parsed.flags.apply) {
+        const client = context.client
+        stopFork = listenForFork(client, base, runID, { location: location(base), signal: controller.signal },
+          () => !disposed && context.client === client && jobs.has(runID))
+      }
       const model = selectedModel ? { providerID: selectedModel.providerID, id: selectedModel.modelID, ...(selectedModel.variant === undefined ? {} : { variant: selectedModel.variant }) } : undefined
       dispatched = true
       let result: CommandResult = await rpc().run({ sessionID: base, args, runID, model, useSynced: true,
@@ -391,6 +398,7 @@ export function setup(context: Plugin.Context): () => void {
         })
       }
     } finally {
+      stopFork?.()
       aborts.delete(controller)
       jobs.delete(runID)
       nativeUpdates.delete(runID)

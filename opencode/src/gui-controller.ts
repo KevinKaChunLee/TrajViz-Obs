@@ -1,5 +1,6 @@
 import type { OpenCodeClient, LocationRef } from '@opencode/client'
 import { captureSession } from './collect.js'
+import { listenForFork } from './fork.js'
 import { createInteractionReporter } from './interaction.js'
 import { Obs, type CommandResult, type RunInput, type UsageInteraction } from './rpc.js'
 import { analyzeSelection, parseArgs, passArgs, quoteOption } from './shared/args.js'
@@ -192,6 +193,7 @@ export class GuiController {
     const started = performance.now(), feature = paneSnapshot ? undefined : usageFeature(args)
     const finishUsage = feature ? this.beginInteraction(origin, started) : undefined
     let target: GuiTarget = { id: origin.id }, key: string | undefined, generation: number | undefined
+    let stopFork: (() => void) | undefined
     let dispatched = false
     let preflightOutcome: 'error' | 'rejected' = 'error'
     try {
@@ -239,6 +241,10 @@ export class GuiController {
         }
       }
       const input = { sessionID: origin.id, args, runID: job.id, model, useSynced: true, ...(paneSnapshot ? { paneSnapshot } : {}) }
+      if (parsed.sub === 'auto_fix' && parsed.flags.apply) {
+        stopFork = listenForFork(client, origin.id, job.id, options,
+          () => !this.closed && origin.client() === client && job.pending)
+      }
       dispatched = true
       let result = await this.remote(job, client, input, options)
       if (result.confirmation) {
@@ -264,6 +270,7 @@ export class GuiController {
       }
       if (!this.closed) job.text = signal.aborted ? 'Obs command cancelled.' : message(error)
     } finally {
+      stopFork?.()
       this.active.delete(job.id); job.pending = false
       if (view.running === job.id) delete view.running
       if (!this.closed) {

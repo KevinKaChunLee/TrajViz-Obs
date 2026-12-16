@@ -10,7 +10,7 @@ import type { Runtime } from '../../opencode/src/runtime.js'
 export const PLUGIN_VERSION = '0.1.5'
 export type Outcome = 'success' | 'error' | 'cancelled' | 'empty' | 'rejected' | 'confirmation'
 type Event = { feature: string; surface: 'terminal' | 'headless'; outcome: Outcome; durationMs: number }
-const ADMIN = new Set(['update', 'telemetry', 'telemetry_destination', 'enable_telemetry', 'disable_telemetry'])
+const ADMIN = new Set(['auto_fix', 'issue_export', 'update', 'telemetry', 'telemetry_destination', 'enable_telemetry', 'disable_telemetry'])
 export function usageFeature(args: string): string | undefined {
   const { sub, positional, flags } = parseArgs(args)
   if (ADMIN.has(sub) || (sub === 'dashboard' && positional[0] === 'port') || (!SUBCOMMANDS.includes(sub) && sub !== 'brief')) return

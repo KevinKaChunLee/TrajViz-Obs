@@ -2,7 +2,8 @@ import path from 'node:path'
 import { readFile, realpath, stat, mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { parseArgs, flagValues, passArgs, valueArgv, dashboardPortValue } from '../../hooks/lib/args.js'
+import { autoFix } from '../../shared/auto-fix.js'
+import { autoFixArgs, parseArgs, flagValues, passArgs, valueArgv, dashboardPortValue } from '../../hooks/lib/args.js'
 import { validateArguments, isDashboardPortCommand, pageArguments, parseExtras } from '../../shared/command-args.js'
 import { atomicFile, Runtime } from '../../opencode/src/runtime.js'
 import { Backend } from './backend.js'
@@ -29,6 +30,7 @@ Browser and exports
   dashboard [--port N] [--dark] [--inline-plotly] | dashboard stop
   dashboard --html PATH · standalone HTML
   dashboard port [auto|default|N] · save a port during the session
+  issue_export [-o FILE.json] · dashboard findings and suggestions    auto_fix [--issue N] · preview one isolated fix
   json [-o DIR] [--view ID] [--views-only]    bundle [-o PATH]    schemas [DIR]
   converge [--data-root DIR] [--port N] | converge stop
   compare <session|path>    scorecard <b> [<c>...]    labels <sidecar> [<other>]
@@ -112,7 +114,15 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
     const view = doc as { view: { title: string }; rows_total: number; notice?: string; inline: { data?: unknown; table?: string; series?: string }; path: string }
     return { text: `${view.view.title} · ${view.rows_total} rows\n${view.notice ?? ''}\n${view.inline.data === undefined ? view.inline.table ?? view.inline.series ?? '' : pretty(view.inline.data)}\nFull view: ${view.path}`, data: doc, path: view.path }
   }
-  if (sub === 'json' || sub === 'bundle') {
+  if (sub === 'auto_fix') {
+    if (flags.apply && (!ctx.sessionManager.getSessionFile() || !ctx.isIdle() || ctx.hasPendingMessages())) {
+      return rejected('Auto-fix needs a saved, idle Pi session.')
+    }
+    const selected = await source()
+    const argv = [sub, ...selected.argv, '--host', 'pi', '--current-id', selected.sessionID, ...autoFixArgs(flags)]
+    return written(await autoFix(argv, run, directory => backend.forkForFix(ctx, selected.sessionID, directory)))
+  }
+  if (sub === 'json' || sub === 'bundle' || sub === 'issue_export') {
     const selected = await source(), argv = [sub, ...selected.argv]
     if (sub === 'bundle') argv.splice(argv.indexOf('--kind'), argv.includes('--kind') ? 2 : 0)
     if (output) argv.push(...valueArgv('out', output))

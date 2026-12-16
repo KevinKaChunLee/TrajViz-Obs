@@ -377,3 +377,18 @@ test('fmtBytes', () => {
 })
 
 const setupRequests = (spawned: string[][]) => spawned.map(s => s).filter(a => a.some(v => v.endsWith('/bridge/bootstrap.py'))).map(a => JSON.parse(a[a.indexOf('--request') + 1] as string))
+
+test('issue export and auto-fix bind to the native session and never forward internal flags', async ($, on) => {
+  const { ran } = host(on, { bridge: { issue_export: json({ text: 'Written.' }), auto_fix: json({ text: 'Preview.' }) } })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  expect((await obs($, 'issue_export -o "review file.json"')).text).toBe('Written.')
+  expect((await obs($, 'auto_fix')).text).toBe('Preview.')
+  await obs($, 'auto_fix --issue 2 --apply 0123456789abcdef01234567')
+  for (const bad of ['--apply', '--apply yes', '--session xyz', '--fork-id x', '--host pi', '--issue 0', '--issue 1 --issue 2']) {
+    await obs($, 'auto_fix ' + bad)
+  }
+  await $.command.run({ command: 'obs', args: 'auto_fix --issue 2 --apply 0123456789abcdef01234567' } as never)
+  const base = ['auto_fix', ...SESSION_ARGV, '--host', 'claude', '--current-id', 'abc']
+  expect(bridgeCalls(ran)).toEqual([['issue_export', ...SESSION_ARGV, '--out', 'review file.json'], base,
+    [...base, '--issue', '2', '--apply', '0123456789abcdef01234567']])
+})

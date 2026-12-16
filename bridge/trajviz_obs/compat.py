@@ -389,6 +389,8 @@ def _dashboard_overview_presenter():
     from agent_trajviz.insight import formatting
     from agent_trajviz.insight.presenters import overview
 
+    from .dashboard_issues import guided_issues_renderer
+    from .dashboard_language import localize_kpis
     from .dashboard_metrics import format_deep_dive_metrics
     from .native_quality import project_hotspots
 
@@ -419,10 +421,13 @@ def _dashboard_overview_presenter():
     @functools.wraps(overview.build_overview_outputs)
     def build(session, **options):
         native = _clone_native_function(overview.build_overview_outputs, {
+            "build_overview_issues_html": guided_issues_renderer(),
             "_build_hotspots_md": render_hotspots, "_build_per_message_md": render_per_message,
             "format_performance_md": lambda metrics, clock: format_deep_dive_metrics(metrics, clock, session.message_rows),
         })
-        return native(session, **options)
+        result = native(session, **options)
+        result["kpi_html"] = localize_kpis(result["kpi_html"])
+        return result
 
     return build
 
@@ -431,8 +436,14 @@ def write_dashboard_report(writer, source, *, dest, dark, inline_plotly):
     """Use the same Deep Dive presentation in the downloadable and live dashboard."""
     from agent_trajviz.insight import report
 
+    from .dashboard_language import localize_report
+
     render = _clone_native_function(report.build_report_html, {"build_overview_outputs": _dashboard_overview_presenter()})
-    write = _clone_native_function(writer, {"build_report_html": render})
+
+    def localized(*args, **kwargs):
+        return localize_report(render(*args, **kwargs))
+
+    write = _clone_native_function(writer, {"build_report_html": localized})
     return write(source, dest=dest, dark=dark, inline_plotly=inline_plotly)
 
 

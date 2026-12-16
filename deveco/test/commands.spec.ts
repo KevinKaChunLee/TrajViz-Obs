@@ -80,3 +80,12 @@ test.each([
   await expect(runCommand(backend, 'ses_current', input)).rejects.toThrow()
   expect(calls).toEqual([])
 })
+
+test('DevEco exports to session artifacts only and cannot trigger a worktree edit', async () => {
+  const { backend, calls } = fixture()
+  await runCommand(backend, 'ses_current', 'issue_export')
+  expect(calls[0]?.slice(0, 3)).toEqual(['ses_current', 'issue_export', []])
+  await expect(runCommand(backend, 'ses_current', 'issue_export -o target.json')).rejects.toThrow()
+  await expect(runCommand(backend, 'ses_current', 'auto_fix')).rejects.toThrow()
+  expect(calls).toHaveLength(1)
+})

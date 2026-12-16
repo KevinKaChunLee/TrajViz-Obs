@@ -15,12 +15,13 @@ const template = 'TrajViz Obs $ARGUMENTS'
 const help = [
   'TrajViz Obs · OpenCode 1 Desktop',
   '- /obs for session metrics',
+  '- /obs issue_export to save issues.json in the session folder',
   '- /obs dashboard to open the local dashboard',
   '- /obs dashboard stop to close it',
   '- /obs telemetry, /obs enable_telemetry or /obs disable_telemetry to manage usage reporting',
   'Use the OpenCode terminal for other commands.',
 ].join('\n')
-const commands = new Set(['', 'overview', 'help', 'dashboard', 'dashboard stop', 'telemetry', 'enable_telemetry', 'disable_telemetry'])
+const commands = new Set(['', 'overview', 'help', 'issue_export', 'dashboard', 'dashboard stop', 'telemetry', 'enable_telemetry', 'disable_telemetry'])
 
 async function desktopVersion() {
   // The legacy plugin SDK has no app.version. A saved session can predate the running app.
@@ -58,6 +59,7 @@ async function capture({ client, directory }: PluginInput, sessionID: string, si
 // Desktop turns command templates into user messages. Give the model only
 // aggregate metrics, a verified loopback link or a fixed status message.
 function display(result: CommandResult, args: string) {
+  if (args === 'issue_export') return result.path ? 'TrajViz Obs · Saved issues.json in the session folder.' : 'TrajViz Obs · Complete an assistant response first.'
   if (args === 'dashboard stop') return 'TrajViz Obs · ' + result.text
   if (args.endsWith('telemetry')) return 'TrajViz Obs · ' + result.text.split('\n')[0]
   if (result.url && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(result.url)) {

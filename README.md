@@ -134,6 +134,7 @@ For **OpenCode 1 Desktop**, use the [shorter chat command list](opencode/README.
 | Task | Command |
 | --- | --- |
 | Inspect diagnostics | `/obs issues`, `/obs agents`, `/obs view` |
+| Export issues and fix suggestions | `/obs issue_export` or `/obs issue_export -o review.json` |
 | Inspect recorded workflow evidence | `/obs attribution` |
 | Open or close the live pane | `/obs pane`, `/obs pane close` |
 | Open the browser dashboard | `/obs dashboard` |
@@ -161,9 +162,19 @@ Saved OTLP captures can contain several sessions. List them with `/obs sessions 
 
 </details>
 
+### Review and fix issues
+
+`/obs issue_export` saves the dashboard’s ranked findings, step numbers and bilingual guidance to `issues.json` in the session folder. The command omits raw prompts and tool output. The dashboard’s JSON download includes evidence, so keep it private.
+
+In **Claude Code, Pi or OpenCode 2**, run `/obs auto_fix` to preview one change for the current session. Use `/obs auto_fix --issue 3` to select a specific finding. Only workflow problems with a predefined remedy qualify, such as repeated searches or oversized tool results.
+
+Start with a clean Git checkout. Review the proposed line and run the approval command within 15 minutes. Obs creates a detached worktree under `~/.codex/worktrees/`, forks the current session there and adds the line to `CLAUDE.md` or `AGENTS.md`. Use the displayed command to resume the fork and retry the task. Obs leaves application code alone and never commits or merges.
+
 ### Browser dashboard
 
-- **Overview → Summary** shows health, issues, and issue JSON export. Open **Chart guide** for examples. Click a token bar for its breakdown or a duration bar to jump to the step. Use **True wall-clock** below the execution timeline to include idle time.
+The dashboard opens in Simplified Chinese. Use **EN | 中** to switch languages. Your browser remembers the selection for that dashboard address.
+
+- **Overview → Summary** shows health, issues and issue JSON export. Expand **Detailed fix suggestions** to see what to inspect, change and verify. Open **Chart guide** for examples. Click a token bar for its breakdown or a duration bar to jump to the step. Use **True wall-clock** below the execution timeline to include idle time.
 - **Overview → Deep Dive** shows timing, token, efficiency, tool, and model metrics. Click a step number in the latency, token-load, lowest cache-read, context-growth, or Per-Message Diagnostics tables to open it in **Workflow**.
 - **Workflow** offers **Cards** for scanning and **Expanded** for full step content. In [DevEco traces](deveco/README.md#follow-an-agent-call-in-workflow), select a delegation under **Step into** and use **Step out** to return to its exact call. **Mark step** saves your place.
 - **Prompt Evolution** shows how a prompt changes between steps. Transcript-based estimates are labeled separately from recorded requests.

@@ -140,6 +140,7 @@ export class Controller {
       if (feature) this.track(feature, 'rejected', performance.now() - started)
       return { text, outcome: 'rejected' }
     }
+    if (parsed.sub === 'auto_fix' && !direct) return rejected('Run /obs auto_fix directly in the current Pi session.')
     if (parsed.sub === 'pane' && ctx.mode !== 'tui') return rejected('The obs pane requires interactive Pi. Use /obs or /obs dashboard instead.')
     if (parsed.sub === 'cancel' && !parsed.positional.length && !Object.keys(parsed.flags).length) {
       const running = Boolean(this.active || this.refreshAbort || this.refreshTimer)

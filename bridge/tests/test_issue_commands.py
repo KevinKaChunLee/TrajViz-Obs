@@ -1,0 +1,145 @@
+"""Exercise the command boundary against a real local Git repository."""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from trajviz_obs.issue_guidance import issue_export
+
+
+def git(cwd, *args):
+    return subprocess.check_output(["git", "-C", str(cwd), *args], text=True).strip()
+
+
+@pytest.fixture
+def checkout(tmp_path, monkeypatch):
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    root = tmp_path / "test project"
+    root.mkdir()
+    git(root, "init", "-q")
+    (root / "AGENTS.md").write_bytes(b"Existing instructions\n")
+    git(root, "add", "AGENTS.md")
+    git(root, "-c", "user.email=qa@example.invalid", "-c", "user.name=Test", "commit", "-qm", "base")
+    hook = root / ".git" / "hooks" / "post-checkout"
+    hook.write_text("#!/bin/sh\ntouch HOOK_RAN\n")
+    hook.chmod(0o700)
+    monkeypatch.chdir(root)
+    return root
+
+
+@pytest.fixture
+def command(tmp_session):
+    path = Path(tmp_session.transcript)
+    text = path.read_text().replace("1 failed", "private trace output. " * 5000)
+    path.write_text(text)
+    return ["auto_fix", "--transcript", str(path), "--host", "pi", "--current-id", tmp_session.id, "--kind", "current"]
+
+
+def test_issue_export_matches_live_projection_and_protects_sources(run_cli, fixture_run, fixture_session, tmp_path):
+    source = tmp_path / "session.jsonl"
+    source.write_bytes(fixture_session.read_bytes())
+    argv = ["issue_export", "--transcript", str(source), "--artifacts", str(tmp_path)]
+    code, result = run_cli(argv)
+    path = tmp_path / "issues.json"
+    assert code == 0 and path == Path(result["path"]) and result["bytes"] == path.stat().st_size
+    assert json.loads(path.read_text()) == issue_export(fixture_run)
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o077 == 0
+    out = tmp_path / "subdir" / "my issues.json"
+    assert run_cli([*argv, "--out", str(out)])[0] == 0
+    assert out.read_bytes() == path.read_bytes()
+    alias = tmp_path / "alias.json"
+    os.link(source, alias)
+    for dest in (source, alias, tmp_path / "bad.txt"):
+        assert run_cli([*argv, "--out", str(dest)])[0] == 1
+
+
+def approval(run_cli, command):
+    code, preview = run_cli(command)
+    assert code == 0 and "token" in preview, preview
+    assert "private trace" not in preview["text"]
+    return [*command, "--issue", str(preview["issue"]), "--apply", preview["token"]]
+
+
+def test_preview_and_single_instruction_only_after_fork(run_cli, checkout, command):
+    original = Path(command[2]).read_bytes()
+    tree_root = checkout.parent / ".codex"
+    argv = approval(run_cli, command)
+    assert not tree_root.exists()
+    code, plan = run_cli(argv)
+    assert code == 0 and plan["needs_fork"], plan
+    tree = Path(plan["directory"])
+    assert tree.is_relative_to(tree_root) and git(tree, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
+    assert git(tree, "status", "--porcelain") == ""
+    assert run_cli([*argv, "--fork-id", command[6]])[0] == 1
+    assert git(tree, "status", "--porcelain") == ""
+    code, result = run_cli([*argv, "--fork-id", "new-child"])
+    assert code == 0 and result["fork_id"] == "new-child", result
+    assert git(tree, "diff", "--name-only") == "AGENTS.md"
+    assert git(tree, "rev-parse", "HEAD") == git(checkout, "rev-parse", "HEAD")
+    assert len((tree / "AGENTS.md").read_text().splitlines()) == 2
+    assert "private trace" not in (tree / "AGENTS.md").read_text()
+    assert git(checkout, "status", "--porcelain") == ""
+    assert Path(command[2]).read_bytes() == original
+    assert run_cli(argv)[0] == 1
+    assert run_cli([*argv, "--fork-id", "repeated"])[0] == 1
+
+
+def test_auto_fix_fails_closed(run_cli, checkout, command):
+    apply = approval(run_cli, command)
+    for args in [apply[:-1] + ["deadbeef"], [*apply, "--current-id", "other"], [*apply, "--host", "opencode"],
+                 [*apply, "--kind", "other"], [*command, "--issue", "1000000"]]:
+        assert run_cli(args)[0] == 1, args
+    (checkout / "untracked").write_text("work in progress")
+    assert run_cli(apply)[0] == 1
+    assert not (checkout.parent / ".codex").exists()
+
+
+def test_no_edit_on_advisory_only_findings(run_cli, fixture_session, tmp_path):
+    code, result = run_cli(["auto_fix", "--host", "claude", "--current-id", "test", "--kind", "current",
+                            "--transcript", str(fixture_session)])
+    assert code == 0 and "token" not in result and "manual" in result["text"]
+
+
+def test_changed_copy_is_never_written_through(run_cli, checkout, command):
+    apply = approval(run_cli, command)
+    code, plan = run_cli(apply)
+    assert code == 0, plan
+    path = Path(plan["worktree"]) / "AGENTS.md"
+    path.unlink()
+    path.symlink_to(checkout / "AGENTS.md")
+    assert run_cli([*apply, "--fork-id", "fork"])[0] == 1
+    assert git(checkout, "status", "--porcelain") == ""
+
+
+def test_expired_approval_and_changed_directory_are_rejected(run_cli, checkout, command, monkeypatch):
+    from trajviz_obs import issue_commands
+
+    monkeypatch.setattr(issue_commands.time, "time", lambda: 1800000000)
+    argv = approval(run_cli, command)
+    subdir = checkout / "nested"
+    subdir.mkdir()
+    monkeypatch.chdir(subdir)
+    assert run_cli(argv)[0] == 1
+    monkeypatch.chdir(checkout)
+    monkeypatch.setattr(issue_commands.time, "time", lambda: 1800000900)
+    assert run_cli(argv)[0] == 1
+    assert not (checkout.parent / ".codex").exists()
+    assert approval(run_cli, command)[-1] != argv[-1]
+
+
+def test_existing_instruction_is_not_duplicated(run_cli, checkout, command):
+    code, preview = run_cli(command)
+    assert code == 0
+    line = next(line for line in preview["text"].splitlines() if line.startswith("- "))
+    (checkout / "AGENTS.md").write_text(line + "\n")
+    git(checkout, "-c", "user.email=qa@example.invalid", "-c", "user.name=Test", "commit", "-am", "instruction")
+    code, result = run_cli([*command, "--issue", str(preview["issue"])])
+    assert code == 0 and "already" in result["text"] and "token" not in result

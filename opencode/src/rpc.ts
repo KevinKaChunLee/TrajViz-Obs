@@ -56,6 +56,7 @@ export const Obs = Rpc.define({
       output: z.discriminatedUnion('state', [z.object({ state: z.literal('pending'), progress: z.string().optional() }), z.object({ state: z.literal('finished'), result: localResult }), z.object({ state: z.literal('expired') })]),
     },
     sync: { input: z.object({ source: z.custom<NativeSource>(v => { try { validateSource(v); return true } catch { return false } }), requestID: z.string().uuid().optional() }), output: z.object({ sessionID }) },
+    forked: { input: z.strictObject({ requestID: z.string().uuid(), forkID: sessionID.optional() }), output: z.object({}) },
     resolve: { input: z.object({ sessionID, selector: z.string().optional(), captureSessionID: z.string().min(1).max(4096).optional() }), output: z.object({ sessionID, path: z.string().optional() }) },
     run: {
       input: runInput,
@@ -71,5 +72,10 @@ export const Obs = Rpc.define({
     usageStatus: { input: z.strictObject({}), output: z.object({ enabled: z.boolean() }) },
     usageInteraction: { input: interaction, output: z.object({}) },
   },
-  events: { changed: { schema: z.object({ sessionID }) }, progress: { schema: z.object({ runID: z.string(), text: z.string() }) }, capture: { schema: z.object({ requestID: z.string().uuid(), sessionID }) } },
+  events: {
+    changed: { schema: z.object({ sessionID }) },
+    progress: { schema: z.object({ runID: z.string(), text: z.string() }) },
+    capture: { schema: z.object({ requestID: z.string().uuid(), sessionID }) },
+    fork: { schema: z.object({ requestID: z.string().uuid(), sessionID, runID: z.string() }) },
+  },
 })

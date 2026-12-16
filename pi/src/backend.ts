@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { unlink, realpath } from 'node:fs/promises'
+import { chmod, readFile, unlink, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -63,6 +63,28 @@ export class Backend {
         throw new Error('The Obs cache or artifact directory contains the live Pi session. Choose a different cacheRoot.')
       }
     }
+  }
+  async forkForFix(ctx: ExtensionContext, sessionID: string, directory: string): Promise<string> {
+    const manager = ctx.sessionManager, file = manager.getSessionFile()
+    if (!file || !ctx.isIdle() || ctx.hasPendingMessages() || manager.getSessionId() !== sessionID) {
+      throw new Error('Auto-fix needs the current saved, idle Pi session.')
+    }
+    // SessionManager.open may migrate or initialize its input. Read the parent without opening it for writing.
+    const [header, ...records] = (await readFile(file, 'utf8')).split(/\r?\n/).filter(Boolean)
+    const saved = header && JSON.parse(header)
+    const entries = manager.getEntries()
+    if (saved?.type !== 'session' || saved.id !== sessionID || saved.version !== manager.getHeader()?.version
+      || records.length !== entries.length || !entries.length || entries.at(-1)?.id !== manager.getLeafId()
+      || records.some((line, index) => JSON.stringify(JSON.parse(line)) !== JSON.stringify(entries[index]))) {
+      throw new Error('The saved Pi session no longer matches the active branch.')
+    }
+    const child = SessionManager.forkFrom(file, directory)
+    const childFile = child.getSessionFile()
+    if (!childFile || childFile === file) throw new Error('Pi did not create a new session file.')
+    await chmod(childFile, 0o600)
+    if (child.getSessionId() === sessionID || child.getHeader()?.cwd !== directory
+      || child.getLeafId() !== manager.getLeafId()) throw new Error('Could not verify the Pi session fork.')
+    return child.getSessionId()
   }
   async source(ctx: ExtensionContext, selector?: string, signal?: AbortSignal, captureSessionID?: string): Promise<Source> {
     const operation = this.capture(ctx, selector, signal, captureSessionID)
