@@ -40,7 +40,7 @@ def fork_source(tmp_path):
 def test_local_fork_preserves_history_without_leaking_source_state(fork_source):
     source, directory, rows = fork_source
     original = source.read_bytes()
-    session = fork_session(source, source.stem, directory)
+    session = fork_session(source, source.stem, directory, expected=source.stat())
     assert UUID(session).version == 4 and session != source.stem
     dest = source.parent.parent / _project_key(directory.resolve()) / f"{session}.jsonl"
     assert source.read_bytes() == original
@@ -78,9 +78,19 @@ def test_invalid_source_never_produces_a_fork(fork_source, problem):
     source.write_text("".join(json.dumps(row) + "\n" for row in rows) + ("{" if problem == "malformed" else ""))
     original = source.read_bytes()
     with pytest.raises(BridgeError) as error:
-        fork_session(source, str(uuid4()) if problem == "wrong_name" else source.stem, directory)
+        fork_session(source, str(uuid4()) if problem == "wrong_name" else source.stem, directory, expected=source.stat())
     assert error.value.code == "auto_fix"
     assert source.read_bytes() == original
+    assert list(source.parent.parent.rglob("*.jsonl")) == [source]
+
+
+def test_fork_rejects_new_turn_during_checkout(fork_source):
+    source, directory, rows = fork_source
+    reviewed = source.stat()
+    with source.open("a", encoding="utf-8") as out:
+        out.write(json.dumps({**rows[1], "uuid": str(uuid4())}) + "\n")
+    with pytest.raises(BridgeError, match="changed during checkout"):
+        fork_session(source, source.stem, directory, expected=reviewed)
     assert list(source.parent.parent.rglob("*.jsonl")) == [source]
 
 
@@ -90,7 +100,7 @@ def test_fork_rejects_symlinked_session_directory(fork_source, tmp_path):
     unrelated.mkdir()
     (source.parent.parent / _project_key(directory.resolve())).symlink_to(unrelated, target_is_directory=True)
     with pytest.raises(BridgeError):
-        fork_session(source, source.stem, directory)
+        fork_session(source, source.stem, directory, expected=source.stat())
     assert not list(unrelated.iterdir())
 
 

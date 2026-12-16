@@ -11,10 +11,13 @@ import subprocess
 import time
 from pathlib import Path
 
+from agent_trajviz import Trajectory
+
 from .cli import register
 from .compat import EmptySession, protect_run_outputs
 from .errors import BridgeError
 from .issue_guidance import instruction_for, issue_export
+from .native_records import local_command_text, text_content
 from .views_cmd import _artifacts, _load, _session_args, _write_json
 
 
@@ -43,6 +46,16 @@ def export_issues(args: argparse.Namespace) -> dict:
         raise BridgeError("bad_output", "Choose a regular .json file for the issue export.")
     protect_run_outputs(run, [path])
     report = issue_export(run)
+    if path.exists():
+        # A typo such as "-o package.json" must not destroy project configuration.
+        try:
+            with path.open(encoding="utf-8") as stream:
+                previous = json.load(stream)
+        except (OSError, ValueError, RecursionError):
+            previous = None
+        if (not isinstance(previous, dict) or previous.get("schema") != report["schema"]
+                or not isinstance(previous.get("issues"), list) or previous.get("issue_count") != len(previous["issues"])):
+            raise BridgeError("bad_output", "This file is not an Obs issue export. Choose a new .json path.", path=str(path))
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     size = _write_json(path, report)
     count = report["issue_count"]
@@ -58,8 +71,11 @@ def _git(cwd: Path, *args: str) -> str:
     try:
         result = subprocess.run(
             ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", *args],
-            cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=True,
+            cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False,
         )
+        # check-ignore returns 1 when the given path is not ignored.
+        if not (args[0] == "check-ignore" and result.returncode == 1):
+            result.check_returncode()
         return os.fsdecode(result.stdout).rstrip("\n")
     except (OSError, subprocess.SubprocessError) as exc:
         raise BridgeError("auto_fix", "Git could not verify or create a clean local worktree. "
@@ -70,6 +86,15 @@ def _clean(root: Path) -> None:
     if _git(root, "status", "--porcelain", "--untracked-files=normal"):
         raise BridgeError("auto_fix", "Commit or set aside local changes before using auto_fix. "
                           "Only a clean HEAD can be copied.")
+
+
+def _check_copy_inputs(root: Path, head: str, name: str) -> None:
+    """Git status omits ignored files and empty directories. Neither will be copied."""
+    if _git(root, "check-ignore", "--", name):
+        raise BridgeError("auto_fix", f"Git ignores {name}. Review the suggestion manually instead.")
+    relative = Path.cwd().relative_to(root)
+    if relative.parts and not _git(root, "--literal-pathspecs", "ls-tree", "-d", "-z", head, "--", relative.as_posix()):
+        raise BridgeError("auto_fix", "This directory is absent from HEAD. Run /obs auto_fix from the project root.")
 
 
 def _contents(path: Path) -> bytes:
@@ -121,6 +146,23 @@ def _apply(tree: Path, directory: Path, name: str, previous: bytes, line: str, f
                     "Nothing was committed or merged."}
 
 
+def _history_digest(run: Trajectory) -> str:
+    """Bind approval to the conversation, independently of capture paths, timings and UI records."""
+    digest = hashlib.sha256()
+    fields = ("type", "text", "summary", "tool_id", "tool_name", "status", "input", "output", "error")
+    for step in run.steps:
+        role, parts = step.get("role"), step.get("parts") or []
+        # A running slash command may already have an entry but no matching stdout yet.
+        if (run.format == "claude_code" and role == "user" and len(parts) == 1
+                and local_command_text(text_content(parts), is_meta=True, confirmed_command=True)):
+            continue
+        content = [{key: part[key] for key in fields if key in part} for part in parts]
+        record = [role, step.get("session_id"), step.get("id"), step.get("message_id"),
+                  content or step.get("text_preview")]
+        digest.update(json.dumps(record, sort_keys=True, separators=(",", ":")).encode())
+    return digest.hexdigest()
+
+
 def _approval(plan: list, supplied: str | None) -> str:
     """A fresh preview can retry failed forks. The same approval cannot create a second worktree."""
     now = int(time.time())
@@ -140,9 +182,15 @@ def auto_fix(args: argparse.Namespace) -> dict:
             args.fork_id is not None and (not args.apply or args.host == "claude")):
         raise BridgeError("auto_fix", "Auto-fix requires the current native session.")
     try:
-        report = issue_export(_load(args))
+        # Claude reads the live transcript again after checkout. Pin its revision before loading.
+        transcript = Path(args.transcript)
+        revision = transcript.stat() if args.host == "claude" and args.apply is not None else None
+        run = _load(args)
+        report = issue_export(run)
     except EmptySession as exc:
         return {"empty": True, "reason": exc.reason}
+    except OSError as exc:
+        raise BridgeError("auto_fix", "Could not read the current session. Preview the fix again.") from exc
     if report["truncated"]:
         raise BridgeError("auto_fix", "Only part of this session is visible. Review /obs issue_export manually.")
     candidates = [i for i in report["issues"] if args.issue is None or i["id"] == args.issue]
@@ -157,6 +205,7 @@ def auto_fix(args: argparse.Namespace) -> dict:
     head = _git(root, "rev-parse", "--verify", "HEAD")
     _clean(root)
     name = "CLAUDE.md" if args.host == "claude" else "AGENTS.md"
+    _check_copy_inputs(root, head, name)
     previous = _contents(root / name)
     for issue in eligible:
         line = f"- {instruction_for(issue['category'])}"
@@ -167,7 +216,7 @@ def auto_fix(args: argparse.Namespace) -> dict:
 
     # Bind approval to the host, session, diagnosis, Git state and exact proposed text.
     plan = [args.host, args.current_id, str(root), str(Path.cwd()), head, issue, name, line,
-            hashlib.sha256(previous).hexdigest()]
+            hashlib.sha256(previous).hexdigest(), _history_digest(run)]
     token = _approval(plan, args.apply)
     tree = Path.home().resolve() / ".codex" / "worktrees" / f"obs-{token}" / root.name
     if tree.is_relative_to(root) or tree.resolve() != tree:
@@ -194,7 +243,7 @@ def auto_fix(args: argparse.Namespace) -> dict:
             raise BridgeError("auto_fix", "The current directory is unavailable in the copy.")
         if args.host == "claude":
             from .claude_fork import fork_session
-            fork_id = fork_session(Path(args.transcript), args.current_id, directory)
+            fork_id = fork_session(transcript, args.current_id, directory, expected=revision)
         elif args.fork_id is None:
             return {"directory": str(directory), "worktree": str(tree), "needs_fork": True}
         else:

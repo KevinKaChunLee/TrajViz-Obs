@@ -39,13 +39,18 @@ def _valid_uuid(value: object) -> bool:
     return isinstance(value, str) and str(UUID(value)) == value.lower()
 
 
-def _fork_rows(transcript: Path, session_id: str, fork_id: str, directory: Path) -> list[dict]:
+def _revision(stat: os.stat_result) -> tuple[int, ...]:
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def _fork_rows(transcript: Path, session_id: str, fork_id: str, directory: Path, expected: os.stat_result) -> list[dict]:
     """Follow Claude Agent SDK session mutation semantics and rebase the working directory."""
     parents: dict[str, str | None] = {}
     rows = []
     replacements = []
     with transcript.open(encoding="utf-8") as source:
-        before = os.fstat(source.fileno())
+        if _revision(os.fstat(source.fileno())) != _revision(expected):
+            raise BridgeError("auto_fix", "The Claude session changed during checkout. Preview the fix again.")
         for line in source:
             if not line.strip():
                 continue
@@ -80,7 +85,7 @@ def _fork_rows(transcript: Path, session_id: str, fork_id: str, directory: Path)
             for key in ("agentName", "teamName", "slug", "sourceToolAssistantUUID"):
                 entry.pop(key, None)
             rows.append(entry)
-        if os.fstat(source.fileno()).st_mtime_ns != before.st_mtime_ns:
+        if _revision(os.fstat(source.fileno())) != _revision(expected) or _revision(transcript.stat()) != _revision(expected):
             raise BridgeError("auto_fix", "Claude is still writing the session. Retry when the turn has finished.")
     if not any(row["type"] == "user" for row in rows) or not any(row["type"] == "assistant" for row in rows):
         raise ValueError
@@ -90,7 +95,7 @@ def _fork_rows(transcript: Path, session_id: str, fork_id: str, directory: Path)
     return rows
 
 
-def fork_session(transcript: Path, session_id: str, directory: Path) -> str:
+def fork_session(transcript: Path, session_id: str, directory: Path, *, expected: os.stat_result) -> str:
     """Write only a fresh, private transcript in the copied project's Claude session store."""
     try:
         projects = transcript.parent.parent
@@ -103,7 +108,7 @@ def fork_session(transcript: Path, session_id: str, directory: Path) -> str:
         if folder.is_symlink() or folder.resolve() == transcript.parent.resolve():
             raise ValueError
         fork_id = str(uuid4())
-        rows = _fork_rows(transcript, session_id, fork_id, directory)
+        rows = _fork_rows(transcript, session_id, fork_id, directory, expected)
         folder.mkdir(mode=0o700, exist_ok=True)
         dest = folder / f"{fork_id}.jsonl"
         fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

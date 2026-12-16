@@ -250,6 +250,9 @@ def dashboard_guide(kind: str) -> str:
 
 _REPORT_SELECTOR = """
 <style>
+.tv-report h1 {overflow-wrap:anywhere;}
+.tv-report .tv-md, .tv-report .tv-chart {overflow-x:auto;}
+.tv-report .ov-kpi-label[data-help]::after {max-width:min(260px, 100% + 24px);}
 #tv-language-selector {display:flex;float:right;align-items:center;gap:8px;}
 #tv-language-selector button {color:inherit;background:transparent;border:1px solid transparent;
   border-radius:6px;cursor:pointer;font:inherit;padding:5px 10px;}

@@ -120,7 +120,7 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
     }
     const selected = await source()
     const argv = [sub, ...selected.argv, '--host', 'pi', '--current-id', selected.sessionID, ...autoFixArgs(flags)]
-    return written(await autoFix(argv, run, directory => backend.forkForFix(ctx, selected.sessionID, directory)))
+    return written(await autoFix(argv, run, directory => backend.forkForFix(ctx, selected, directory)))
   }
   if (sub === 'json' || sub === 'bundle' || sub === 'issue_export') {
     const selected = await source(), argv = [sub, ...selected.argv]

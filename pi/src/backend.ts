@@ -12,7 +12,7 @@ import type { EmptySnapshot, Snapshot } from './types.js'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 
 export { Runtime, type Options }
-export type Source = { sessionID: string; transcript: string; artifacts: string; argv: string[]; liveTranscript?: string; captureSessionID?: string }
+export type Source = { sessionID: string; leafID?: string | null; transcript: string; artifacts: string; argv: string[]; liveTranscript?: string; captureSessionID?: string }
 type Server = { child: ChildProcessWithoutNullStreams; url: string; signature: string; release(): void }
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 
@@ -64,17 +64,24 @@ export class Backend {
       }
     }
   }
-  async forkForFix(ctx: ExtensionContext, sessionID: string, directory: string): Promise<string> {
+  async forkForFix(ctx: ExtensionContext, { sessionID, leafID }: Source, directory: string): Promise<string> {
     const manager = ctx.sessionManager, file = manager.getSessionFile()
-    if (!file || !ctx.isIdle() || ctx.hasPendingMessages() || manager.getSessionId() !== sessionID) {
-      throw new Error('Auto-fix needs the current saved, idle Pi session.')
+    if (!file) throw new Error('Auto-fix needs the current saved, idle Pi session.')
+    const checkCurrent = () => {
+      const current = ctx.sessionManager
+      if (!leafID || current.getSessionId() !== sessionID || current.getLeafId() !== leafID
+        || current.getSessionFile() !== file || !ctx.isIdle() || ctx.hasPendingMessages()) {
+        throw new Error('The Pi session is busy or changed. Wait for it to finish and preview the fix again.')
+      }
     }
+    checkCurrent()
     // SessionManager.open may migrate or initialize its input. Read the parent without opening it for writing.
     const [header, ...records] = (await readFile(file, 'utf8')).split(/\r?\n/).filter(Boolean)
+    checkCurrent()
     const saved = header && JSON.parse(header)
     const entries = manager.getEntries()
     if (saved?.type !== 'session' || saved.id !== sessionID || saved.version !== manager.getHeader()?.version
-      || records.length !== entries.length || !entries.length || entries.at(-1)?.id !== manager.getLeafId()
+      || records.length !== entries.length || !entries.length || entries.at(-1)?.id !== leafID
       || records.some((line, index) => JSON.stringify(JSON.parse(line)) !== JSON.stringify(entries[index]))) {
       throw new Error('The saved Pi session no longer matches the active branch.')
     }
@@ -82,8 +89,9 @@ export class Backend {
     const childFile = child.getSessionFile()
     if (!childFile || childFile === file) throw new Error('Pi did not create a new session file.')
     await chmod(childFile, 0o600)
+    checkCurrent()
     if (child.getSessionId() === sessionID || child.getHeader()?.cwd !== directory
-      || child.getLeafId() !== manager.getLeafId()) throw new Error('Could not verify the Pi session fork.')
+      || child.getLeafId() !== leafID) throw new Error('Could not verify the Pi session fork.')
     return child.getSessionId()
   }
   async source(ctx: ExtensionContext, selector?: string, signal?: AbortSignal, captureSessionID?: string): Promise<Source> {
@@ -95,7 +103,7 @@ export class Backend {
     signal?.throwIfAborted()
     if (this.closing) throw new Error('The obs plugin is unloading.')
     if (captureSessionID !== undefined && (!selector || !captureSessionID.trim() || captureSessionID.length > 4096 || captureSessionID.includes('\u0000'))) throw new Error('--session-id requires --session <capture path> and an exact nonempty captured session id up to 4096 characters, without NUL.')
-    let transcript: string, sessionID: string, liveTranscript: string | undefined, current = false
+    let transcript: string, sessionID: string, leafID: string | null | undefined, liveTranscript: string | undefined, current = false
     if (!selector || selector === ctx.sessionManager.getSessionId()) {
       if (captureSessionID !== undefined) throw new Error('--session-id requires an imported capture path.')
       sessionID = ctx.sessionManager.getSessionId()
@@ -105,7 +113,8 @@ export class Backend {
       const header = manager.getHeader() ?? { type: 'session', version: 3, id: sessionID, timestamp: new Date().toISOString(), cwd: ctx.cwd }
       const context = ctx.getContextUsage()
       const window = context?.contextWindow ?? ctx.model?.contextWindow
-      const metadata = { schema_version: 1, leaf_id: manager.getLeafId(),
+      leafID = manager.getLeafId()
+      const metadata = { schema_version: 1, leaf_id: leafID,
         ...(window && Number.isSafeInteger(window) && window > 0 ? { context_window: window } : {}),
         context_tokens: context?.tokens ?? null }
       const rows = [{ ...header, _trajviz_obs_pi: metadata }, ...manager.getEntries()]
@@ -148,7 +157,7 @@ export class Backend {
     const argv = ['--transcript', transcript, '--artifacts', artifacts]
     if (current) argv.push('--kind', 'current')
     if (captureSessionID !== undefined) argv.push(...valueArgv('session-id', captureSessionID))
-    return { sessionID, transcript, artifacts, argv, ...(liveTranscript ? { liveTranscript } : {}), ...(captureSessionID === undefined ? {} : { captureSessionID }) }
+    return { sessionID, transcript, artifacts, argv, ...(liveTranscript ? { liveTranscript, leafID } : {}), ...(captureSessionID === undefined ? {} : { captureSessionID }) }
   }
   async snapshot(ctx: ExtensionContext, signal?: AbortSignal, selector?: string, captureSessionID?: string): Promise<Snapshot | EmptySnapshot> {
     return this.revisions.run(async () => {

@@ -40,6 +40,7 @@ test('legacy plugin exports callable hooks and help without preparing a runtime 
   const hooks = await plugin({ client: h.client, directory: h.root }, { cacheRoot: path.join(h.root, 'plugin') })
   cleanup.push(() => hooks.dispose!())
   expect(Object.keys(hooks.tool!)).toEqual(['obs'])
+  expect(hooks.tool!.obs!.args.command).toMatchObject({ description: expect.stringContaining('issue_export') })
   expect(typeof hooks.event).toBe('function')
   expect(typeof hooks.dispose).toBe('function')
   const output = await hooks.tool!.obs!.execute({ command: 'help' }, { sessionID: 'ses_main' })

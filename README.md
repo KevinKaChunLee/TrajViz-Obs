@@ -164,11 +164,11 @@ Saved OTLP captures can contain several sessions. List them with `/obs sessions 
 
 ### Review and fix issues
 
-`/obs issue_export` saves the dashboard’s ranked findings, step numbers and bilingual guidance to `issues.json` in the session folder. The command omits raw prompts and tool output. The dashboard’s JSON download includes evidence, so keep it private.
+`/obs issue_export` saves ranked findings, step numbers and bilingual guidance to `issues.json` in the session folder. With `-o`, choose a new file or a previous Obs issue export. The command omits raw prompts and tool output. The dashboard’s JSON download includes evidence, so keep it private.
 
 In **Claude Code, Pi or OpenCode 2**, run `/obs auto_fix` to preview one change for the current session. Use `/obs auto_fix --issue 3` to select a specific finding. Only workflow problems with a predefined remedy qualify, such as repeated searches or oversized tool results.
 
-Start with a clean Git checkout. Review the proposed line and run the approval command within 15 minutes. Obs creates a detached worktree under `~/.codex/worktrees/`, forks the current session there and adds the line to `CLAUDE.md` or `AGENTS.md`. Use the displayed command to resume the fork and retry the task. Obs leaves application code alone and never commits or merges.
+Start with a clean Git checkout. Review the line and run the approval command within 15 minutes, before the next conversation turn. Obs forks the session into a detached worktree under `~/.codex/worktrees/` and adds the line to `CLAUDE.md` or `AGENTS.md`. Use the displayed command to resume the fork. Obs leaves application code alone and never commits or merges.
 
 ### Browser dashboard
 

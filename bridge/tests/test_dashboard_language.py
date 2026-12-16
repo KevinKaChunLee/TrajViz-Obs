@@ -88,12 +88,18 @@ document.querySelector('button[lang=en]').click();
 check('en', 'Summary');
 document.querySelector('button[lang=zh-CN]').click();
 check('zh-CN', '摘要');
+// Real reports include long session filenames and tables wider than a phone.
+document.querySelector('h1').textContent = 'a'.repeat(128) + '.jsonl';
+document.querySelector('section').insertAdjacentHTML('beforeend',
+  '<div class="tv-md"><table style="width:1200px"><tr><td>data</td></tr></table></div>');
+const table = document.querySelector('.tv-md');
+if (document.documentElement.scrollWidth > innerWidth || table.scrollWidth < 1200) throw Error('overflow');
 document.title = 'passed';
 </script>"""
     page = tmp_path / "report.html"
     page.write_text(markup.replace("</body>", checks + "</body>"), encoding="utf-8")
     result = subprocess.run(
-        [browser, "--headless", "--disable-background-networking", "--no-first-run",
+        [browser, "--headless", "--disable-background-networking", "--no-first-run", "--window-size=500,800",
          f"--user-data-dir={tmp_path / 'profile'}", "--dump-dom", page.as_uri()],
         capture_output=True, text=True, encoding="utf-8", timeout=30, check=True,
     )

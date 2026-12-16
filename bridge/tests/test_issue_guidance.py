@@ -33,7 +33,8 @@ def test_categories_preserve_step_zero_without_exporting_transcript_or_judge_tex
         row = issue_row(issue, 5)
         assert secret not in json.dumps(row)
         assert row["id"] == 5 and row["related_steps"] == [0, 7] and row["category"] == category
-        assert row["auto_fix"] is (category in safe)
+        assert row["has_predefined_instruction"] is (category in safe)
+        assert "auto_fix" not in row
         for name in ("inspect", "fix", "verify"):
             assert row["guidance"]["en"][name].isascii()
             assert not row["guidance"]["zh"][name].isascii()
@@ -86,7 +87,7 @@ def test_guidance_survives_browser_actions_and_saved_report(fixture_session, tmp
         download = json.loads(Path(result["value"]).read_text())["issues"]
         for brief, detailed in zip(rows, download, strict=True):
             assert "evidence" in detailed
-            for key in ("id", "category", "guidance", "related_steps", "auto_fix"):
+            for key in ("id", "category", "guidance", "related_steps", "has_predefined_instruction"):
                 assert brief[key] == detailed[key]
         dest = tmp_path / "report.html"
         write_dashboard_report(write_report_file, session.session_from_run(run), dest=str(dest),

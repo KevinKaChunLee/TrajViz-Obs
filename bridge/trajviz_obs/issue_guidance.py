@@ -281,7 +281,8 @@ def issue_row(issue: OverviewIssue, number: int) -> dict:
             language: {"inspect": guide.inspect[i], "fix": guide.fix[i], "verify": guide.verify[i]}
             for i, language in enumerate(("en", "zh"))
         },
-        "auto_fix": guide.auto_fix,
+        # Downloads are also available on read-only hosts and for historical sessions.
+        "has_predefined_instruction": guide.auto_fix,
     }
 
 

@@ -143,3 +143,80 @@ def test_existing_instruction_is_not_duplicated(run_cli, checkout, command):
     git(checkout, "-c", "user.email=qa@example.invalid", "-c", "user.name=Test", "commit", "-am", "instruction")
     code, result = run_cli([*command, "--issue", str(preview["issue"])])
     assert code == 0 and "already" in result["text"] and "token" not in result
+
+
+@pytest.mark.parametrize("mutation", ["new_turn", "edited_request", "edited_output"])
+def test_approval_rejects_history_changes_even_if_the_ranked_issue_is_unchanged(
+        run_cli, checkout, command, mutation):
+    argv = approval(run_cli, command)
+    path = Path(command[2])
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    if mutation == "new_turn":
+        user, reply = rows[3], rows[6]
+        rows.extend([{**user, "uuid": "new-user", "parentUuid": reply["uuid"],
+                      "message": {"role": "user", "content": "Another request"}},
+                     {**reply, "uuid": "new-response", "parentUuid": "new-user",
+                      "message": {**reply["message"], "id": "new-answer"}}])
+    elif mutation == "edited_request":
+        rows[3]["message"]["content"][0]["text"] = "A different task"
+    else:
+        rows[5]["message"]["content"][0]["content"] += "different output beyond the preview"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    code, result = run_cli(argv)
+    assert code == 1 and "Stale approval" in result["error"]["message"]
+    assert not (checkout.parent / ".codex").exists()
+
+
+def test_approval_survives_local_claude_command_records(run_cli, checkout, command):
+    path = Path(command[2])
+    argv = approval(run_cli, command)
+    for i, text in enumerate(("<command-name>/obs</command-name>\n<command-message>obs</command-message>",
+                              "<local-command-stdout>Preview</local-command-stdout>")):
+        with path.open("a") as out:
+            out.write(json.dumps({"type": "user", "uuid": f"command-{i}", "sessionId": command[6],
+                                  "message": {"role": "user", "content": text}}) + "\n")
+    code, result = run_cli(argv)
+    assert code == 0 and result["needs_fork"], result
+
+
+@pytest.mark.parametrize("content", [
+    '{"name":"important project"}', '', '[1, 2]', 'not json', '{"schema":"trajviz_obs.issues.v1"}',
+])
+def test_export_refuses_non_report_files(run_cli, tmp_path, fixture_session, content):
+    output = tmp_path / "package.json"
+    output.write_text(content)
+    code, result = run_cli(["issue_export", "--transcript", str(fixture_session), "--out", str(output)])
+    assert code == 1 and result["error"]["code"] == "bad_output"
+    assert output.read_text() == content
+
+
+def test_export_refreshes_prior_report_only(run_cli, tmp_path, fixture_session):
+    args = ["issue_export", "--transcript", str(fixture_session), "--artifacts", str(tmp_path)]
+    code, result = run_cli(args)
+    path = Path(result["path"])
+    assert code == 0
+    original = path.read_bytes()
+    assert run_cli(args)[0] == run_cli([*args, "--out", str(path)])[0] == 0
+    assert path.read_bytes() == original
+    path.write_text("unrelated")
+    assert run_cli(args)[0] == 1 and path.read_text() == "unrelated"
+
+
+def test_ignored_instructions_block_worktree_creation(run_cli, checkout, command):
+    (checkout / ".git/info/exclude").write_text("CLAUDE.md\n")
+    args = [*command, "--host", "claude"]
+    for exists in (False, True):
+        if exists:
+            (checkout / "CLAUDE.md").write_text("ignored")
+        code, result = run_cli(args)
+        assert code == 1 and "Git ignores CLAUDE.md" in result["error"]["message"]
+        assert not (checkout.parent / ".codex").exists()
+
+
+def test_untracked_subdirectory_rejected_before_approval(run_cli, checkout, command, monkeypatch):
+    cwd = checkout / "empty"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    code, result = run_cli(command)
+    assert code == 1 and "project root" in result["error"]["message"]
+    assert not (checkout.parent / ".codex").exists()
