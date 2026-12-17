@@ -301,6 +301,8 @@ The default destination is `127.0.0.1:8765`. The collector is installed separate
 
 In Claude Code, Pi, the OpenCode 1 terminal, or OpenCode 2, use `/obs doctor` to check setup or `/obs setup` to install dependencies. If `/obs` is missing in Claude Code, check its debug log for disabled function hooks or an API mismatch. For the other hosts, follow the [OpenCode restart and verification steps](opencode/README.md#install) or [Pi installation steps](pi/README.md#install).
 
+After an update, reload the plugin or restart the agent server. Run `/obs` (the `obs` tool in DevEco) to check the installed TrajViz version and rebuild an incompatible runtime automatically. If a custom `trajvizSource` blocks the upgrade, remove it and reload. You can keep your cache and session data.
+
 If the dashboard is empty, run `/obs bundle` in the terminal and load its ZIP manually. Over SSH, forward the displayed port; set `openBrowser=false` to disable browser opening.
 
 - Timing uses native host durations when available and recorded timestamps otherwise; workflow-spawned work and subagent finish times may be incomplete.

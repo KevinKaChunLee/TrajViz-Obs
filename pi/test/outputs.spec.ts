@@ -6,6 +6,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { SessionManager, type ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { quoteArgument } from '../../hooks/lib/args.js'
+import { DEFAULT_SOURCE, ENV_REVISION } from '../../opencode/src/runtime-version.js'
 import { Backend, digest } from '../src/backend.js'
 import { runCommand, type Actions } from '../src/commands.js'
 import type { Usage } from '../src/telemetry.js'
@@ -45,7 +46,7 @@ async function fixture(name = 'native-session.jsonl') {
   } as unknown as ExtensionContext
   const backend = new Backend(directory, { cacheRoot: path.join(directory, 'cache') }); backends.push(backend)
   // Reuse a known interpreter; argv, subprocess execution and every Python writer remain real.
-  backend.runtime.ready = async () => ({ python, source: 'agent-trajviz==0.7.1', revision: 6, extras: ['llm', 'charts', 'zstd', 'app'] })
+  backend.runtime.ready = async () => ({ python, source: DEFAULT_SOURCE, trajviz: '0.7.1', revision: ENV_REVISION, extras: ['llm', 'charts', 'zstd', 'app'] })
   return { directory, native, original, ctx, manager, backend, modelCalls: () => modelCalls,
     run: (input: string) => backend.revisions.run(() => runCommand(backend, ctx, input, signal(), actions, usage)) }
 }

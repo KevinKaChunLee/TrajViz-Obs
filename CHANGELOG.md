@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Open dashboards in Simplified Chinese by default, switch to English, and review detailed suggestions for each finding. Use `/obs issue_export` to save a JSON summary.
+- Preview one workflow instruction with `/obs auto_fix` in Claude Code, Pi or OpenCode 2. After approval, compare a manual retry in a separate worktree and session with the original turn.
+- Check the TrajViz version the interpreter actually imports and rebuild incompatible cached runtimes automatically.
 - Support OpenCode 1.x alongside 2.x. Use `tui.json` for the 1.x terminal and `opencode.json` for its Desktop chat commands. Both open the local session dashboard.
 - Restore Workflow step details and Prompt Evolution on Python 3.14 when Gradio loads a saved session.
 

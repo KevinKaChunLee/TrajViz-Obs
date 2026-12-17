@@ -225,7 +225,7 @@ export class Backend {
         for (const line of lines) {
           let doc: { url?: string; error?: { message: string } }
           try { doc = JSON.parse(line) } catch { continue }
-          if (doc.error) finish(new Error(doc.error.message))
+          if (doc.error) finish(this.runtime.bridgeError(launch, doc.error))
           else if (doc.url && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(doc.url)) finish(undefined, doc.url)
         }
       })

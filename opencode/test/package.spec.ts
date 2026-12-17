@@ -12,6 +12,7 @@ test('published package contains only the adapter, shared runtime, license and f
     const [packed] = JSON.parse(execFileSync('npm',['--cache',cache,'pack','--dry-run','--json','--ignore-scripts'],{cwd,encoding:'utf8'})) as {files:{path:string}[]}[]
     const names = packed!.files.map(f=>f.path)
     expect(names).toContain('src/server.ts')
+    expect(names).toContain('src/runtime-version.ts')
     expect(names).toContain('src/tui.tsx')
     expect(names).toContain('src/rpc.ts')
     expect(names).toContain('dist/gui-experimental.cjs')

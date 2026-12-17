@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { On, PaneOpenArgs, RenderSurface, RenderViewport } from 'claude-code'
 import { parseArgs } from './lib/args'
 import { SNAPSHOT } from './testdata/snapshot'
@@ -9,7 +10,7 @@ const CWD = '/Users/me/p'
 const CACHE = `${HOME}/.cache/trajviz-obs`
 const VENV_PY = `${CACHE}/envs/0123456789abcdef01234567/0123456789abcdef0123456789abcdef/bin/python`
 const STATE_PATH = `${CACHE}/state.json`
-const STATE_JSON = JSON.stringify({ revision: 6, python: VENV_PY, trajviz: '0.7.1', extras: ['llm', 'charts', 'zstd'], source: 'agent-trajviz==0.7.1', createdAt: 1 })
+const STATE_JSON = JSON.stringify(runtimeState(VENV_PY))
 const DERIVED = `${HOME}/.claude/projects/-Users-me-p/abc.jsonl`
 const USAGE = { startedAt: 0, context: { window: 1_000_000, percent: 24 }, rateLimits: [], cost: { usd: 1.25 } }
 const NOW = 1_761_150_000_000
@@ -48,6 +49,7 @@ function host(on: On, snapshots: unknown[], bridge: Record<string, unknown> = {}
     return { value: { isPlaced: true } }
   })
   on('process.run', (_, e) => {
+    if (isRuntimeProbe(e.argv)) return { value: runtimeReply }
     calls.push(e.argv.slice(3))
     if (e.argv[3] && e.argv[3] in bridge) return { value: { exitCode: 0, stdout: JSON.stringify(bridge[e.argv[3]]), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     if (e.argv[3] === 'resolve') return { value: { exitCode: 0, stdout: JSON.stringify({ path: '/outside/saved.jsonl', session_id: 'saved', kind: 'file' }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }

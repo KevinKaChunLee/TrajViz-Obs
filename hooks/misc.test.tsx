@@ -1,4 +1,5 @@
 import { expect, mock, test, type MockClock } from 'claude-code/testing'
+import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { On } from 'claude-code'
 import { passArgs } from './lib/args'
 import { attributionText, doctorText, parseExtras, setupText, type DoctorDoc } from './commands/misc'
@@ -17,7 +18,7 @@ const SOURCE = 'agent-trajviz==0.7.1'
 
 /** `state.json` with the given extras installed. */
 const stateJson = (extras: string[]): string =>
-  JSON.stringify({ revision: 6, python: VENV_PY, trajviz: '0.7.1', extras, source: SOURCE, createdAt: NOW })
+  JSON.stringify(runtimeState(VENV_PY, { extras, createdAt: NOW }))
 
 /** The argv every session-bound bridge subcommand gets for the current session. */
 const SESSION_ARGV = ['--transcript', DERIVED, '--window', '1000000', '--artifacts', ARTIFACTS, '--kind', 'current']
@@ -36,6 +37,7 @@ const answerOf = (bridge: Record<string, RunAnswer | RunAnswer[]>, other: Record
 
 type World = {
   bridge?: Record<string, RunAnswer | RunAnswer[]>
+  runtimeVersion?: () => string
   /** Non-bridge commands by name (`uv`, the venv's python, …); anything else cannot start. */
   commands?: Record<string, RunAnswer>
   /** The extras `state.json` lists; `null` for no environment at all. */
@@ -85,6 +87,7 @@ function host(on: On, world: World = {}): Host {
   })
   on('ui.log', () => ({ value: undefined }))
   on('process.run', (_, e) => {
+    if (isRuntimeProbe(e.argv)) return { value: { ...runtimeReply, stdout: world.runtimeVersion?.() ?? runtimeReply.stdout } }
     ran.push([...e.argv])
     const a = answers(e.argv)
     if (!a) return { deny: `cannot start ${e.argv[0]}` }
@@ -94,7 +97,7 @@ function host(on: On, world: World = {}): Host {
     spawned.push([...e.argv])
     if (e.argv.some(a => a.endsWith('/bridge/bootstrap.py'))) {
       const req = JSON.parse(e.argv[e.argv.indexOf('--request') + 1] as string)
-      const state = { revision: 6, python: VENV_PY, pythonOption: req.pythonOption, trajviz: (world.commands?.[VENV_PY]?.stdout.trim() || '0.7.1'), extras: [...new Set(['llm', 'charts', 'zstd', ...req.extras])], source: req.source, ...(req.local ? { sourceCwd: CWD } : {}), createdAt: 1 }
+      const state = { ...runtimeState(VENV_PY), pythonOption: req.pythonOption, trajviz: (world.commands?.[VENV_PY]?.stdout.trim() || '0.7.1'), extras: [...new Set(['llm', 'charts', 'zstd', ...req.extras])], source: req.source, ...(req.local ? { sourceCwd: CWD } : {}), createdAt: 1 }
       files[STATE_PATH] = JSON.stringify(state)
 
       yield { stream: 'stderr' as const, text: 'Installed\n' }
@@ -365,7 +368,7 @@ test('setup --extras all builds llm and charts together, then installs app once'
 test('setup alone leaves a ready environment alone; --extras names are checked; --source rebuilds', async ($, on) => {
   const { spawned, files } = host(on, {
     extras: ['llm', 'charts', 'zstd'],
-    commands: { uv: { exitCode: 0, stdout: 'uv 0.9.0\n' }, [VENV_PY]: { exitCode: 0, stdout: '0.2.2\n' } },
+    commands: { uv: { exitCode: 0, stdout: 'uv 0.9.0\n' }, [VENV_PY]: { exitCode: 0, stdout: '0.7.2\n' } },
   })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   expect((await obs($, 'setup')).text).toBe(`TrajViz 0.7.1 is set up at ${VENV_PY} (source ${SOURCE}; extras llm, charts, zstd).`)
@@ -382,9 +385,50 @@ test('setup alone leaves a ready environment alone; --extras names are checked; 
   expect(setupRequests(spawned)[0]).toMatchObject({ source: '~/tv', installSource: `${HOME}/tv`, local: true, extras: ['llm', 'charts', 'zstd'] })
   expect(JSON.parse(files[STATE_PATH] as string).source).toBe('~/tv')
   expect(out.text).toBe(
-    `TrajViz 0.2.2 is set up at ${VENV_PY} (source ~/tv; extras llm, charts, zstd).\n` +
+    `TrajViz 0.7.2 is set up at ${VENV_PY} (source ~/tv; extras llm, charts, zstd).\n` +
       `trajvizSource in /config is still ${SOURCE}: the next /obs rebuilds from it unless you set it to ~/tv there.`,
   )
+})
+
+test('an explicit obsolete --source is rejected rather than silently replaced by the current default', async ($, on) => {
+  const { spawned, ran } = host(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  expect((await obs($, 'setup --source agent-trajviz==0.5.1')).text).toContain('unsupported TrajViz version')
+  expect(spawned).toEqual([])
+  expect(ran).toEqual([])
+})
+
+test('manual setup verifies a warm interpreter and rebuilds only if its installed version changed', async ($, on) => {
+  let probes = 0
+  const h = host(on, {
+    commands: { uv: { exitCode: 0, stdout: 'uv 0.9.0\n' } },
+    runtimeVersion: () => ++probes <= 2 ? '0.7.1' : '0.5.1',
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  for (let i = 0; i < 2; i++) expect((await obs($, 'setup')).text).toContain('0.7.1 is set up')
+  expect(probes).toBe(2)
+  expect(h.spawned).toEqual([])
+  expect((await obs($, 'setup')).text).toContain('0.7.1 is set up')
+  expect(probes).toBe(3)
+  expect(setupRequests(h.spawned)).toHaveLength(1)
+})
+
+test('a bridge version error invalidates verification for the next command without replaying the failed operation', async ($, on) => {
+  let probes = 0
+  const h = host(on, {
+    commands: { uv: { exitCode: 0, stdout: 'uv 0.9.0\n' } },
+    bridge: { snapshot: [envelope('unsupported_trajviz', 'TrajViz changed'), json(SNAPSHOT)] },
+    runtimeVersion: () => ++probes === 1 ? '0.7.1' : '0.5.1',
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  expect((await obs($, 'setup')).text).toContain('0.7.1 is set up')
+  expect((await obs($, 'overview')).text).toContain('TrajViz changed')
+  expect(bridgeCalls(h.ran)).toHaveLength(1)
+  expect(probes).toBe(1)
+  expect(h.spawned).toEqual([])
+  expect((await obs($, 'overview')).text).toContain('obs snapshot')
+  expect(setupRequests(h.spawned)).toHaveLength(1)
+  expect(probes).toBe(2)
 })
 
 test('manual setup and a later automatic rebuild restore the enabled summary after progress', { options: { statusline: true } }, async ($, on) => {
@@ -431,13 +475,31 @@ test('parseExtras', () => {
 
 const DOCTOR: DoctorDoc = {
   python: '3.12.4',
-  trajviz: { version: '0.5.1', path: `${CACHE}/venv/lib/python3.12/site-packages/agent_trajviz` },
+  trajviz: { version: '0.7.1', path: `${CACHE}/venv/lib/python3.12/site-packages/agent_trajviz` },
   plugins: { loaded: [], error: null },
   extras: { charts: true, llm: true, app: false },
   attribution: { available: false, reason: "No module named 'decaf'" },
   llm_env: { available: true, ready: false, missing: ['ANALYZE_MODEL', 'ANALYZE_API_KEY'], reason: null },
   reference_root: null,
 }
+
+test('doctor identifies a stale session pin without launching it and overview repairs the saved legacy default', { options: { trajvizSource: 'agent-trajviz==0.5.1' } }, async ($, on) => {
+  const h = host(on, {
+    commands: { uv: { exitCode: 0, stdout: 'uv 0.9.0\n' } },
+    bridge: { snapshot: json(SNAPSHOT), doctor: json(DOCTOR) },
+  })
+  h.files[STATE_PATH] = JSON.stringify(runtimeState(VENV_PY, { revision: 6, source: 'agent-trajviz==0.5.1', trajviz: '0.5.1' }))
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const diagnosis = (await obs($, 'doctor')).text
+  expect(diagnosis).toContain('0.5.1')
+  expect(diagnosis).toContain('/obs setup')
+  expect(h.ran).toEqual([])
+  expect(h.spawned).toEqual([])
+  expect((await obs($, 'overview')).text).toContain('obs snapshot')
+  expect(setupRequests(h.spawned).map(req => req.source)).toEqual([SOURCE])
+  expect((await obs($, 'doctor')).text).toContain('0.7.1 at')
+  expect(bridgeCalls(h.ran).map(argv => argv[0])).toEqual(['snapshot', 'doctor'])
+})
 
 test('doctor is a table of the bridge\'s doctor and the environment', async ($, on) => {
   const { ran } = host(on, { extras: ['llm', 'charts', 'zstd'], bridge: { doctor: json(DOCTOR) } })
@@ -449,7 +511,7 @@ test('doctor is a table of the bridge\'s doctor and the environment', async ($, 
   // `createdAt` (NOW) in local time, as the sessions table prints start times.
   expect(lines[1]).toMatch(new RegExp(`^  environment {3}${VENV_PY} \\(built from ${SOURCE.replace(/[.<>]/g, '\\$&')} on 2025-10-2[23] \\d\\d:\\d\\d\\)$`))
   expect(lines[2]).toBe('  python        3.12.4')
-  expect(lines[3]).toMatch(/^ {2}trajviz {7}0\.5\.1 at \//)
+  expect(lines[3]).toMatch(/^ {2}trajviz {7}0\.7\.1 at \//)
   expect(lines[4]).toBe('  plugins       none')
   expect(lines[5]).toBe('  extras        llm, charts installed; app not installed (/obs setup --extras app)')
   expect(lines[6]).toBe('  attribution   not available: Attribution is not available here.')
@@ -500,7 +562,7 @@ test('doctor with a broken environment keeps the environment lines and ends with
   expect(lines[0]).toBe('obs doctor')
   expect(lines[1]).toContain('environment')
   expect(lines[2]).toBe("  error         agent_trajviz is missing or broken: No module named 'agent_trajviz'")
-  expect(lines).toHaveLength(3)
+  expect(lines[3]).toContain('/obs setup')
 })
 
 test('setupText', () => {

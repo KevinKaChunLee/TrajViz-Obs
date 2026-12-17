@@ -43,15 +43,14 @@ from typing import Any
 import agent_trajviz
 from agent_trajviz import LoadError, Trajectory
 
+from bootstrap import REQUIRED, supported_version
+
 from .errors import BridgeError
 from .native_quality import _clone_native_function, project_analysis, project_brief, project_view  # noqa: F401
 from .native_records import claude_usage_gaps, normalize_native_records
 
 #: The installed TrajViz version.
 TRAJVIZ_VERSION: str = agent_trajviz.__version__
-
-#: Supported releases: ``>=0.7.1,<0.8`` as ``[lowest, first unsupported)``.
-_SUPPORTED = ((0, 7, 1), (0, 8, 0))
 
 #: ``LoadError`` codes that mean "no assistant step yet" for the session being written.
 _EMPTY_CODES = frozenset({"unknown_format", "no_steps"})
@@ -74,21 +73,13 @@ class EmptySession(BridgeError):
         self.reason = reason
 
 
-def _release(version: str) -> tuple[int, int, int] | None:
-    match = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?", version)
-    if not match:
-        return None
-    major, minor, patch = match.groups()
-    return int(major), int(minor), int(patch or 0)
-
-
 def check_supported() -> None:
     """Refuse a TrajViz outside ``>=0.7.1,<0.8``, whose internals the shims were not written against."""
-    release = _release(TRAJVIZ_VERSION)
-    if release is None or not _SUPPORTED[0] <= release < _SUPPORTED[1]:
+    if not supported_version(TRAJVIZ_VERSION):
         raise BridgeError("unsupported_trajviz",
-                          f"agent-trajviz {TRAJVIZ_VERSION} is installed; this bridge needs >=0.7.1,<0.8.",
-                          version=TRAJVIZ_VERSION, required=">=0.7.1,<0.8")
+                          f"agent-trajviz {TRAJVIZ_VERSION} is installed. This bridge needs {REQUIRED}. "
+                          "Reload the plugin or restart the agent server. If this persists, check trajvizSource.",
+                          version=TRAJVIZ_VERSION, required=REQUIRED)
 
 
 @functools.cache

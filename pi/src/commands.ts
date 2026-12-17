@@ -5,7 +5,7 @@ import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { autoFix } from '../../shared/auto-fix.js'
 import { autoFixArgs, parseArgs, flagValues, passArgs, valueArgv, dashboardPortValue } from '../../hooks/lib/args.js'
 import { validateArguments, isDashboardPortCommand, pageArguments, parseExtras } from '../../shared/command-args.js'
-import { atomicFile, Runtime } from '../../opencode/src/runtime.js'
+import { atomicFile } from '../../opencode/src/runtime.js'
 import { Backend } from './backend.js'
 import { dashboardPort } from './config.js'
 import { runModel, type ModelConfirmation, type Result } from './model.js'
@@ -217,11 +217,10 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
     return { ...written(doc), text: String(doc.text ?? doc.stdout ?? doc.path ?? pretty(doc)), ...(doc.exit ? { outcome: 'error' as const } : {}) }
   }
   if (sub === 'setup') {
-    const extras = parseExtras(flags.extras)
-    if (!extras) return rejected('Usage: /obs setup [--extras all|none|charts,app] [--source S]')
-    const runtime = typeof flags.source === 'string' ? new Runtime({ ...backend.options, trajvizSource: flags.source }, backend.cwd, { cacheNamespace: 'pi', bridge: backend.runtime.bridge }) : backend.runtime
-    try { const environment = await runtime.ready(extras, signal); return { text: `TrajViz ready: ${environment.python}\nSource: ${environment.source}\nExtras: ${environment.extras.join(', ')}` } }
-    finally { if (runtime !== backend.runtime) runtime.close() }
+    const extras = parseExtras(flags.extras), source = flags.source
+    if (!extras || source === true || (typeof source === 'string' && !source.trim())) return rejected('Usage: /obs setup [--extras all|none|charts,app] [--source S]')
+    const env = await backend.runtime.setup(extras, source, signal)
+    return { text: `TrajViz ready: ${env.python}\nSource: ${env.source}\nExtras: ${env.extras.join(', ')}` }
   }
   if (sub === 'doctor') return { text: `Obs doctor\n${pretty(await run(['doctor', '--cwd', ctx.cwd]))}\nPi native extension · model mode: ${backend.options.llm ?? 'session'}` }
   return rejected('Unknown command. Run /obs help.')

@@ -201,7 +201,7 @@ export class Backend {
         for (const line of lines) {
           let value: { url?: string; error?: { message?: string } }
           try { value = JSON.parse(line) } catch { continue }
-          if (value.error) finish(new Error(value.error.message ?? 'Dashboard startup failed.'))
+          if (value.error) finish(this.runtime.bridgeError(argv, value.error))
           else if (value.url && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(value.url)) finish(undefined, value.url)
         }
       })

@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import type { Backend } from './backend.js'
 import type { CommandResult, RunInput } from './rpc.js'
 import type { EmptySnapshot } from './types.js'
-import { Runtime, atomicFile, exists } from './runtime.js'
+import { atomicFile, exists } from './runtime.js'
 import { autoFix } from './shared/auto-fix.js'
 import { autoFixArgs, dashboardPortValue, flagValues, parseArgs, passArgs, quoteOption, valueArgv } from './shared/args.js'
 import { isDashboardPortCommand, pageArguments, parseExtras, validateArguments } from './command-args.js'
@@ -285,11 +285,8 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
   if (sub === 'setup') {
     const extras = parseExtras(flags.extras), source = flags.source
     if (!extras || source === true || (typeof source === 'string' && !source.trim())) return rejected('Usage: /obs setup [--extras all|none|charts,app] [--source <requirement|path>]')
-    const runtime = source === undefined ? backend.runtime : new Runtime({ ...backend.options, cacheRoot: backend.runtime.cache, trajvizSource: source }, backend.ctx.location.directory)
-    try {
-      const env = await runtime.ready(extras, signal)
-      return { text: `TrajViz ready: ${env.python}\nSource: ${env.source}\nExtras: ${env.extras.join(', ') || 'none'}${source !== undefined && source !== backend.options.trajvizSource ? '\nThis source applies to setup only; set trajvizSource in plugin options to keep it.' : ''}` }
-    } finally { if (runtime !== backend.runtime) runtime.close() }
+    const env = await backend.runtime.setup(extras, source, signal)
+    return { text: `TrajViz ready: ${env.python}\nSource: ${env.source}\nExtras: ${env.extras.join(', ') || 'none'}${env.source !== backend.runtime.source ? '\nThis source applies to setup only; set trajvizSource in plugin options to keep it.' : ''}` }
   }
   if (sub === 'doctor') {
     const doc = await run<Doc>(['doctor', '--cwd', backend.ctx.location.directory], 120_000)

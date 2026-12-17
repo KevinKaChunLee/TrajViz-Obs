@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { On, ToolSpec } from 'claude-code'
 import { SNAPSHOT } from './testdata/snapshot'
 import { PARTIAL_SNAPSHOT } from './testdata/quality'
@@ -13,7 +14,7 @@ const DERIVED = `${HOME}/.claude/projects/-Users-me-p/abc.jsonl`
 const ARTIFACTS = `${CACHE}/sessions/abc`
 const USAGE = { startedAt: 0, context: { window: 1_000_000, percent: 12 }, rateLimits: [] }
 const NOW = 1_761_150_000_000
-const STATE_JSON = JSON.stringify({ revision: 6, python: VENV_PY, trajviz: '0.7.1', extras: ['llm', 'charts', 'zstd'], source: 'agent-trajviz==0.7.1', createdAt: NOW })
+const STATE_JSON = JSON.stringify(runtimeState(VENV_PY, { createdAt: NOW }))
 
 /** The argv every session-bound bridge subcommand gets for the current session. */
 const SESSION_ARGV = ['--transcript', DERIVED, '--window', '1000000', '--artifacts', ARTIFACTS, '--kind', 'current']
@@ -50,6 +51,7 @@ function host(on: On, bridge: Record<string, RunAnswer>, toolError?: string): Ho
   on('ui.log', () => ({ value: undefined }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('process.run', (_, e) => {
+    if (isRuntimeProbe(e.argv)) return { value: runtimeReply }
     ran.push([...e.argv])
     const a = e.argv[1] === '-I' ? bridge[e.argv[3] ?? ''] : undefined
     if (!a) return { deny: `cannot start ${e.argv[0]}` }

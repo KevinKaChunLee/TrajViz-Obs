@@ -11,7 +11,7 @@ import { valueArgv } from './args'
 import { clip, displayText, fmtInt } from './format'
 import { artifactsDir } from './paths'
 import { lockPublication, publicationGeneration } from './publication'
-import { SETUP_TIMEOUT_MS, ensureEnv, ensureExtra, needsSetup, readEnvState, type Extra } from './python'
+import { SETUP_TIMEOUT_MS, ensureEnv, ensureExtra, readEnvState, runtimeReady, type Extra } from './python'
 import { RESOLVE_TIMEOUT_MS, resolveTranscript, selectSession, type Transcript } from './session'
 import { claimRefresh, readFlags, readSnapshotIds, releaseRefresh, writeLatest, writeSnapshotIds, writeSnapshotMember } from './state'
 import { restoreStatusLine } from './watch'
@@ -106,9 +106,10 @@ async function contextWindow($: EngineInterface): Promise<number | null> {
 export const FIRST_RUN_TOAST = 'obs: setting up TrajViz for the first time; downloading packages'
 
 /** What `setUp` has to do: build the environment, install `extra` into it, or nothing. */
-async function pending($: EngineInterface, options: PluginOptions, extra?: Extra): Promise<'build' | 'extra' | null> {
+async function pending($: EngineInterface, options: PluginOptions, extra?: Extra): Promise<'build' | 'repair' | 'extra' | null> {
   const state = await readEnvState($)
-  if (state === null || needsSetup(state, options)) return 'build'
+  if (state === null) return 'build'
+  if (!await runtimeReady($, state, options)) return 'repair'
   return extra !== undefined && !state.extras.includes(extra) ? 'extra' : null
 }
 
@@ -138,6 +139,7 @@ async function setUp($: EngineInterface, options: PluginOptions, extra?: Extra):
   const work = await pending($, options, extra)
   if (work === null) return
   if (work === 'build') $.ui.toast(FIRST_RUN_TOAST)
+  else if (work === 'repair') $.ui.toast('obs: updating the managed TrajViz environment')
   else if (extra !== undefined) $.ui.log(installingText(extra))
   const report = (line: string) => $.ui.status(`obs setup: ${clip(line, 80)}`)
   try {

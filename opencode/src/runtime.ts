@@ -5,13 +5,14 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
+import { DEFAULT_SOURCE, ENV_REVISION, runtimeMatches, VERSION_PROBE } from './runtime-version.js'
 
 export type Options = {
   python?: string; trajvizSource?: string; cacheRoot?: string; serverUrl?: string; serverPasswordEnv?: string
   llm?: 'session' | 'env'; analysisModel?: string; labelModel?: string; labelMaxSteps?: number
   openBrowser?: boolean; watch?: boolean; statusline?: boolean; dashboardPort?: number
 }
-type Environment = { python: string; source: string; revision: number; extras: string[]; pythonOption?: string; sourceCwd?: string }
+type Environment = { python: string; source: string; trajviz: string; revision: number; extras: string[]; pythonOption?: string; sourceCwd?: string }
 /** Installer progress is captured, so a failed setup must carry its useful cause. */
 function setupFailure(message: string, stderr: string): string {
   const clean = stderr
@@ -72,6 +73,15 @@ export class Runtime {
     child.once('close', () => this.children.delete(child))
     return child
   }
+  bridgeError(argv: readonly string[], error: { code?: string; message?: string }, stderr = ''): Error {
+    // Never replay an operation. Recheck this generation on the next request,
+    // without evicting a newer interpreter when an older child exits late.
+    if (error.code === 'unsupported_trajviz' && this.environment?.python === argv[0]) this.environment = undefined
+    const message = error.message ?? 'Bridge operation failed.'
+    const setup = error.code === 'setup_failed' && typeof message === 'string'
+      && /see the setup progress above/i.test(message) && argv.some(value => path.basename(value) === 'bootstrap.py')
+    return new Error(setup ? setupFailure(message, stderr) : message)
+  }
   async execute<T>(argv: readonly string[], signal?: AbortSignal, timeout = 120_000, maxBytes = 4 * 1024 * 1024, raw = false): Promise<T> {
     signal?.throwIfAborted()
     return new Promise<T>((resolve, reject) => {
@@ -92,22 +102,34 @@ export class Runtime {
         try {
           if (raw) { if (code !== 0) throw new Error(stderr || 'Command failed'); resolve(stdout as T); return }
           const doc = JSON.parse(stdout)
-          if (doc?.error) {
-            const message = doc.error.message ?? 'Bridge operation failed.'
-            const setup = doc.error.code === 'setup_failed' && typeof message === 'string'
-              && /see the setup progress above/i.test(message) && argv.some(value => path.basename(value) === 'bootstrap.py')
-            throw new Error(setup ? setupFailure(message, stderr) : message)
-          }
+          if (doc?.error) throw this.bridgeError(argv, doc.error, stderr)
           if (code !== 0) throw new Error(`Bridge exited ${code}: ${stderr.trim().split('\n').slice(-1).join('')}`)
           resolve(doc as T)
         } catch (error) { reject(error instanceof SyntaxError ? new Error(`Bridge returned no valid result: ${stderr.trim().split('\n').slice(-1).join('')}`) : error) }
       })
     })
   }
+  get source(): string { return this.options.trajvizSource?.trim() || DEFAULT_SOURCE }
+  /** Explicit setup always checks the interpreter. A one-off alternate source
+   * must not replace the running session's configured environment. */
+  async setup(extras: string[], source: string | undefined, signal?: AbortSignal): Promise<Environment> {
+    signal?.throwIfAborted()
+    if (source && source.trim() !== this.source) {
+      const alternate = new Runtime({ ...this.options, cacheRoot: this.cache, trajvizSource: source }, this.cwd, { bridge: this.bridge })
+      try { return await alternate.ready(extras, signal) } finally { alternate.close() }
+    }
+    this.environment = undefined
+    return this.ready(extras, signal)
+  }
   async ready(extras: string[] = [], signal?: AbortSignal): Promise<Environment> {
     signal?.throwIfAborted()
-    const source = this.options.trajvizSource ?? 'agent-trajviz==0.7.1'
-    if (this.environment?.source === source && extras.every(e => this.environment!.extras.includes(e))) return this.environment
+    const source = this.source
+    const pythonOption = this.options.python ?? ''
+    const matches = (env: Environment) => env?.revision === ENV_REVISION && env.source === source
+      && runtimeMatches(source, env.trajviz) && (env.pythonOption ?? '') === pythonOption
+      && typeof env.python === 'string' && path.isAbsolute(env.python)
+      && Array.isArray(env.extras) && ['llm', 'charts', 'zstd', ...extras].every(e => env.extras.includes(e))
+    if (this.environment && matches(this.environment)) return this.environment
     if (this.preparing) { await this.preparing; return this.ready(extras, signal) }
     this.preparing = (async () => {
       try {
@@ -115,8 +137,13 @@ export class Runtime {
         const relativeSource = /^(?:\.\.?[/\\]|~[/\\])/.test(source) && !source.startsWith('~')
         const relative = typeof prior.python === 'string' ? path.relative(this.cache, prior.python).split(path.sep).join('/') : ''
         const managed = /^envs\/[a-f0-9]{24}\/[a-f0-9]{32}\/(?:bin\/python|Scripts\/python\.exe)$/.test(relative)
-        if (prior.revision === 6 && prior.source === source && (prior.pythonOption ?? '') === (this.options.python ?? '') && Array.isArray(prior.extras) && ['llm','charts','zstd',...extras].every(e => prior.extras.includes(e)) && managed && (!relativeSource || prior.sourceCwd === this.cwd) && await exists(prior.python)) return prior
-      } catch { /* Bootstrap validates and repairs a missing or stale generation. */ }
+        if (matches(prior) && managed && (!relativeSource || prior.sourceCwd === this.cwd) && await exists(prior.python)) {
+          // A copied or damaged cache can claim the right version. Verify the
+          // interpreter once before pinning this generation for the session.
+          const actual = await this.execute<string>([prior.python, '-I', '-c', VERSION_PROBE], signal, 10_000, 4096, true)
+          if (actual.trim() === prior.trajviz) return prior
+        }
+      } catch { signal?.throwIfAborted() }
       let host: string[] | undefined
       if (!this.options.python) {
         try { await this.execute(['uv', '--version'], signal, 10_000, 65536, true); host = ['uv', 'run', '--no-project', '--python', '>=3.11', '--', 'python', '-I'] } catch { signal?.throwIfAborted() }
@@ -131,8 +158,10 @@ export class Runtime {
       }
       if (!host) throw new Error('Install uv or Python 3.11+, or set the plugin python option.')
       const local = !/^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[^\]]*\])?(?:[<>=!~; @].*)?$/.test(source) && !/^[a-z+]+:\/\//i.test(source)
-      const request = { cache: this.cache, source, installSource: source.replace(/^~(?=[/\\])/, homedir()), local, pythonOption: this.options.python ?? '', uv: host[0] === 'uv' ? 'uv' : null, extras }
-      return this.execute<Environment>([...host, path.join(this.bridge, 'bootstrap.py'), '--request', JSON.stringify(request)], signal, 600_000, 65536)
+      const request = { cache: this.cache, source, installSource: source.replace(/^~(?=[/\\])/, homedir()), local, pythonOption, uv: host[0] === 'uv' ? 'uv' : null, extras }
+      const installed = await this.execute<Environment>([...host, path.join(this.bridge, 'bootstrap.py'), '--request', JSON.stringify(request)], signal, 600_000, 65536)
+      if (!matches(installed)) throw new Error('TrajViz setup returned an incompatible environment. Check trajvizSource and reload the plugin.')
+      return installed
     })()
     try { this.environment = await this.preparing; return this.environment } finally { this.preparing = undefined }
   }

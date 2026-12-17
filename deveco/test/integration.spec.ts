@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, spyOn, test } from 'bun:test'
 import { mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -121,6 +121,18 @@ test('dashboard launch uses host-owned live input and shutdown terminates its ow
   expect(h.backend.servers.size).toBe(0)
   expect(server.child.exitCode !== null || server.child.signalCode !== null).toBe(true)
   expect(await Bun.file(transcript).exists()).toBe(false)
+})
+
+test('a dashboard version mismatch reaches the runtime without retrying the launch', async () => {
+  const { backend } = await fixture()
+  const error = { code: 'unsupported_trajviz', message: 'Stale interpreter' }
+  const launch = [process.execPath, '-e', `console.log(JSON.stringify(${JSON.stringify({ error })}))`]
+  backend.runtime.argv = async () => launch
+  const seen = spyOn(backend.runtime, 'bridgeError')
+  await expect(backend.dashboard('ses_main')).rejects.toThrow(error.message)
+  expect(seen).toHaveBeenCalledWith(launch, error)
+  expect(seen).toHaveBeenCalledTimes(1)
+  expect(backend.servers.size).toBe(0)
 })
 
 test('aborted host commands stop before native reads and disposal cancels in-flight collection', async () => {

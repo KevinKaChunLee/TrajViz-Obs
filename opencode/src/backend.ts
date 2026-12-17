@@ -478,7 +478,7 @@ export class Backend {
           buffer += chunk
           if (buffer.length > 65536) { finish(new Error('Dashboard returned too much startup output.')); return }
           const lines = buffer.split('\n'); buffer = lines.pop() ?? ''
-          for (const line of lines) { try { const doc = JSON.parse(line); if (doc.error) finish(new Error(doc.error.message)); else if (typeof doc.url === 'string' && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(doc.url)) finish(undefined, doc) } catch { /* Ignore non-JSON dependency notices. */ } }
+          for (const line of lines) { try { const doc = JSON.parse(line); if (doc.error) finish(this.runtime.bridgeError(launch, doc.error)); else if (typeof doc.url === 'string' && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(doc.url)) finish(undefined, doc) } catch { /* Ignore non-JSON dependency notices. */ } }
         })
         child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4096) })
         child.once('error', error => finish(error))

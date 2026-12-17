@@ -1,4 +1,5 @@
 import { expect, test } from 'claude-code/testing'
+import { runtimeState } from './testdata/runtime'
 import type { EngineInterface, ProcessSpawnChunk, StateAddress } from 'claude-code'
 import { BridgeError, MAX_BRIDGE_BYTES, runBridge, spawnBridge } from './lib/bridge'
 import { resolveTranscript, selectSession } from './lib/session'
@@ -33,7 +34,7 @@ type Fake = {
 const HOME = '/Users/me'
 const CWD = '/Users/me/p'
 const VENV_PY = `${HOME}/.cache/trajviz-obs/envs/0123456789abcdef01234567/0123456789abcdef0123456789abcdef/bin/python`
-const STATE_JSON = JSON.stringify({ revision: 6, python: VENV_PY, trajviz: '0.7.1', extras: ['llm', 'charts', 'zstd'], source: 'agent-trajviz==0.7.1', createdAt: 1 })
+const STATE_JSON = JSON.stringify(runtimeState(VENV_PY))
 const LAUNCHER = '/plugin/bridge/trajviz_obs_cli.py'
 const DERIVED = `${HOME}/.claude/projects/-Users-me-p/abc.jsonl`
 

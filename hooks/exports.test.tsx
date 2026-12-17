@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { EngineInterface, On } from 'claude-code'
 import { forgetPlatform, openTarget } from './lib/open'
 import { flagValues } from './lib/args'
@@ -16,7 +17,7 @@ const NOW = 1_761_150_000_000
 
 /** `state.json` with the given extras installed. */
 const stateJson = (extras: string[]): string =>
-  JSON.stringify({ revision: 6, python: VENV_PY, trajviz: '0.7.1', extras, source: 'agent-trajviz==0.7.1', createdAt: 1 })
+  JSON.stringify(runtimeState(VENV_PY, { extras }))
 
 /** The argv every session-bound bridge subcommand gets for the current session. */
 const SESSION_ARGV = ['--transcript', DERIVED, '--window', '1000000', '--artifacts', ARTIFACTS, '--kind', 'current']
@@ -83,6 +84,7 @@ function host(on: On, world: World = {}): Host {
     return { value: undefined }
   })
   on('process.run', (_, e) => {
+    if (isRuntimeProbe(e.argv)) return { value: runtimeReply }
     ran.push([...e.argv])
     if (e.argv[0] === 'uv' && e.argv[1] === '--version') return { value: { exitCode: 0, stdout: 'uv 0.9.0\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     const a = answers(e.argv)
@@ -94,7 +96,7 @@ function host(on: On, world: World = {}): Host {
     timeline.push('spawn')
     if (e.argv.some(a => a.endsWith('/bridge/bootstrap.py'))) {
       const req = JSON.parse(e.argv[e.argv.indexOf('--request') + 1] as string)
-      const state = { revision: 6, python: VENV_PY, pythonOption: req.pythonOption, trajviz: '0.7.1', extras: [...new Set(['llm', 'charts', 'zstd', ...req.extras])], source: req.source, ...(req.local ? { sourceCwd: CWD } : {}), createdAt: 1 }
+      const state = { ...runtimeState(VENV_PY), pythonOption: req.pythonOption, extras: [...new Set(['llm', 'charts', 'zstd', ...req.extras])], source: req.source, ...(req.local ? { sourceCwd: CWD } : {}), createdAt: 1 }
       files[STATE_PATH] = JSON.stringify(state)
 
       yield { stream: 'stderr' as const, text: 'Installed\n' }

@@ -1,4 +1,5 @@
 import { expect, mock, test, type Engine, type MockClock } from 'claude-code/testing'
+import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { On, UiPane } from 'claude-code'
 import type { RefreshState } from '../types'
 import { LARGE_SESSION_TEXT, shouldRefresh, statusLine, TOO_LARGE_BYTES } from './lib/watch'
@@ -9,7 +10,7 @@ const CWD = '/Users/me/p'
 const CACHE = `${HOME}/.cache/trajviz-obs`
 const VENV_PY = `${CACHE}/envs/0123456789abcdef01234567/0123456789abcdef0123456789abcdef/bin/python`
 const STATE_PATH = `${CACHE}/state.json`
-const STATE_JSON = JSON.stringify({ revision: 6, python: VENV_PY, trajviz: '0.7.1', extras: ['llm', 'charts', 'zstd'], source: 'agent-trajviz==0.7.1', createdAt: 1 })
+const STATE_JSON = JSON.stringify(runtimeState(VENV_PY))
 const DERIVED = `${HOME}/.claude/projects/-Users-me-p/abc.jsonl`
 const USAGE = { startedAt: 0, context: { window: 1_000_000, percent: 24 }, rateLimits: [] }
 const NOW = 1_761_150_000_000
@@ -113,6 +114,7 @@ function host(on: On, snapshots: unknown[], selectedPath?: string): Host {
   on('ui.close', () => ({ value: undefined }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('process.run', async (_, e) => {
+    if (isRuntimeProbe(e.argv)) return { value: runtimeReply }
     h.ran.push([...e.argv])
     if (e.argv[3] === 'resolve' && selectedPath) return { value: { exitCode: 0, stdout: JSON.stringify({ path: selectedPath, session_id: 'capture', kind: 'file' }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     if (e.argv[3] === 'json') return { value: { exitCode: 0, stdout: JSON.stringify({ path: `${CACHE}/sessions/abc/views`, bytes: 900, files: ['index.json'] }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }

@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { On } from 'claude-code'
 import { SNAPSHOT } from './testdata/snapshot'
 
@@ -12,7 +13,7 @@ const CONSENT_PATH = `${CONSENT_DIRECTORY}/claude-code-consent`
 const DESTINATION_PATH = `${CONSENT_DIRECTORY}/claude-code-destination.json`
 const PRIVATE_VALUE = 'PRIVATE-SESSION-PATH-OR-CONTENT'
 const TOOL = 'mcp__trajviz-obs__obs'
-const STATE = JSON.stringify({ revision: 6, python: PYTHON, trajviz: '0.7.1', extras: ['llm', 'charts', 'zstd'], source: 'agent-trajviz==0.7.1', createdAt: 1 })
+const STATE = JSON.stringify(runtimeState(PYTHON))
 const DONE = { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
 
 type Settings = {
@@ -65,6 +66,7 @@ function host(on: On, settings: Settings, sender?: Promise<void>) {
     return { deny: 'not found' }
   })
   on('process.run', async (_, e) => {
+    if (isRuntimeProbe(e.argv)) return { value: runtimeReply }
     if (e.argv[0] === CUSTOM_PYTHON && e.argv[1] === '--version') {
       return { value: { ...DONE.value, stdout: 'Python 3.11.9' } }
     }
