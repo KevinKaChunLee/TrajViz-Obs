@@ -1,4 +1,5 @@
 import type { CommandRunResult, EngineInterface, ProcessRunResult } from 'claude-code'
+import { newerRelease } from '../../shared/update-notice'
 import { configDir } from '../lib/paths'
 import { displayText } from '../lib/format'
 import { publicationGeneration } from '../lib/publication'
@@ -16,7 +17,7 @@ type Installation = { id: string; scope: 'user' | 'project' | 'local' | 'managed
 type Marketplace = { source?: { source?: unknown; repo?: unknown; ref?: unknown; path?: unknown }; installLocation?: unknown; autoUpdate?: unknown }
 type PluginEntry = { name?: unknown; version?: unknown }
 type Target = { installation: Installation; marketplace: string; metadata: Marketplace }
-type Available = { version?: string; source: string }
+type Available = { version?: string; source: string; remote?: boolean }
 let running = false
 
 /** Strip terminal controls from host diagnostics; no native command text is ever executed. */
@@ -190,16 +191,18 @@ async function remoteCatalog($: EngineInterface, found: Target, timeoutMs = 10_0
   if (source?.source !== 'github' || typeof source.repo !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(source.repo)) return undefined
   if (source.ref !== undefined && (typeof source.ref !== 'string' || !source.ref || source.ref.length > 256)) return undefined
   const ref = typeof source.ref === 'string' ? source.ref : 'HEAD'
-  const url = `https://raw.githubusercontent.com/${source.repo}/${encodeURIComponent(ref)}/.claude-plugin/marketplace.json`
+  const segments = ref.split('/')
+  if ([...source.repo.split('/'), ...segments].some(part => !part || part === '.' || part === '..')) return undefined
   let expire = () => {}
   const deadline = new Promise<undefined>(resolve => { expire = () => resolve(undefined) })
   let timer: { cancel(): void } | undefined
   try {
+    const url = `https://raw.githubusercontent.com/${source.repo}/${segments.map(encodeURIComponent).join('/')}/.claude-plugin/marketplace.json`
     timer = $.clock.after(timeoutMs, expire)
     const response = await Promise.race([$.http.fetch(url), deadline])
     if (!response?.ok) return undefined
     const version = catalogVersion(json(response.text), found.marketplace)
-    return version ? { version, source: `remote catalog (${clean(ref)})` } : undefined
+    return version ? { version, source: `remote catalog (${clean(ref)})`, remote: true } : undefined
   } catch { return undefined }
   finally { timer?.cancel() }
 }
@@ -316,8 +319,16 @@ export async function updatePlugin($: EngineInterface, ctx: CommandContext): Pro
     const localDirectory = row.readFromFolder ?? (typeof found.metadata.source?.path === 'string' ? found.metadata.source.path : typeof found.metadata.installLocation === 'string' ? found.metadata.installLocation : $.plugin.root)
     if (check) {
       const latest = await available($, found)
-      if (local && row.scope !== 'managed') return { text: `${header}\nAvailable: ${latest.version ?? 'unknown'} · ${latest.source}\n${await sourceGuidance($, false, configuration, localDirectory, !row.readFromFolder)}` }
-      return { text: `${header}\nAvailable: ${latest.version ?? 'unknown'} · ${latest.source}\nNo installation was changed.${row.scope === 'managed' ? '\nThis installation is managed by your administrator.' : '\nRun /obs update to ask Claude Code to update this installation.'}` }
+      const info = `${header}\nAvailable: ${latest.version ?? 'unknown'} · ${latest.source}`
+      if (local && row.scope !== 'managed') return { text: `${info}\n${await sourceGuidance($, false, configuration, localDirectory, !row.readFromFolder)}` }
+      let next = ''
+      if (row.scope === 'managed') next = 'This installation is managed by your administrator.'
+      else if (latest.remote && latest.version === row.version) {
+        next = currentVersion === row.version ? 'TrajViz Obs is up to date.' : RELOAD_GUIDANCE
+      } else if (latest.remote && latest.version && newerRelease(row.version, latest.version)) {
+        next = 'Run /obs update to ask Claude Code to update this installation.'
+      }
+      return { text: `${info}\nNo installation was changed.${next ? '\n' + next : ''}` }
     }
     if (row.scope === 'managed') return { text: markOutcome(ctx.telemetry, 'rejected', `${header}\nThis installation is managed by your administrator. No installation was changed.`) }
     if (local) return { text: `${header}\n${await sourceGuidance($, false, configuration, localDirectory, !row.readFromFolder)}` }

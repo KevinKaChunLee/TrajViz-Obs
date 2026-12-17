@@ -135,6 +135,13 @@ test('analysis questions containing command flags do not change the selected mod
   expect(f.generations[0]!.prompt).toContain('Controlled request')
 })
 
+test('analysis passes a literal --session question through the bridge as a single value', async () => {
+  const f = await fixture(1)
+  await runModel(f.backend, { ...f.input, args: 'analyze -- --session' }, new AbortController().signal)
+  expect(f.calls.map(call => call[0])).toEqual(['llm-prompt', 'llm-apply'])
+  for (const call of f.calls) expect(call).toContain('--question=--session')
+})
+
 // A valid stored ZIP containing a UTF-8 JSON document. Its binary headers
 // include invalid UTF-8 bytes, so a string-based copy corrupts this archive.
 const ZIP = Buffer.from('UEsDBBQAAAAAAAAAIVyOI6hHEQAAABEAAAALAAAAc291cmNlLmpzb257InRleHQiOiLkvaDlpb0ifVBLAQIUAxQAAAAAAAAAIVyOI6hHEQAAABEAAAALAAAAAAAAAAAAAACAAQAAAABzb3VyY2UuanNvblBLBQYAAAAAAQABADkAAAA6AAAAAAA=', 'base64')

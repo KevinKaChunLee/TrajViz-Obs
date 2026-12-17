@@ -176,6 +176,51 @@ test('a newer source cancels an in-flight start and only the latest source spawn
   await stopAll(f.$)
 })
 
+test('a fixed-port replacement waits for the old stream to close, including after an explicit stop', async () => {
+  for (const explicit of [false, true]) {
+    const old = fakeStream(), next = fakeStream()
+    const f = await fresh([old.stream, next.stream])
+    let release = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const close = old.stream.return
+    old.stream.return = async value => { await gate; return close(value) }
+    const first = startServer(f.$, 'insight', ['dashboard', '--transcript', '/old', '--port', '7860'])
+    old.out(URL_LINE)
+    await first
+    if (explicit) await stopServer(f.$, 'insight')
+    const replacement = startServer(f.$, 'insight', ['dashboard', '--transcript', '/new', '--port=7860'])
+    await settle()
+    expect(f.spawned).toHaveLength(1)
+    release()
+    next.out(URL_LINE)
+    expect(await replacement).toMatchObject({ url: 'http://127.0.0.1:7860' })
+    expect(old.returned).toBe(true)
+    expect(f.spawned).toHaveLength(2)
+    await stopAll(f.$)
+  }
+})
+
+test('a stuck shutdown fails a fixed-port restart promptly and leaves a later retry possible', async () => {
+  const old = fakeStream(), next = fakeStream()
+  const f = await fresh([old.stream, next.stream])
+  old.stream.return = () => new Promise(() => {})
+  const first = startServer(f.$, 'insight', ['dashboard', '--port', '7860'])
+  await settle()
+  const argv = ['dashboard', '--port', '7860', '--dark']
+  const retry = startServer(f.$, 'insight', argv)
+  await settle()
+  expect(await first).toMatchObject({ error: 'the dashboard start was cancelled' })
+  expect(f.timers.at(-1)?.ms).toBe(5000)
+  f.timers.at(-1)?.fire()
+  const failure = await retry
+  expect('error' in failure && failure.error).toContain('still closing port 7860')
+  expect(f.spawned).toHaveLength(1)
+  old.exit(0)
+  next.out(URL_LINE)
+  expect(await startServer(f.$, 'insight', argv)).toMatchObject({ url: 'http://127.0.0.1:7860' })
+  await stopAll(f.$)
+})
+
 test('stopping while the host is resolving cwd cancels a start before it spawns a child', async () => {
   const s = fakeStream()
   const f = await fresh([s.stream])

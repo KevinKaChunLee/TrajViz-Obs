@@ -122,7 +122,10 @@ export function setup(ctx: GuiContext): () => void {
         if (enabled && source.id !== 'home' && !controller.refreshing(source)) void controller.refresh(source)
         return
       }
-      if (follow) args = controller.follow(source, args)
+      if (follow) {
+        if (parsed.sub === 'auto_fix' && controller.target(source).id !== source.id) notice('Auto-fix uses the current session. Saved sessions are read-only.')
+        args = controller.follow(source, args)
+      }
       if (parsed.sub === 'pane') {
         if (parsed.positional[0] === 'close') { const target = session ?? active(); if (target) ctx.layout.close(key, target); return }
         const target = session ?? active()

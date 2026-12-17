@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { chmod, readFile, unlink, realpath } from 'node:fs/promises'
+import { chmod, lstat, readFile, unlink, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -13,7 +13,8 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 
 export { Runtime, type Options }
 export type Source = { sessionID: string; leafID?: string | null; transcript: string; artifacts: string; argv: string[]; liveTranscript?: string; captureSessionID?: string }
-type Server = { child: ChildProcessWithoutNullStreams; url: string; signature: string; release(): void }
+type DashboardInfo = { url: string; labels_preloaded?: boolean }
+type Server = DashboardInfo & { child: ChildProcessWithoutNullStreams; signature: string; release(): void }
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 
 /** Resolve existing symlink ancestors even when the final artifact directory is new. */
@@ -165,7 +166,7 @@ export class Backend {
       return this.runtime.run(['snapshot', ...source.argv], signal)
     })
   }
-  async serve(key: string, argv: string[], usageArgs: string[], signal: AbortSignal): Promise<{ url: string }> {
+  async serve(key: string, argv: string[], usageArgs: string[], signal: AbortSignal): Promise<DashboardInfo> {
     signal.throwIfAborted()
     if (this.closing) throw new Error('The obs plugin is unloading.')
     const previous = this.starting.get(key) ?? Promise.resolve()
@@ -189,12 +190,16 @@ export class Backend {
       if (this.starting.get(key) === gate) this.starting.delete(key)
     }
   }
-  private async start(key: string, argv: string[], usageArgs: string[], signal: AbortSignal): Promise<{ url: string }> {
+  private async start(key: string, argv: string[], usageArgs: string[], signal: AbortSignal): Promise<DashboardInfo> {
     const index = argv.indexOf('--transcript')
     const source = index < 0 ? undefined : argv[index + 1]
-    const signature = JSON.stringify([argv, usageArgs, source ? this.liveDigests.get(source) : undefined])
+    const labelsAt = argv.indexOf('--cached-labels')
+    const labelRevision = labelsAt >= 0
+      ? await lstat(argv[labelsAt + 1]!).then(file => [file.size, file.mtimeMs, file.ctimeMs], () => undefined)
+      : undefined
+    const signature = JSON.stringify([argv, usageArgs, labelRevision, source ? this.liveDigests.get(source) : undefined])
     const prior = this.servers.get(key)
-    if (prior?.signature === signature && prior.child.exitCode === null && prior.child.signalCode === null) return { url: prior.url }
+    if (prior?.signature === signature && prior.child.exitCode === null && prior.child.signalCode === null) return { url: prior.url, labels_preloaded: prior.labels_preloaded }
     // Install before stopping a functioning dashboard in case setup fails.
     const launch = await this.runtime.argv([...argv, '--exit-on-stdin', ...usageArgs], signal, ['app'])
     signal.throwIfAborted()
@@ -204,13 +209,13 @@ export class Backend {
     return new Promise((resolve, reject) => {
       let buffer = '', stderr = '', settled = false
       let release = () => {}
-      const finish = (error?: Error, url?: string) => {
+      const finish = (error?: Error, info?: DashboardInfo) => {
         if (settled) return
         settled = true; clearTimeout(timer); signal.removeEventListener('abort', abort)
         if (error) { stopChild(child); reject(error) }
         else {
           release = source ? this.revisions.retain(source) : () => {}
-          this.servers.set(key, { child, url: url!, signature, release }); resolve({ url: url! })
+          this.servers.set(key, { child, ...info!, signature, release }); resolve(info!)
         }
       }
       const abort = () => finish(new Error('Cancelled dashboard startup.'))
@@ -223,10 +228,10 @@ export class Backend {
         if (buffer.length > 65536) { finish(new Error('Dashboard startup output exceeded its limit.')); return }
         const lines = buffer.split('\n'); buffer = lines.pop() ?? ''
         for (const line of lines) {
-          let doc: { url?: string; error?: { message: string } }
+          let doc: { url?: string; labels_preloaded?: boolean; error?: { message: string } }
           try { doc = JSON.parse(line) } catch { continue }
           if (doc.error) finish(this.runtime.bridgeError(launch, doc.error))
-          else if (doc.url && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(doc.url)) finish(undefined, doc.url)
+          else if (doc.url && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(doc.url)) finish(undefined, { url: doc.url, labels_preloaded: doc.labels_preloaded })
         }
       })
       child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4096) })

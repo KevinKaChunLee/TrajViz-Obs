@@ -15,6 +15,9 @@ import { usageFeature } from '../usage-features.js'
 import { errorMessage } from '../tui-model.js'
 import manifest from '../../package.json' with { type: 'json' }
 
+// The controller is constructed lazily, possibly after another host rebuilt the checkout.
+const loadedAt = Date.now()
+
 type Actions = {
   confirm(title: string, message: string, signal: AbortSignal): Promise<boolean>
   notify(text: string): void
@@ -24,7 +27,7 @@ type Actions = {
 
 export class TerminalController {
   private active?: { controller: AbortController; sub: string }
-  private readonly updater = new LocalCheckoutUpdater({ entryURL: import.meta.url,
+  private readonly updater = new LocalCheckoutUpdater({ loadedAt, entryURL: import.meta.url,
     workerSource: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/shared/local-update.ts') })
   private readonly usage: ReturnType<typeof createUsageReporter>
   private checked = false
@@ -95,7 +98,7 @@ export class TerminalController {
     const execute = async (): Promise<CommandResult> => {
       if (sub === 'update') return this.update(flags.check === true, signal)
       if (sub === 'watch' || sub === 'statusline') {
-        const value = this.actions.preference(sub, positional.length ? positional[0] === 'on' : undefined)
+        const value = this.actions.preference(sub, positional.length ? positional[0] === 'on' : !this.actions.preference(sub))
         return { text: sub + (value ? ' on' : ' off') }
       }
       if (sub === 'pane' && positional[0] === 'close') {

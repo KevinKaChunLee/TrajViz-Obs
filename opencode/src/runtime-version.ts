@@ -2,6 +2,8 @@
 export const ENV_REVISION = 7
 export const DEFAULT_SOURCE = 'agent-trajviz==0.7.1'
 export const VERSION_PROBE = 'import agent_trajviz; print(agent_trajviz.__version__)'
+// Try versioned binaries before a system python3 that may still be too old.
+export const PYTHON_CANDIDATES: readonly string[] = ['python3.14', 'python3.13', 'python3.12', 'python3.11', 'python3', 'python']
 
 // Claude Code may persist a manifest default as a user option. Migrate only
 // exact former defaults. New manifests use a blank field to follow the plugin.

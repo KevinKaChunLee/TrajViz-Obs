@@ -25,7 +25,7 @@ function fake(world: FakeWorld): Fake {
   const $ = {
     plugin: { root: '/plugin' }, session: { id: async () => id, cwd: async () => '/work' },
     env: { get: async (name: string) => ({ HOME })[name] },
-    clock: { sleep: async (_ms: number, options?: { signal?: AbortSignal }) => new Promise<void>((_resolve, reject) => { options?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true }) }) },
+    clock: { after: () => ({ cancel: () => {} }) },
     state: {
       get: async (ref: StateAddress) => state.get(ref.key) ?? { value: undefined, version: 0 },
       set: async (ref: StateAddress, value: unknown) => { const version = (state.get(ref.key)?.version ?? 0) + 1; state.set(ref.key, { value, version }); return { isSet: true, version } },
@@ -83,7 +83,7 @@ test('readEnvState parses state.json', async () => {
 test('findPython skips 3.9 and takes 3.12', async () => {
   const w = fake({ run: versions({ '/opt/py39/bin/python': 'Python 3.9.6', 'python3.12': 'Python 3.12.4', python3: 'Python 3.9.6' }) })
   expect(await findPython(w.$, '/opt/py39/bin/python')).toEqual({ path: 'python3.12', version: '3.12.4' })
-  expect(w.ran.map(a => a[0])).toEqual(['/opt/py39/bin/python', 'python3.13', 'python3.12'])
+  expect(w.ran.map(a => a[0])).toEqual(['/opt/py39/bin/python', 'python3.14', 'python3.13', 'python3.12'])
   // An override that is new enough is taken as is, before any PATH lookup.
   expect(await findPython(fake({ run: versions({ '/opt/py311': 'Python 3.11.0' }) }).$, '/opt/py311')).toEqual({ path: '/opt/py311', version: '3.11.0' })
   // Python 2 wrote its version to stderr.
@@ -140,7 +140,10 @@ test('requirementArgv installs a local checkout editable with ~ expanded', async
 test('uv runs the stdlib bootstrap and a warm environment spawns nothing', async () => {
   const w = fake({ run: versions({ uv: 'uv 0.9.0' }) })
   const progress: string[] = []
+  let cancelled = false
+  w.$.clock.after = () => ({ cancel: () => { cancelled = true } })
   const state = await ensureEnv(w.$, OPTIONS, line => progress.push(line))
+  expect(cancelled).toBe(true)
   expect(w.spawned[0]?.slice(0, -1)).toEqual(['uv', 'run', '--no-project', '--python', '>=3.11', '--', 'python', '-I', BOOTSTRAP, '--request'])
   expect(payload(w.spawned[0]!)).toMatchObject({ cache: CACHE, source: OPTIONS['trajvizSource'], extras: ['llm', 'charts', 'zstd'], local: false, uv: 'uv' })
   expect(state.extras).toEqual(['llm', 'charts', 'zstd'])
@@ -289,9 +292,9 @@ test('a failed generation leaves the previous environment ready and its state un
 })
 
 test('without uv the bootstrap uses a compatible host interpreter, never the target venv', async () => {
-  const w = fake({ run: versions({ 'python3.12': 'Python 3.12.4' }) })
+  const w = fake({ run: versions({ 'python3.14': 'Python 3.14.0', python3: 'Python 3.9.6' }) })
   await ensureEnv(w.$, OPTIONS, () => {})
-  expect(w.spawned[0]?.slice(0, -1)).toEqual(['python3.12', '-I', BOOTSTRAP, '--request'])
+  expect(w.spawned[0]?.slice(0, -1)).toEqual(['python3.14', '-I', BOOTSTRAP, '--request'])
   expect(payload(w.spawned[0]!)).toMatchObject({ uv: null })
 })
 
@@ -304,7 +307,7 @@ test('no compatible host interpreter reports what was tried and starts no worker
 test('extras request a new generation and an installed extra remains a warm no-op', async () => {
   const w = fake({ files: { [STATE]: STATE_JSON }, run: versions({ uv: 'uv 0.9.0' }) })
   await ensureExtra(w.$, OPTIONS, 'app', () => {})
-  expect(payload(w.spawned[0]!)).toMatchObject({ extras: ['llm', 'charts', 'zstd', 'llm', 'charts', 'zstd', 'app'] })
+  expect(payload(w.spawned[0]!)).toMatchObject({ extras: ['llm', 'charts', 'zstd', 'app'] })
   expect((await readEnvState(w.$))?.extras).toEqual(['llm', 'charts', 'zstd', 'app'])
   await ensureExtra(w.$, OPTIONS, 'app', () => {})
   expect(w.spawned).toHaveLength(1)
@@ -330,11 +333,11 @@ test('an unresponsive bootstrap is bounded and its stream is closed', async () =
   w.$.process.spawn = () => ({
     result: new Promise(() => {}),
     next: () => new Promise(() => {}),
-    return: async () => { closed = true; return { done: true, value: { code: null, signal: null } } },
+    return: () => { closed = true; return new Promise(() => {}) },
     throw: async e => { throw e },
     [Symbol.asyncIterator]() { return this },
   })
-  w.$.clock.sleep = async ms => { expect(ms).toBeLessThanOrEqual(SETUP_TIMEOUT_MS) }
+  w.$.clock.after = (ms, fn) => { expect(ms).toBeLessThanOrEqual(SETUP_TIMEOUT_MS); fn(); return { cancel: () => {} } }
   await expect(ensureEnv(w.$, OPTIONS, () => {})).rejects.toThrow('exceeded 10 minutes')
   expect(closed).toBe(true)
 })

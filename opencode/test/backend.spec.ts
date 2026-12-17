@@ -1,5 +1,7 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
 import type { Plugin } from '@opencode/plugin'
+import { OpenCode } from '@opencode/client'
+import { Service } from '@opencode/client/service'
 import { chmod, link, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -32,6 +34,54 @@ async function fixture() {
 function withoutService(backend: Backend): void {
   Object.defineProperty(backend, 'connection', { value: async () => undefined })
 }
+
+test('uncached captures rediscover the service and verify the server location before reading messages', async () => {
+  const { backend, source } = await fixture()
+  let port = 4001
+  const calls: string[] = []
+  const discover = spyOn(Service, 'discover').mockImplementation(async () => ({ url: 'http://127.0.0.1:' + port, auth: undefined }))
+  const fetchMock = spyOn(globalThis, 'fetch').mockImplementation((async input => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith('/message')) {
+      calls.push(url.port)
+      return Response.json({ data: [{ id: 'msg_' + url.port }], cursor: {} })
+    }
+    return Response.json({ data: url.port === '4003' ? { ...source.session, location: { directory: '/different' } } : source.session })
+  }) as typeof fetch)
+  try {
+    for (port of [4001, 4002]) {
+      backend.invalidate('ses_root')
+      expect((await backend.session('ses_root')).native?.messages[0]?.id).toBe('msg_' + port)
+    }
+    port = 4003
+    backend.invalidate('ses_root')
+    await expect(backend.session('ses_root')).rejects.toThrow('not synchronized')
+    expect(calls).toEqual(['4001', '4002'])
+  } finally { fetchMock.mockRestore(); discover.mockRestore() }
+})
+
+test('SDK decoding failures use one authenticated UI fallback, without masking access or capture limits', async () => {
+  const { backend, source } = await fixture()
+  let response = () => new Response('{', { headers: { 'content-type': 'application/json' } })
+  const client = OpenCode.make({ baseUrl: 'http://fixture.invalid', fetch: (async input =>
+    new URL(String(input)).pathname.endsWith('/message') ? response() : Response.json({ data: source.session })) as typeof fetch })
+  Object.defineProperty(backend, 'connection', { value: async () => client })
+  let requests = 0
+  backend.requestCapture = async ({ requestID }) => {
+    requests++
+    await backend.sync({ ...source, messages: [{ id: 'from-ui' }] }, requestID)
+  }
+  expect((await backend.session('ses_root')).native?.messages[0]?.id).toBe('from-ui')
+  backend.invalidate('ses_root')
+  response = () => Response.json({ data: 'invalid', cursor: {} })
+  expect((await backend.session('ses_root')).native?.messages[0]?.id).toBe('from-ui')
+  backend.invalidate('ses_root')
+  response = () => Response.json({ _tag: 'AccessDenied', message: 'Access denied' }, { status: 401 })
+  await expect(backend.session('ses_root')).rejects.toThrow('Access denied')
+  response = () => Response.json({ data: [], cursor: { next: 'duplicate' } })
+  await expect(backend.session('ses_root')).rejects.toThrow('repeated a message cursor')
+  expect(requests).toBe(2)
+})
 
 test('Desktop model-tool reads request a fresh authenticated capture rather than dirty cached history', async () => {
   const { backend, source } = await fixture()

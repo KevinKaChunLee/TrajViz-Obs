@@ -208,13 +208,13 @@ Use `/obs dashboard port` to see the effective default or `/obs dashboard port 7
 
 OpenCode 2 Desktop and the TUI read full history from their connected server. Headless tool calls discover OpenCode's local service; custom servers can set `serverUrl` to a loopback URL on that server's host and `serverPasswordEnv` (default `OPENCODE_PASSWORD`). Set the named password variable in that server's launch environment. History before compaction is retained. Forks remain separate runs; confirmed subagent sessions appear in the parent trajectory.
 
-Live captures are limited to 32 MiB and 64 sessions in one family. For larger inputs, export the session and use `--session /path/to/export.json`.
+Live captures are limited to 32 MiB and 64 sessions in one family. OpenCode 2 supports up to 32 levels of nested agents. For larger inputs, export the session and use `--session /path/to/export.json`.
 
 Usage telemetry is on by default and respects saved opt-outs. Run `/obs disable_telemetry` to stop recording and pause uploads, or `/obs enable_telemetry` to turn it back on, in Desktop or the terminal. The preference persists in the 1.x host’s state directory or the connected 2.x server. The collector defaults to `127.0.0.1:8765`. After enabling, reopen any existing dashboards to include browser interactions.
 
 On 1.x Desktop, configure the collector in the app’s launch environment. In the terminal or 2.x Desktop, use `/obs telemetry` to check delivery or `/obs telemetry_destination` to see the collector. `/obs telemetry_destination https://telemetry.example.com` changes it immediately on the 1.x terminal machine or 2.x server and adds `/v1/events` automatically. `default` restores the launch setting or the loopback collector. For authenticated delivery, set `TRAJVIZ_OBS_TELEMETRY_TOKEN` and the full `/v1/events` URL in `TRAJVIZ_OBS_TELEMETRY_URL` in that host’s launch environment. Obs uses that token only for this exact endpoint, including when a client specifies `--use-launch-token`. [Telemetry setup](https://github.com/rshu/TrajViz-Obs/blob/main/telemetry/README.md#plugin-configuration)
 
-OpenCode 1 reports the terminal or Desktop version when available. OpenCode 2 clients on a shared server use its installation ID and report its version when available.
+OpenCode 1 reports the terminal or Desktop server version when available. OpenCode 2 clients on a shared server use its installation ID and version. The first upload can omit the version while the collector confirms support.
 
 On OpenCode 2, for the experimental **Captured components**, [enable local capture on the server before launch](../PROMPT_CAPTURE.md), complete a response, then run `/obs dashboard` and select **Captured components**. TUI and Desktop use the same read-only, current-session view. Capture is off by default and separate from usage telemetry. These private sidecars are excluded from exports and do not populate the built-in **Prompt Evolution** tab; native prompt evidence already in an ordinary trajectory can be exported.
 

@@ -221,7 +221,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
       const window = source.argv.indexOf('--window')
       if (window >= 0) args.push('--window', source.argv[window + 1]!)
       const labels = path.join(source.artifacts, 'labels.json')
-      if (await exists(labels)) args.push('--labels', labels)
+      if (await exists(labels)) args.push('--cached-labels', labels)
       for (const name of ['dark', 'inline-plotly']) if (flags[name]) args.push(`--${name}`)
       const html = flag(flags.html)
       if (html !== undefined) {
@@ -243,9 +243,10 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     const server = await backend.serve(sub, args, signal, target)
     const stop = `/obs ${sub} stop${sub === 'dashboard' && selector ? ` ${quoteOption('session', selector)}${captureSessionID === undefined ? '' : ` ${quoteOption('session-id', captureSessionID)}`}` : ''}`
     const forwarding = backend.isV1 ? '' : ' For a remote server, forward this localhost port to your machine.'
+    const labelsNote = server.labels_preloaded === false ? '\nCached labels could not load. Run /obs label again or upload a valid file in the Labels tab.' : ''
     const warning = server.preloaded === false ? '\nSession preload was unavailable. Upload an /obs bundle in the dashboard.' : ''
     return {
-      text: `${sub === 'dashboard' ? 'Session' : 'Converge'} dashboard: ${server.url}${warning}\n${stop} closes it.${forwarding}`,
+      text: `${sub === 'dashboard' ? 'Session' : 'Converge'} dashboard: ${server.url}${warning}${labelsNote}\n${stop} closes it.${forwarding}`,
       url: server.url, preloaded: server.preloaded, sessionID: target,
     }
   }
@@ -290,7 +291,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
   }
   if (sub === 'doctor') {
     const doc = await run<Doc>(['doctor', '--cwd', backend.ctx.location.directory], 120_000)
-    const host = backend.isV1 ? `OpenCode ${backend.ctx.app.version} terminal` : 'OpenCode 2.2.2 plugin contract'
+    const host = `OpenCode ${backend.ctx.app.version}${backend.isV1 ? ' terminal' : ''}`
     return { text: `obs doctor\n${json(doc)}\nModel mode: ${backend.options.llm ?? (backend.isV1 ? 'off' : 'session')}; ${host}`, data: doc }
   }
   return { text: 'Unknown command. /obs help lists the supported commands.' }

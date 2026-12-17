@@ -131,6 +131,30 @@ def test_view_payload_inline_json_and_size_cap(fixture_run, tmp_artifacts, monke
     assert set(p["inline"]) == {"table"} and p["bytes"] > 100
 
 
+@pytest.mark.parametrize("view_id", ["steps", "workflow", "token_usage", "context_pressure"])
+def test_mcp_rows_page_before_the_file_size_cap(run_cli, tmp_path, tmp_artifacts, view_id):
+    session = make_session(tmp_path, steps=700 if view_id == "workflow" else 40, agents=1)
+    code, payload = run_cli(["view", "--transcript", str(session), "--artifacts", str(tmp_artifacts),
+                             view_id, "--json-rows", "--limit", "5", "--offset", "2"])
+    assert code == 0
+    saved = json.loads(Path(payload["path"]).read_text())
+    rows = views_cmd._rows(view_id, saved["data"])
+    assert payload["rows_total"] == len(rows) > 7
+    assert payload["inline"]["data"] == rows[2:7]
+    if view_id == "workflow":
+        assert payload["bytes"] > views_cmd.INLINE_JSON_BYTES
+        assert payload["inline"]["data"] == saved["data"]["steps"][2:7]
+
+
+def test_mcp_json_pages_never_split_a_row(monkeypatch):
+    first = {"message": "测试"}
+    rows = [first, {"message": "x" * 100}, {"message": "later"}]
+    monkeypatch.setattr(views_cmd, "INLINE_STDOUT_BYTES", len(json.dumps([first])))
+    assert views_cmd._json_page(rows, 3, 0) == [first]
+    assert views_cmd._json_page(rows, 3, 1) == []
+    assert views_cmd._json_page(rows, 3, 2) == rows[-1:]
+
+
 def test_view_payload_applies_options(synthetic_run, tmp_artifacts):
     opts = coerce_options("context_pressure", {"agent": "main", "window_limit": "1000"}, synthetic_run)
     p = view_payload(synthetic_run, "context_pressure", opts, limit=25, offset=0, out_dir=tmp_artifacts, inline_json=True)

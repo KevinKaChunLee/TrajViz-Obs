@@ -1,7 +1,7 @@
 import type { LocationRef, OpenCodeClient, PluginInfo } from '@opencode/client'
 import manifest from '../package.json' with { type: 'json' }
 import { Obs } from './rpc.js'
-import type { LocalUpdateResult } from '../../shared/local-update.js'
+import type { LocalUpdateResult } from './shared/local-update.js'
 import { errorMessage, safeText } from './tui-model.js'
 
 type Confirmation = { title: string; message: string }

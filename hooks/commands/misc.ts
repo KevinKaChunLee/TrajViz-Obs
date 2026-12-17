@@ -2,7 +2,7 @@ import type { CommandRunResult, EngineInterface, PluginOptions } from 'claude-co
 import { passArgs } from '../lib/args'
 import { BridgeError, NO_ENV_TEXT, runBridge } from '../lib/bridge'
 import { clip } from '../lib/format'
-import { ensureEnv, ensureExtra, forgetRuntimeCheck, needsSetup, readEnvState, trajvizSource, type EnvState, type Extra } from '../lib/python'
+import { ensureEnv, forgetRuntimeCheck, needsSetup, readEnvState, trajvizSource, type EnvState, type Extra } from '../lib/python'
 import { BUSY_STALE_MS, BUSY_TEXT, FIRST_RUN_TOAST, ensureReady, sessionArgv } from '../lib/snapshot'
 import { claimRefresh, releaseRefresh } from '../lib/state'
 import { publicationGeneration } from '../lib/publication'
@@ -137,8 +137,8 @@ export function setupText(state: EnvState, source: string): string {
 
 /**
  * `setup [--extras all|none|charts,app] [--source S]`: the environment built
- * when missing (or built from another source than `S`, the config's when
- * not given), then each extra installed when not yet, under the refresh
+ * once with all requested extras if the configured source or requirements
+ * differ from the installed generation. Setup runs under the refresh
  * lock as a first run holds it; progress on the status line, the first run
  * announced by its toast. No ask: the person asked. A `--source` other than
  * the config's is named, since the next `/obs` rebuilds from the config's.
@@ -159,9 +159,7 @@ async function setup($: EngineInterface, ctx: CommandContext): Promise<string> {
   try {
     forgetRuntimeCheck()
     if ((await readEnvState($)) === null) $.ui.toast(FIRST_RUN_TOAST)
-    let state = await ensureEnv($, options, report)
-    for (const extra of extras) await ensureExtra($, options, extra, report)
-    state = (await readEnvState($)) ?? state
+    const state = await ensureEnv($, options, report, extras)
     const text = setupText(state, source)
     const configured = trajvizSource(ctx.options)
     return source === configured ? text : `${text}\ntrajvizSource in /config is still ${configured}: the next /obs rebuilds from it unless you set it to ${source} there.`

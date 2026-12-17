@@ -96,6 +96,65 @@ def test_preview_and_single_instruction_only_after_fork(run_cli, checkout, comma
     assert run_cli([*argv, "--fork-id", "repeated"])[0] == 1
 
 
+def test_failed_checkout_releases_empty_reservation(run_cli, checkout, command, monkeypatch):
+    from trajviz_obs import issue_commands
+    from trajviz_obs.errors import BridgeError
+
+    argv = approval(run_cli, command)
+    original = issue_commands._git
+
+    def fail(directory, *args):
+        if args[:2] == ("worktree", "add"):
+            raise BridgeError("auto_fix", "Checkout failed.")
+        return original(directory, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(issue_commands, "_git", fail)
+        code, result = run_cli(argv)
+        assert code == 1 and "No copy was kept" in result["error"]["message"]
+    assert run_cli(argv)[1]["needs_fork"]
+
+
+def test_failed_claude_fork_releases_worktree_and_allows_same_approval(run_cli, checkout, command, monkeypatch):
+    from trajviz_obs import claude_fork
+    from trajviz_obs.errors import BridgeError
+
+    argv = approval(run_cli, [*command, "--host", "claude"])
+    before = git(checkout, "worktree", "list", "--porcelain")
+
+    def fail(*args, **kwargs):
+        raise BridgeError("auto_fix", "Fork failed.")
+
+    monkeypatch.setattr(claude_fork, "fork_session", fail)
+    code, result = run_cli(argv)
+    assert code == 1 and "Fork failed. No copy was kept." in result["error"]["message"]
+    assert git(checkout, "worktree", "list", "--porcelain") == before
+    assert not (checkout.parent / ".codex" / "worktrees" / f"obs-{argv[-1]}").exists()
+    monkeypatch.setattr(claude_fork, "fork_session", lambda *a, **kw: "new-child")
+    code, result = run_cli(argv)
+    assert code == 0 and result["fork_id"] == "new-child", result
+    assert run_cli(argv)[0] == 1
+
+
+@pytest.mark.parametrize("filename", ["AGENTS.md", "ignored", "untracked"])
+def test_failed_claude_fork_preserves_changed_worktree(run_cli, checkout, command, monkeypatch, filename):
+    from trajviz_obs import claude_fork
+
+    (checkout / ".git/info/exclude").write_text("ignored\n")
+    argv = approval(run_cli, [*command, "--host", "claude"])
+    tree = checkout.parent / ".codex" / "worktrees" / f"obs-{argv[-1]}" / checkout.name
+
+    def fail(transcript, session_id, directory, **kwargs):
+        (directory / filename).write_text("keep me")
+        raise OSError("Fork failed.")
+
+    monkeypatch.setattr(claude_fork, "fork_session", fail)
+    code, result = run_cli(argv)
+    assert code == 1 and str(tree) in result["error"]["message"]
+    assert (tree / filename).read_text() == "keep me"
+    assert run_cli(argv)[0] == 1
+
+
 def test_baseline_failure_never_retries_or_overwrites_a_file(run_cli, checkout, command):
     argv = approval(run_cli, command)
     _, plan = run_cli(argv)

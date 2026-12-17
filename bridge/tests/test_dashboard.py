@@ -560,6 +560,28 @@ def test_incompatible_cached_labels_show_notice_and_clear_on_another_trajectory(
     assert path.read_bytes() == before
 
 
+@pytest.mark.parametrize("content", [b"{", b"{}", b"\xff", b'{"steps":[null]}', None])
+def test_unreadable_cached_labels_do_not_block_or_leak_into_dashboard(
+        fixture_session, tmp_path, run_cli, monkeypatch, content):
+    from trajviz_obs import dashboard_cmd
+
+    labels = tmp_path / "labels.json"
+    if content is not None:
+        labels.write_bytes(content)
+    allowed = []
+
+    def launch(_app, **options):
+        allowed.extend(options["allowed_paths"])
+        return None, "http://127.0.0.1:1234/", None
+
+    monkeypatch.setattr(gradio.Blocks, "launch", launch)
+    monkeypatch.setattr(dashboard_cmd, "_wait_for_shutdown", lambda **_: None)
+    code, out = run_cli(["dashboard", "--transcript", str(fixture_session), "--cached-labels", str(labels)])
+    assert code == 0 and out["url"] and out["labels_preloaded"] is False
+    assert allowed == [str(fixture_session)] and not gradio.utils.is_static_file(str(labels))
+    assert (labels.read_bytes() if labels.exists() else None) == content
+
+
 def test_dashboard_rejects_invalid_label_sidecar_before_launch(fixture_session, tmp_path, run_cli):
     labels = tmp_path / "invalid.json"
     labels.write_text("{}", encoding="utf-8")

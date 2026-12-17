@@ -1,5 +1,5 @@
 import type { CommandRunResult, EngineInterface, PluginOptions } from 'claude-code'
-import { analyzeSelection } from '../lib/args'
+import { analyzeSelection, valueArgv } from '../lib/args'
 import { runBridge, spawnBridge } from '../lib/bridge'
 import { ASK_ABOVE, SESSION_DELAY_TEXT, confirmCalls, planLine, resolveModel, runPlan, usageLine, type Feature, type PromptPlan } from '../lib/llm'
 import { artifactsDir } from '../lib/paths'
@@ -8,7 +8,7 @@ import { readFlags } from '../lib/state'
 import { markOutcome, type OutcomeTracker } from '../lib/telemetry'
 import { outFlag, outputError } from './exports'
 import type { CommandContext } from './index'
-import { EMPTY_TEXT, captureSessionSpec, observedError, sessionSpec, SESSION_USAGE } from './overview'
+import { EMPTY_TEXT, captureSessionSpec, observedError, sessionSpec } from './overview'
 
 /** Planning loads the session and builds the prompts; applying may write a sidecar and its views. */
 const PROMPT_TIMEOUT_MS = 120_000
@@ -38,7 +38,7 @@ type Request = { feature: Feature; spec: string | undefined; captureSessionId?: 
 /**
  * `analyze [question] [--session S]` read off the raw text after the
  * subcommand, so apostrophes survive (the tokenizer opens a quote on one).
- * `--session S` (or `--session=S`) anywhere in it is lifted out.
+ * Only unquoted selectors before `--` are lifted out, matching selectionError.
  */
 export function analyzeArgs(args: string): { question: string | undefined; session: string | undefined; captureSessionId?: string } {
   return analyzeSelection(args)
@@ -96,8 +96,7 @@ function parseRequest(ctx: CommandContext, interactive: boolean): Request | stri
   switch (ctx.parsed.sub) {
     case 'analyze': {
       const a = analyzeArgs(ctx.args)
-      if (/(^|\s)--?session(?=\s|=|$)/.test(ctx.args) && !a.session) return SESSION_USAGE
-      return { feature: 'analyze', spec: a.session ?? spec, captureSessionId: a.captureSessionId, argv: a.question ? ['--question', a.question] : [] }
+      return { feature: 'analyze', spec: a.session, captureSessionId: a.captureSessionId, argv: a.question ? valueArgv('question', a.question) : [] }
     }
     case 'fixes': {
       const limit = wholeFlag(ctx, 'limit', 1, FIXES_CAP)

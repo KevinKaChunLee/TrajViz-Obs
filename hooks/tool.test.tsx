@@ -169,14 +169,38 @@ test('what: "brief" answers the bridge brief of the current session', async ($, 
   expect(bridgeCalls(ran)).toEqual([['brief', ...SESSION_ARGV]])
 })
 
-test('what: "view" over 64 KB answers the path, not the data', async ($, on) => {
+test('a large workflow answers the requested page and the path of the full view', async ($, on) => {
+  const path = `${ARTIFACTS}/views/workflow.json`
+  const view = { ...VIEW, id: 'workflow' }
+  const data = Array.from({ length: 5 }, (_, step) => ({ step }))
+  const { ran } = host(on, { view: json({ view, path, bytes: 750_000, rows_total: 311, inline: { data } }) })
+  await start($)
+  const r = await callObs($, { what: 'view', view: 'workflow', limit: 5 })
+  expect(JSON.parse(r.result ?? '')).toEqual({ view, rows_total: 311, data, path })
+  expect(bridgeCalls(ran)).toEqual([['view', ...SESSION_ARGV, 'workflow', '--limit', '5', '--json-rows']])
+})
+
+test('the largest fitting prefix of a large page includes whole rows and evidence metadata', async ($, on) => {
   const path = `${ARTIFACTS}/views/steps.json`
-  const { ran } = host(on, { view: json({ view: VIEW, path, bytes: 65_537, rows_total: 311, inline: { data: [{ step: 1 }] } }) })
+  const data = Array.from({ length: 5 }, (_, step) => ({ step, text: '界'.repeat(7000) }))
+  const availability = { status: 'partial' }
+  host(on, { view: json({ view: VIEW, path, bytes: 110_000, rows_total: 5, availability, inline: { data } }) })
+  await start($)
+  const r = await callObs($, { what: 'view', view: 'steps', limit: 5 })
+  expect(JSON.parse(r.result ?? '')).toEqual({ view: VIEW, rows_total: 5, data: data.slice(0, 3), path, availability })
+})
+
+test('an oversized first row cannot masquerade as an empty view', async ($, on) => {
+  const path = `${ARTIFACTS}/views/steps.json`
+  const bridge = { view: json({ view: VIEW, path, bytes: 350_000, rows_total: 11, inline: { data: [] } }) }
+  host(on, bridge)
   await start($)
   const r = await callObs($, { what: 'view', view: 'steps' })
   expect(r.result).toContain(path)
-  expect(r.result).not.toContain('"step"')
-  expect(bridgeCalls(ran)).toEqual([['view', ...SESSION_ARGV, 'steps', '--limit', '25', '--json']])
+  expect(r.result).toContain('full response exceeds')
+  bridge.view = json({ view: VIEW, path, bytes: 170, rows_total: 0, inline: { data: [] } })
+  const empty = await callObs($, { what: 'view', view: 'steps' })
+  expect(JSON.parse(empty.result ?? '').data).toEqual([])
 })
 
 test('what: "view" at most 64 KB inlines the top rows of its data and names the path', async ($, on) => {
@@ -187,7 +211,7 @@ test('what: "view" at most 64 KB inlines the top rows of its data and names the 
   const r = await callObs($, { what: 'view', view: 'steps', options: { agent: 'main', top: 5 }, limit: 2 })
   expect(JSON.parse(r.result ?? '')).toEqual({ view: VIEW, rows_total: 3, data: data.slice(0, 2), path })
   expect(bridgeCalls(ran)).toEqual([
-    ['view', ...SESSION_ARGV, 'steps', '--option', 'agent=main', '--option', 'top=5', '--limit', '2', '--json'],
+    ['view', ...SESSION_ARGV, 'steps', '--option', 'agent=main', '--option', 'top=5', '--limit', '2', '--json-rows'],
   ])
 })
 

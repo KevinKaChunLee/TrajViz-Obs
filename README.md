@@ -18,7 +18,7 @@ Install [uv](https://docs.astral.sh/uv/) or **Python 3.11+ with `venv` and `pip`
 
 ### Claude Code
 
-In Claude Code with [mods](https://code.claude.com/docs/en/plugins/mods/overview) and process execution enabled, run the following command. Tested on **2.1.311**.
+In Claude Code with [mods](https://code.claude.com/docs/en/plugins/mods/overview) and process execution enabled, run the following command. Tested on **2.1.345**.
 
 ```text
 /plugin install trajviz-obs --marketplace rshu/TrajViz-Obs

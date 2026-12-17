@@ -297,6 +297,22 @@ describe('Desktop command coordination', () => {
     } finally { ui.dispose() }
   })
 
+  test('dashboard stop follows the selected owner without reading or syncing its history', async () => {
+    const { ui } = controller(), h = connection()
+    try {
+      ui.view(h.origin).selected = { id: 'ses_other' }
+      const args = ui.follow(h.origin, 'dashboard stop')
+      expect(args).toContain('ses_other')
+      h.client.session.get.mockRejectedValue(new Error('Session no longer available'))
+      await ui.start(h.origin, args).done
+      expect(h.rpc.start.mock.calls[0]?.[0]).toMatchObject({ sessionID: h.origin.id, args })
+      expect(h.client.session.get).not.toHaveBeenCalled()
+      expect(h.messages).not.toHaveBeenCalled()
+      expect(h.rpc.sync).not.toHaveBeenCalled()
+      expect(ui.target(h.origin)).toEqual({ id: 'ses_other' })
+    } finally { ui.dispose() }
+  })
+
   test('following a saved capture preserves explicit selectors and leaves setup commands sessionless', async () => {
     const h = connection(), { ui } = controller()
     h.rpc.resolve.mockResolvedValueOnce({ sessionID: 'capture_A', path: '/server/capture.json' })
@@ -304,8 +320,24 @@ describe('Desktop command coordination', () => {
     try {
       await ui.start(h.origin, 'overview --session /server/capture.json --session-id A').done
       expect(ui.follow(h.origin, 'issues')).toContain('--session-id')
+      expect(ui.follow(h.origin, 'analyze -- --session')).toMatch(/^analyze --session .* --session-id .* -- --session$/)
       for (const args of ['help', 'setup --extras app', 'doctor', 'schemas /server/schemas', 'sessions 20', 'watch off', 'statusline on', 'cancel']) expect(ui.follow(h.origin, args)).toBe(args)
       for (const args of ['issues --session ses_other', "analyze what's missing --session ses_other", 'overview --session /server/capture.json --session-id B']) expect(ui.follow(h.origin, args)).toBe(args)
+    } finally { ui.dispose() }
+  })
+
+  test('the saved-session pane routes report without capture and auto_fix to the current session', async () => {
+    const h = connection(), { ui } = controller()
+    ui.view(h.origin).selected = { id: 'capture_A', selector: '/server/capture.json', captureSessionID: 'A' }
+    try {
+      for (const sub of ['report', 'auto_fix']) {
+        const args = ui.follow(h.origin, sub)
+        expect(args).toBe(sub)
+        await ui.start(h.origin, args).done
+        expect(h.rpc.start.mock.calls.at(-1)?.[0]).toMatchObject({ sessionID: h.origin.id, args })
+        expect(h.rpc.sync).toHaveBeenCalledTimes(sub === 'report' ? 0 : 1)
+      }
+      expect(h.rpc.resolve).not.toHaveBeenCalled()
     } finally { ui.dispose() }
   })
 

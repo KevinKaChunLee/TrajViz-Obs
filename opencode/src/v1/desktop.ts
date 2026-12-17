@@ -6,6 +6,7 @@ import { Backend } from '../backend.js'
 import { record } from '../collect.js'
 import { runCommand } from '../commands.js'
 import type { CommandResult } from '../rpc.js'
+import { telemetryAgentVersion } from '../shared/telemetry-version.js'
 import { commandUsageOutcome, createUsageReporter, type UsageOutcome } from '../telemetry.js'
 import { duration, percent } from '../tui-model.js'
 import { usageFeature } from '../usage-features.js'
@@ -23,13 +24,24 @@ const help = [
 ].join('\n')
 const commands = new Set(['', 'overview', 'help', 'issue_export', 'dashboard', 'dashboard stop', 'telemetry', 'enable_telemetry', 'disable_telemetry'])
 
-async function desktopVersion() {
-  // The legacy plugin SDK has no app.version. A saved session can predate the running app.
+async function desktopVersion(client: PluginInput['client']) {
+  // Desktop runs plugins in its Bun sidecar. The 1.x plugin SDK has no app.version
+  // or global.health binding, so reuse its authenticated transport for this route.
+  try {
+    const transport = record(record(client)._client)
+    if (typeof transport.get === 'function') {
+      const response = await transport.get({ url: '/global/health', signal: AbortSignal.timeout(1000) })
+      const health = record(response?.data)
+      const version = telemetryAgentVersion(health.version)
+      if (health.healthy === true && version) return version
+    }
+  } catch { /* Older servers may lack the health endpoint. */ }
+  // Electron can provide app metadata directly. Never infer it from a saved session.
   const resources = 'resourcesPath' in process ? process.resourcesPath : undefined
   if (typeof resources === 'string') {
     try {
       const pkg = record(JSON.parse(await readFile(path.join(resources, 'app.asar', 'package.json'), 'utf8')))
-      if (pkg.name === '@opencode-ai/desktop' && typeof pkg.version === 'string') return pkg.version
+      if (pkg.name === '@opencode-ai/desktop') return telemetryAgentVersion(pkg.version) ?? ''
     } catch { /* Unpackaged hosts may lack Electron metadata. */ }
   }
   return ''
@@ -82,7 +94,7 @@ function display(result: CommandResult, args: string) {
 const desktop: Plugin = async input => {
   // The same opencode.json may also be used by the TUI. Leave its local /obs alone.
   if (process.env.OPENCODE_CLIENT !== 'desktop') return {}
-  const version = await desktopVersion()
+  const version = await desktopVersion(input.client)
   const backend = new Backend({
     app: { version }, location: { directory: input.directory },
     capture: (id, signal) => capture(input, id, signal),
@@ -114,7 +126,8 @@ const desktop: Plugin = async input => {
       if (args !== 'help') {
         try {
           backend.invalidate(request.sessionID)
-          const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(180_000)])
+          // Allow the 10-minute cold bootstrap, interpreter probes and dashboard startup.
+          const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(15 * 60_000)])
           const result = await backend.withSources(false, () =>
             runCommand(backend, { sessionID: request.sessionID, args, runID: randomUUID() }, signal))
           outcome = commandUsageOutcome(result)

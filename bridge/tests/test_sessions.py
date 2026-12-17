@@ -17,6 +17,19 @@ def test_slug_replaces_every_non_alnum():
     assert project_slug("/Users/me/My Proj.x_y") == "-Users-me-My-Proj-x-y"
 
 
+def test_long_project_slug_matches_claude_code_for_session_lookup_and_forks(tmp_path):
+    assert project_slug("a" * 200) == "a" * 200
+    assert project_slug("project" * 30) == "project" * 28 + "proj-4ezw80"
+    cwd = "e\u0301/🗂" + "z" * 197
+    slug = "----" + "z" * 196 + "-v8tm1b"
+    assert project_slug(cwd) == slug
+    project = tmp_path / "projects" / slug
+    project.mkdir(parents=True)
+    source = project / f"{AAA1}.jsonl"
+    source.write_text("{}\n")
+    assert resolve_session(AAA1, cwd=cwd, config_dir=tmp_path).path == str(source)
+
+
 def test_cache_root_prefers_xdg_then_home_then_localappdata():
     assert paths.cache_root({"XDG_CACHE_HOME": "/xdg", "HOME": "/h"}) == Path("/xdg")
     assert paths.cache_root({"HOME": "/h"}) == Path("/h/.cache")

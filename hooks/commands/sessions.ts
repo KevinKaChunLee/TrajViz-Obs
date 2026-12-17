@@ -49,9 +49,9 @@ export async function sessions($: EngineInterface, ctx: CommandContext): Promise
   const n = ctx.parsed.positional[0]
   const limit = n === undefined ? undefined : /^\d+$/.test(n) ? Number(n) : 0
   if (ctx.parsed.positional.length > 1 || (limit !== undefined && (limit < 1 || limit > MAX_LIMIT))) return { text: markOutcome(ctx.telemetry, 'rejected', SESSIONS_USAGE) }
+  const spec = sessionSpec(ctx)
   try {
     await ensureReady($, ctx.options)
-    const spec = sessionSpec(ctx)
     if (spec) {
       const transcript = await resolveTranscript($, spec)
       const doc = await runBridge<{ text: string }>($, ['capture-sessions', '--transcript', transcript.path, '--limit', String(limit ?? 20)], { timeoutMs: SESSIONS_TIMEOUT_MS })
@@ -63,6 +63,6 @@ export async function sessions($: EngineInterface, ctx: CommandContext): Promise
     const text = sessionsTable(doc, await $.session.id())
     return { text: doc.sessions.length === 0 ? markOutcome(ctx.telemetry, 'empty', text) : text }
   } catch (e) {
-    return { text: observedError(ctx.telemetry, e) }
+    return { text: observedError(ctx.telemetry, e, spec) }
   }
 }

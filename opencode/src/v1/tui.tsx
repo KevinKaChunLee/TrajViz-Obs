@@ -49,7 +49,7 @@ const plugin: TuiPluginModule = {
         api.kv.set('obs.' + name, value)
         if (name === 'watch') setWatch(value)
         else setStatus(value)
-        if (value) scheduleRefresh(currentSession(api), 0)
+        if (value) scheduleRefresh(currentSession(api), 'initial', 0)
       }
       return name === 'watch' ? watch() : status()
     }
@@ -150,7 +150,7 @@ const plugin: TuiPluginModule = {
       session_prompt_right: (_ctx, props) => {
         // Opening a saved session need not emit session.idle. A fast initial
         // turn can also finish before the terminal switches away from home.
-        createEffect(on(() => props.session_id, id => scheduleRefresh(id)))
+        createEffect(on(() => props.session_id, id => scheduleRefresh(id, 'initial')))
         return <Show when={status() && selected(props.session_id)}>
           {snapshot => <text fg={theme().primary}>{statusText(snapshot())}</text>}
         </Show>
@@ -158,14 +158,16 @@ const plugin: TuiPluginModule = {
     } })
     let refresh: ReturnType<typeof setTimeout> | undefined
     const invalidated = api.event.on('message.updated', e => host?.backend.invalidate(e.properties.info.sessionID))
-    const idle = api.event.on('session.idle', e => scheduleRefresh(e.properties.sessionID))
-    function scheduleRefresh(id: string, delay = 500) {
-      const visible = () => !signal.aborted && watch() && id !== 'home' && id === currentSession(api) && (pane() === id || status())
+    const idle = api.event.on('session.idle', e => scheduleRefresh(e.properties.sessionID, 'idle'))
+    function scheduleRefresh(id: string, reason: 'initial' | 'idle', delay = 500) {
+      // Pausing live updates still allows the status line to load once for each session.
+      const visible = () => !signal.aborted && id !== 'home' && id === currentSession(api)
+        && (watch() ? pane() === id || status() : reason === 'initial' && status())
       if (!visible()) return
       clearTimeout(refresh)
       refresh = setTimeout(async () => {
         if (!visible()) return
-        if (host?.busy) return scheduleRefresh(id)
+        if (host?.busy) return scheduleRefresh(id, reason)
         try {
           const backend = controller().backend
           backend.invalidate(id)

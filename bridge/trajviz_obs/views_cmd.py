@@ -3,7 +3,8 @@
 ``view`` always writes the full view to ``<out_dir>/<id>.json`` (the layout :func:`agent_trajviz.export_json`
 writes) and prints only a page of it: a markdown table for table and summary views, text sparklines or bars
 for the charts that have them, else the chart's rows as a table; with ``--json``, the data itself when the file
-is at most :data:`INLINE_JSON_BYTES`. A page is at most ``MAX_LIMIT`` rows, and the inline part takes at most
+is at most :data:`INLINE_JSON_BYTES`. The MCP tool uses ``--json-rows`` to page even very large views before
+applying the size limit. A page is at most ``MAX_LIMIT`` rows, and the inline part takes at most
 :data:`INLINE_STDOUT_BYTES` on stdout: a longer page is cut, with a last line naming how many rows were cut.
 """
 
@@ -234,8 +235,20 @@ def _fit(render: Callable[[int], str], items: int, *, limit: int, offset: int, u
     return cut(low)
 
 
+def _json_page(rows: list[dict], limit: int, offset: int) -> list[dict]:
+    """Complete rows that fit the CLI's JSON encoding, with room for brackets and separators."""
+    page: list[dict] = []
+    remaining = INLINE_STDOUT_BYTES - 2
+    for row in rows[offset:offset + limit]:
+        remaining -= _stdout_bytes(row) + (2 if page else 0)
+        if remaining < 0:
+            break
+        page.append(row)
+    return page
+
+
 def view_payload(run: Trajectory, view_id: str, options: dict, *, limit: int, offset: int, out_dir: Path,
-                 inline_json: bool) -> dict:
+                 inline_json: bool, json_rows: bool = False) -> dict:
     """One view (*options* already coerced): written whole to ``out_dir/<id>.json``, a page of it inline (at most
     :data:`INLINE_STDOUT_BYTES` on stdout)."""
     _options_help(view_id)
@@ -250,8 +263,10 @@ def view_payload(run: Trajectory, view_id: str, options: dict, *, limit: int, of
     size = _write_json(path, view.to_dict())
     rows = _rows(view_id, view.data)
     paging = {"limit": limit, "offset": offset, "path": path}
-    if inline_json and size <= INLINE_JSON_BYTES and _stdout_bytes(view.data) <= INLINE_STDOUT_BYTES:
-        inline: dict[str, Any] = {"data": view.data}
+    if json_rows:
+        inline: dict[str, Any] = {"data": _json_page(rows, limit, offset)}
+    elif inline_json and size <= INLINE_JSON_BYTES and _stdout_bytes(view.data) <= INLINE_STDOUT_BYTES:
+        inline = {"data": view.data}
     elif view.kind == "chart" and view_id in _SPARKS:
         group, fields = _SPARKS[view_id]
         labels = {}
@@ -365,8 +380,10 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--limit", type=page_limit, default=25,
                    help=f"Rows drawn inline (default: 25, at most {MAX_LIMIT}; --offset pages on).")
     p.add_argument("--offset", type=_offset, default=0, help="First row drawn inline (default: 0).")
-    p.add_argument("--json", action="store_true",
-                   help="The view's data inline when its file is at most 256 KB (and it fits in 200 KB on stdout).")
+    output = p.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true",
+                        help="The view's data inline when its file is at most 256 KB (and it fits in 200 KB on stdout).")
+    output.add_argument("--json-rows", action="store_true", help=argparse.SUPPRESS)
 
     p = sub.add_parser("json", help="Export view data and a reloadable TrajViz trajectory.")
     _session_args(p)
@@ -412,7 +429,8 @@ def _view(args: argparse.Namespace) -> dict:
             if output.is_relative_to(args.request_capture_root.resolve()):
                 raise BridgeError("request_capture_scope", "View output must be outside the private capture root.")
     return view_payload(run, args.view_id, coerce_options(args.view_id, raw, run), limit=args.limit,
-                        offset=args.offset, out_dir=_artifacts(args) / "views", inline_json=args.json)
+                        offset=args.offset, out_dir=_artifacts(args) / "views", inline_json=args.json,
+                        json_rows=args.json_rows)
 
 
 @register("json")

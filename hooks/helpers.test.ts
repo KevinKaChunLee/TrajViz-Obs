@@ -90,6 +90,9 @@ test('render sanitation preserves action identity and source text instead of cha
 
 test('slug, formats, sparkline', () => {
   expect(projectSlug('/Users/me/a.b_c')).toBe('-Users-me-a-b-c')
+  expect(projectSlug('a'.repeat(200))).toBe('a'.repeat(200))
+  expect(projectSlug('project'.repeat(30))).toBe('project'.repeat(28) + 'proj-4ezw80')
+  expect(projectSlug('e\u0301/🗂' + 'z'.repeat(197))).toBe('----' + 'z'.repeat(196) + '-v8tm1b')
   expect(fmtCompact(1234567)).toBe('1.2M')
   expect(fmtPct(null)).toBe('?')
   expect(sparkline([0, 1, null, 8], 4)).toBe('▁▂·█')

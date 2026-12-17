@@ -148,7 +148,7 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
       argv = ['dashboard', '--transcript', typeof flags.html === 'string' ? selected.transcript : selected.liveTranscript ?? selected.transcript]
       if (selected.captureSessionID !== undefined) argv.push(...valueArgv('session-id', selected.captureSessionID))
       const labels = path.join(selected.artifacts, 'labels.json')
-      try { await stat(labels); argv.push('--labels', labels) } catch { /* Labels are optional. */ }
+      try { await stat(labels); argv.push('--cached-labels', labels) } catch { /* Labels are optional. */ }
       for (const flag of ['dark', 'inline-plotly']) if (flags[flag]) argv.push(`--${flag}`)
       if (typeof flags.html === 'string') return written(await run([...argv, ...valueArgv('html', flags.html)]))
       if (selected.liveTranscript) argv.push(...promptExplorerArgs(selected.sessionID))
@@ -160,12 +160,12 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
     const port = dashboardPortValue(flags.port) ?? (sub === 'dashboard' ? (await dashboardPort(backend.options.dashboardPort)).port : 0)
     if (port) argv.push('--port', String(port))
     const server = await backend.serve(key, argv, usage.dashboardArgs(), signal)
-    let note = ''
+    let note = server.labels_preloaded === false ? '\nCached labels could not load. Run /obs label again or upload a valid file in the Labels tab.' : ''
     if (backend.options.openBrowser) {
       const opener = process.platform === 'darwin' ? ['open', server.url] : process.platform === 'win32'
         ? ['rundll32', 'url.dll,FileProtocolHandler', server.url] : ['xdg-open', server.url]
       try { await backend.runtime.execute(opener, signal, 10_000, 16_384, true) }
-      catch { signal.throwIfAborted(); note = '\nThe browser could not be opened automatically. Open the URL above.' }
+      catch { signal.throwIfAborted(); note += '\nThe browser could not be opened automatically. Open the URL above.' }
     }
     return { text: `${sub === 'dashboard' ? 'Session' : 'Comparison'} dashboard: ${server.url}\n/obs ${sub} stop closes it.${note}`, url: server.url,
       ...(dashboardSessionID === undefined ? {} : { dashboardSessionID }) }

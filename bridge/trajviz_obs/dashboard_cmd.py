@@ -407,8 +407,28 @@ def _attach_usage(app: gr.Blocks, usage: DashboardUsage | None, kind: str) -> No
         print(f"Could not attach usage telemetry ({type(exc).__name__}).", file=sys.stderr)
 
 
+def _validated_labels(path: Path, *, cached: bool) -> str | None:
+    """Keep rejected cache files out of Gradio's allowed paths. Explicit inputs stay strict."""
+    import agent_trajviz as tv
+
+    try:
+        if cached and path.is_symlink():
+            return None
+        if not path.is_file():
+            if cached:
+                return None
+            raise BridgeError("not_found", f"No such labels sidecar: {path}", path=str(path))
+        tv.label_views(path)
+        return str(path.resolve(strict=True))
+    except (LoadError, OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        if not cached:
+            raise
+        return None
+
+
 def serve_insight(transcript_path: str | None, port: int | None, *, exit_on_stdin: bool = False,
                   window: int | None = None, labels_path: str | None = None, session_id: str | None = None,
+                  cached_labels: bool = False,
                   display_path: str | None = None, dark: bool = False, inline_plotly: bool = False,
                   usage: DashboardUsage | None = None, prompt_capture_root: Path | None = None,
                   prompt_session_id: str | None = None, prompt_claude_raw: Path | None = None,
@@ -421,6 +441,9 @@ def serve_insight(transcript_path: str | None, port: int | None, *, exit_on_stdi
     """
     _check_port(port)
     dashboard = _dashboard()
+    supplied_labels = labels_path is not None
+    if labels_path is not None:
+        labels_path = _validated_labels(Path(labels_path), cached=cached_labels)
     app = build_preloaded_insight(transcript_path, window=window, labels_path=labels_path,
                                   session_id=session_id, display_path=display_path,
                                   dark=dark, inline_plotly=inline_plotly, prompt_capture_root=prompt_capture_root,
@@ -435,7 +458,7 @@ def serve_insight(transcript_path: str | None, port: int | None, *, exit_on_stdi
                                    allowed_paths=allowed,
                                    **presentation("insight", dashboard.insight_presentation()))
         _announce(url, **({"preloaded": False} if transcript_path is not None and not app._obs_preloaded else {}),
-                  **({"labels_preloaded": app._obs_labels_preloaded} if labels_path is not None else {}))
+                  **({"labels_preloaded": app._obs_labels_preloaded} if supplied_labels else {}))
         _wait_for_shutdown(exit_on_stdin=exit_on_stdin)
     finally:
         try:
@@ -490,7 +513,9 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--ab-study", type=Path, help="A local paired study JSON file or model results directory.")
     p.add_argument("--window", type=_positive_int, default=None, help="The preloaded session's context window.")
     p.add_argument("--session-id", type=capture_session_id, help="The exact session inside a saved OTLP capture.")
-    p.add_argument("--labels", type=Path, default=None, help="A labels sidecar to preload in the live dashboard.")
+    labels = p.add_mutually_exclusive_group()
+    labels.add_argument("--labels", type=Path, help="A labels sidecar to preload in the live dashboard.")
+    labels.add_argument("--cached-labels", type=Path, help=argparse.SUPPRESS)
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--port", type=_port, default=None, help=port_help)
     mode.add_argument("--html", type=Path, metavar="PATH", help="Write a standalone HTML snapshot and exit.")
@@ -526,7 +551,7 @@ def _serve_dashboard(args: argparse.Namespace) -> dict | None:
     if args.transcript is None:
         if study is None:
             raise BridgeError("invalid_dashboard_options", "Provide --transcript or --ab-study.")
-        if any(value is not None for value in (args.html, args.labels, args.window, args.session_id,
+        if any(value is not None for value in (args.html, args.labels, args.cached_labels, args.window, args.session_id,
                 args.prompt_capture_root, args.prompt_session_id, args.prompt_claude_raw, args.prompt_live_source,
                 args.request_capture_root, args.request_session_id)):
             raise BridgeError("invalid_dashboard_options", "The selected trajectory options require --transcript.")
@@ -548,17 +573,12 @@ def _serve_dashboard(args: argparse.Namespace) -> dict | None:
     except LoadError as exc:
         if args.html is not None or args.session_id is not None or exc.code != "ambiguous_session":
             raise
-    labels = args.labels.resolve() if args.labels is not None else None
-    if labels is not None and args.html is None:
-        if not labels.is_file():
-            raise BridgeError("not_found", f"No such labels sidecar: {labels}", path=str(labels))
-        import agent_trajviz as tv
-
-        tv.label_views(labels)  # Surface invalid sidecars before announcing a running dashboard.
+    labels = args.labels or args.cached_labels
     if args.html is not None:
         return _write_html(run, path, args.html.expanduser().absolute(), labels=labels, dark=args.dark)
     serve_insight(str(path), args.port, exit_on_stdin=args.exit_on_stdin,
                   window=args.window, labels_path=str(labels) if labels is not None else None,
+                  cached_labels=args.cached_labels is not None,
                   session_id=args.session_id, dark=args.dark, inline_plotly=args.inline_plotly, usage=usage,
                   prompt_capture_root=args.prompt_capture_root, prompt_session_id=args.prompt_session_id,
                   prompt_claude_raw=args.prompt_claude_raw, prompt_live_source=args.prompt_live_source,

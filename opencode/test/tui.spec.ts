@@ -54,14 +54,14 @@ function host(options: Record<string, unknown> = {}, onSession = true) {
       listen: (fn: typeof nativeEvent) => { nativeEvent = fn; return () => { unsubscribed.push('native') } },
     },
     theme: { text: { base: 'white', muted: 'gray' } },
-    keymap: { layer: (factory: () => { commands?: { id?: string; run(input?: string): void | Promise<void> }[] }) => {
+    keymap: { layer: (factory: () => { commands?: { id?: string; enabled?(): boolean; run(input?: string): void | Promise<void> }[] }) => {
       // Logic tests have no renderer's Keymap.Provider after setup. Native
       // rendering scopes are exercised separately by tui-render.spec.ts.
       if (setupComplete) throw new Error('Keymap.Provider is missing outside setup or a render scope')
       const commands = factory().commands ?? []
       command = commands.find(row => row.id === 'trajviz-obs.command')?.run ?? command
-      const accept = commands.find(row => row.id === 'trajviz-obs.update.accept'), cancel = commands.find(row => row.id === 'trajviz-obs.update.cancel')
-      if (accept && cancel) confirmationActions = { accept: () => accept.run(), cancel: () => cancel.run() }
+      const accept = commands.filter(row => row.id?.endsWith('.accept')), cancel = commands.find(row => row.id === 'trajviz-obs.update.cancel')
+      if (accept.length && cancel) confirmationActions = { accept: () => accept.find(row => row.enabled?.())?.run(), cancel: () => cancel.run() }
     } },
     ui: {
       toast: { show: toast },
@@ -339,6 +339,23 @@ describe('OpenCode command adapter', () => {
     } finally { h.cleanup() }
   })
 
+  test('stopping a dashboard needs no capture, even when the target history is unavailable', async () => {
+    const h = host()
+    try {
+      h.sessionGet.mockRejectedValue(new Error('History unavailable'))
+      for (const args of ['dashboard stop', 'dashboard stop --session ses_other']) {
+        await h.command('/obs ' + args)
+        expect(h.rpc.run.mock.calls.at(-1)?.[0]).toMatchObject({ sessionID: 'ses_current', args })
+      }
+      expect(h.sessionGet).not.toHaveBeenCalled()
+      expect(h.messageList).not.toHaveBeenCalled()
+      expect(h.rpc.sync).not.toHaveBeenCalled()
+      h.sessionGet.mockResolvedValueOnce({ id: 'ses_current', location: { directory: '/test-project' } })
+      await h.command('dashboard')
+      expect(h.rpc.sync).toHaveBeenCalledTimes(1)
+    } finally { h.cleanup() }
+  })
+
   test('setup commands work before a session exists and diagnostics explain the missing session', async () => {
     const h = host({}, false)
     try {
@@ -486,6 +503,42 @@ describe('OpenCode command adapter', () => {
       expect(h.rpc.run).toHaveBeenCalledTimes(3)
       expect(h.rpc.cancel).toHaveBeenCalledTimes(1)
     } finally { h.cleanup() }
+  })
+
+  test.each(['cancel', 'dispose', 'reconnect'])('%s releases an unanswered model confirmation and ignores late approval', async action => {
+    const h = host(), entered = Promise.withResolvers<void>(), answer = Promise.withResolvers<boolean>()
+    h.rpc.run.mockResolvedValueOnce({ text: 'Plan', confirmation: { id: 'plan-1', title: 'Run?', message: 'Five calls' } })
+    h.confirm.mockImplementationOnce(async () => { entered.resolve(); return answer.promise })
+    try {
+      const running = h.command('label --max-steps 5')
+      await entered.promise
+      if (action === 'cancel') await h.command('cancel')
+      else if (action === 'dispose') h.cleanup()
+      else h.nativeEvent('server.connected')
+      await running
+      expect(h.dialogClear).toHaveBeenCalledTimes(1)
+      expect(h.rpc.cancel).toHaveBeenCalledTimes(1)
+      expect(h.memory.get('ui-v1')).toHaveProperty('running', {})
+      answer.resolve(true); await Bun.sleep(1)
+      expect(h.rpc.run).toHaveBeenCalledTimes(1)
+      expect(h.dialogShow).toHaveBeenCalledTimes(2)
+    } finally { if (action !== 'dispose') h.cleanup() }
+  })
+
+  test('an accepted plan restores progress before model calls and does not reopen on completion', async () => {
+    const h = host(), entered = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>()
+    h.rpc.run.mockResolvedValueOnce({ text: 'Plan', confirmation: { id: 'plan-1', title: 'Run?', message: 'Five calls' } })
+    h.rpc.run.mockImplementationOnce(async () => { entered.resolve(); await ready.promise; return { text: 'Done' } })
+    try {
+      const running = h.command('label --max-steps 5')
+      await entered.promise
+      expect(h.dialogShow).toHaveBeenCalledTimes(3)
+      const runID = h.rpc.run.mock.calls[1]![0].runID
+      h.listeners.get('progress')!({ data: { runID, text: 'Call 2 of 5' } })
+      expect(h.memory.get('ui-v1')).toHaveProperty(`jobs.${runID}.text`, 'Call 2 of 5')
+      h.dialogClear(); ready.resolve(); await running
+      expect(h.dialogShow).toHaveBeenCalledTimes(3)
+    } finally { ready.resolve(); h.cleanup() }
   })
 
   test('completed labeling refreshes native phase data even with watch off', async () => {

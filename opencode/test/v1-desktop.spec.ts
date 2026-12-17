@@ -23,9 +23,10 @@ beforeEach(async () => {
     const { pathname, searchParams } = new URL(req.url)
     expect(req.method).toBe('GET')
     expect(searchParams.get('directory')).toBe(dir)
+    if (pathname === '/global/health') return Response.json({ healthy: true, version: '1.19.6' })
     if (pathname === '/project/current') return Response.json({ id: 'project' })
     if (pathname === '/session/' + sessionID) return Response.json({
-      id: sessionID, projectID: 'project', directory: dir, model: { providerID: 'mock', id: 'test' },
+      id: sessionID, projectID: 'project', directory: dir, version: '1.15.13', model: { providerID: 'mock', id: 'test' },
     })
     if (pathname === '/config/providers') return Response.json({ providers: [{ id: 'mock', models: { test: { limit: { context: 90000 } } } }] })
     if (pathname === '/session/' + sessionID + '/message') {
@@ -83,6 +84,35 @@ test('Desktop explains when a local dashboard opened without the session', async
   expect(parts[1]?.text).toContain('http://127.0.0.1:8053/')
   expect(parts[1]?.text).toContain('/obs dashboard stop')
   expect(JSON.stringify(parts)).not.toContain(dir)
+})
+
+test('Desktop uses the running sidecar version and allows time for cold setup plus dashboard startup', async () => {
+  await hooks.config!({})
+  const timeout = spyOn(AbortSignal, 'timeout')
+  let version: string | undefined
+  spyOn(Backend.prototype, 'serve').mockImplementation(async function (this: Backend) {
+    version = this.ctx.app?.version
+    return { url: 'http://127.0.0.1:8053/' }
+  })
+  expect((await command('dashboard'))[1]?.text).toContain('Open session dashboard')
+  expect(version).toBe('1.19.6')
+  expect(timeout.mock.calls.some(([ms]) => ms >= 600_000 + 120_000)).toBe(true)
+})
+
+test('health failures never block a command or substitute a saved session version', async () => {
+  await hooks.dispose?.()
+  const client = createOpencodeClient({ baseUrl: 'http://fixture.invalid', fetch: (async (_req: Request): Promise<Response> => {
+    throw new Error('Health endpoint unavailable')
+  }) as typeof fetch })
+  hooks = await desktop({ client, directory: dir } as PluginInput)
+  await hooks.config!({})
+  let version: string | undefined
+  spyOn(Backend.prototype, 'snapshot').mockImplementation(async function (this: Backend) {
+    version = this.ctx.app?.version
+    return { schema_version: 1, empty: true, reason: 'No steps', transcript: { path: 'fixture' } }
+  })
+  expect((await command('overview'))[1]?.text).toContain('Complete an assistant response')
+  expect(version).toBe('')
 })
 
 test('Desktop consumes both SDK pages in order and limits the chat expansion to aggregate metrics', async () => {

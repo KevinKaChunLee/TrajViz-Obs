@@ -4,7 +4,7 @@ import { listenForFork } from './fork.js'
 import { createInteractionReporter } from './interaction.js'
 import { Obs, type CommandResult, type RunInput, type UsageInteraction } from './rpc.js'
 import { analyzeSelection, parseArgs, passArgs, quoteOption } from './shared/args.js'
-import { isSessionlessCommand, validateArguments } from './command-args.js'
+import { isSessionlessCommand, needsSessionSource, validateArguments } from './command-args.js'
 import { usageFeature } from './usage-features.js'
 import { commandText, errorMessage as message, safeText, TABS } from './tui-model.js'
 import { updatePlugin } from './update.js'
@@ -95,10 +95,13 @@ export class GuiController {
   }
   follow(origin: GuiOrigin, args: string): string {
     const parsed = parseArgs(args)
-    if (isSessionlessCommand(parsed) || ['watch', 'statusline', 'cancel'].includes(parsed.sub) || parsed.flags.session !== undefined || parsed.sub === 'analyze' && analyzeSelection(args).session !== undefined) return args
+    if (isSessionlessCommand(parsed) || ['watch', 'statusline', 'cancel', 'auto_fix', 'report'].includes(parsed.sub)) return args
+    if (parsed.sub === 'analyze' ? analyzeSelection(args).session !== undefined : parsed.flags.session !== undefined) return args
     const target = this.target(origin)
-    return target.selector ? `${args} ${quoteOption('session', target.selector)}${target.captureSessionID ? ` ${quoteOption('session-id', target.captureSessionID)}` : ''}`
-      : target.id !== origin.id ? `${args} ${quoteOption('session', target.id)}` : args
+    if (!target.selector && target.id === origin.id) return args
+    const selection = quoteOption('session', target.selector ?? target.id) + (target.captureSessionID ? ` ${quoteOption('session-id', target.captureSessionID)}` : '')
+    // After --, the remainder of an analysis question must stay literal.
+    return parsed.sub === 'analyze' ? args.replace(/^analyze\b/, () => `analyze ${selection}`) : `${args} ${selection}`
   }
   private key(origin: GuiOrigin, target: GuiTarget) { return JSON.stringify([origin.key, target.id]) }
   private claim(key: string) { const next = (this.generations.get(key) ?? 0) + 1; this.generations.set(key, next); return next }
@@ -201,7 +204,7 @@ export class GuiController {
       const resolve = (selector: string, captureSessionID?: string) => this.waitForRpc(origin, client, signal, () => rpc.resolve({
         sessionID: origin.id, selector, ...(captureSessionID === undefined ? {} : { captureSessionID }),
       }, options))
-      const sessionless = isSessionlessCommand(parsed)
+      const needsSource = needsSessionSource(parsed)
       const active = this.active.get(job.id)
       if (active) active.location = location
       if (parsed.sub === 'update') {
@@ -215,7 +218,7 @@ export class GuiController {
         if (!this.closed) job.text = display(result.text)
         return
       }
-      if (!sessionless) {
+      if (needsSource) {
         const analyze = parsed.sub === 'analyze' ? analyzeSelection(args) : undefined
         const selector = analyze ? analyze.session : parsed.flags.session, captureID = analyze ? analyze.captureSessionId : parsed.flags['session-id']
         if (origin.id === 'home' && typeof selector !== 'string') {
@@ -259,7 +262,7 @@ export class GuiController {
       if (this.closed) return
       if (origin.client() !== client) throw new Error('The server reconnected. Run the command again to refresh its result.')
       if (result.sessionID) target = { ...target, id: result.sessionID }
-      if (!sessionless) { view.selected = target; job.target = target }
+      if (needsSource) { view.selected = target; job.target = target }
       if (result.snapshot && key && this.generations.get(key) === generation) { view.snapshots[target.id] = result.snapshot; delete view.errors[target.id] }
       job.text = display(commandText(result)); job.url = result.url; job.path = result.path; job.data = result.data; job.snapshot = result.snapshot
       if (result.tab) { const tab = TABS.findIndex(name => name.toLowerCase() === result.tab?.toLowerCase()); if (tab >= 0) view.tab = tab }

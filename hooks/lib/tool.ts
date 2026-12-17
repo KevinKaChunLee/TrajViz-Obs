@@ -3,10 +3,11 @@
 // the `tool.call` hook in register.tsx through `serveTool`. `brief` is the
 // bridge's `brief`; `issues` and `health` are the rows of the latest
 // snapshot (one is taken and kept when none is stored); `view` is the
-// bridge's `view --json`, its data inline only at most 64 KB, else the path
+// bridge's `view --json-rows`, its data inline only at most 64 KB, else the path
 // of the file it wrote. Every helper taking `$` is a function declaration
 // (validate follows `$` into one); state is reached only through state.ts.
 import type { EngineInterface, PluginOptions, ToolCallResult, ToolSpec } from 'claude-code'
+import { TOOL_BYTES, toolPage } from '../../shared/tool-page'
 import { BridgeError, runBridge } from './bridge'
 import { publicationGeneration } from './publication'
 import { fmtBytes, fmtInt } from './format'
@@ -14,7 +15,7 @@ import { captureSnapshot, ensureReady, isEmpty, sessionArgv } from './snapshot'
 import { readLatest, readSession } from './state'
 import { markOutcome, reportTelemetry, telemetryConsentAtStart, type OutcomeTracker } from './telemetry'
 import { EMPTY_TEXT, observedError } from '../commands/overview'
-import { MAX_LIMIT, catalogText, viewText, type CatalogEntry, type ViewPayload } from '../commands/inline'
+import { MAX_LIMIT, catalogText, type CatalogEntry, type ViewPayload } from '../commands/inline'
 
 /** The tool as `$.tool.register` takes it, at session start. */
 export const OBS_TOOL: ToolSpec = {
@@ -37,9 +38,6 @@ export const OBS_TOOL: ToolSpec = {
 /** The arguments the model passes, `what`, `view`, `options` and `limit` among them (unchecked: the engine hands them on as given). */
 export type ObsInput = { readonly [argument: string]: unknown }
 
-/** The maximum UTF-8 bytes of the final MCP string, including metadata and paths. */
-const INLINE_MAX_BYTES = 65_536
-
 const DEFAULT_LIMIT = 25
 const BRIEF_TIMEOUT_MS = 120_000
 const VIEW_TIMEOUT_MS = 120_000
@@ -56,7 +54,7 @@ const OPTIONS_TEXT = 'options must be an object of k: v (strings, numbers or boo
 type ObsResult = ToolCallResult<'mcp__trajviz-obs__obs'> & { result: string }
 
 const answer = (text: string): ObsResult => ({
-  result: new TextEncoder().encode(text).length <= INLINE_MAX_BYTES ? text
+  result: new TextEncoder().encode(text).length <= TOOL_BYTES ? text
     : 'TrajViz output exceeds the 64 KB tool limit. Run /obs for the overview, or /obs view <id> for its full view file.',
 })
 
@@ -86,14 +84,13 @@ function pathText(p: ViewPayload): string {
   )
 }
 
-/** A view's answer: its data (the top `limit` rows of a list) as JSON at most 64 KB, else the path alone; the path either way. */
+/** The bridge pages list and object views alike. Fit complete rows including the envelope and UTF-8 path. */
 function viewAnswer(p: ViewPayload, limit: number): ObsResult {
-  if (p.bytes > INLINE_MAX_BYTES) return answer(pathText(p))
-  const data = p.inline.data
-  const top = Array.isArray(data) ? data.slice(0, limit) : data
-  const text = data === undefined ? `${viewText(p)}\nFull view: ${p.path}`
-    : JSON.stringify({ view: p.view, rows_total: p.rows_total, data: top, path: p.path, ...(p.availability ? { availability: p.availability } : {}), ...(p.notice ? { notice: p.notice } : {}) }, null, 2)
-  return answer(new TextEncoder().encode(text).length <= INLINE_MAX_BYTES ? text : pathText(p))
+  const text = toolPage(p.inline.data, p.rows_total, limit, data => JSON.stringify({
+    view: p.view, rows_total: p.rows_total, data, path: p.path,
+    ...(p.availability ? { availability: p.availability } : {}), ...(p.notice ? { notice: p.notice } : {}),
+  }, null, 2))
+  return text === undefined ? answer(pathText(p)) : { result: text }
 }
 
 type Selection = { spec?: string; captureSessionId?: string; generation: number; telemetry: OutcomeTracker }
@@ -138,13 +135,13 @@ async function briefOf($: EngineInterface, options: PluginOptions, selection: Se
   return 'brief' in doc ? answer(doc.brief) : emptyAnswer(selection)
 }
 
-/** The bridge's `view --json` of `id` (the catalog when none). */
+/** The bridge's `view --json-rows` of `id` (the catalog when none). */
 async function viewOf($: EngineInterface, options: PluginOptions, id: string | undefined, viewOptions: string[], limit: number, selection: Selection): Promise<ObsResult> {
   await ensureReady($, options)
   const { argv } = await sessionArgv($, selection.spec, selection.generation, selection.captureSessionId)
   const call = ['view', ...argv]
   if (id !== undefined) call.push(id)
-  call.push(...viewOptions, '--limit', String(limit), '--json')
+  call.push(...viewOptions, '--limit', String(limit), '--json-rows')
   const doc = await runBridge<{ empty: true; reason: string } | { views: CatalogEntry[] } | ViewPayload>($, call, { timeoutMs: VIEW_TIMEOUT_MS })
   checkSelection(selection)
   if ('empty' in doc) return emptyAnswer(selection)

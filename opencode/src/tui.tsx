@@ -7,7 +7,7 @@ import { listenForFork } from './fork.js'
 import { createInteractionReporter } from './interaction.js'
 import { Obs, type CommandResult, type UsageInteraction } from './rpc.js'
 import { analyzeSelection, parseArgs, passArgs, quoteOption } from './shared/args.js'
-import { isSessionlessCommand, validateArguments } from './command-args.js'
+import { isSessionlessCommand, needsSessionSource, validateArguments } from './command-args.js'
 import { usageFeature } from './usage-features.js'
 import { TABS, commandText, compact as compactNumber, duration, errorMessage as errorText, failures, metrics, safeText, sections, statusText, type Section } from './tui-model.js'
 import { agentFailureTone, healthRowTone, healthStatusLabel, metricTone, resultFragments, type Tone } from './presentation.js'
@@ -42,7 +42,7 @@ const localTime = (stamp: string): string => {
 
 /** Direct UI commands never submit an agent prompt or alter conversation history. */
 export function setup(context: Plugin.Context): () => void {
-  const [updateConfirmation, setUpdateConfirmation] = createSignal<{ accept(): void; cancel(): void; move(amount: number): void; page(direction: number): void }>()
+  const [confirmation, setConfirmation] = createSignal<{ action: 'update' | 'model'; accept(): void; cancel(): void; move(amount: number): void; page(direction: number): void }>()
   const [settings, updateSettings] = context.storage.store('settings', { initial: { watch: context.options.watch !== false, statusline: context.options.statusline === true } })
   const [noticeStates, updateNoticeStates] = context.storage.store<{ values: Record<string, UpdateNoticeState> }>('update-notices', { initial: { values: {} } })
   const [state, update] = context.storage.memory<UIState>('ui-v1', {
@@ -183,6 +183,7 @@ export function setup(context: Plugin.Context): () => void {
   const stopEvents = context.data.listen(({ details }) => {
     if (details.type === 'server.connected') {
       for (const id of nativeUpdates.keys()) jobs.get(id)?.abort()
+      if (confirmation()?.action === 'model') confirmation()?.cancel()
       subscribe()
       const base = active()
       if (base && (settings.statusline || context.ui.panel.current()?.name === PANEL)) schedule(selected(base))
@@ -215,30 +216,32 @@ export function setup(context: Plugin.Context): () => void {
     context.ui.dialog.show(() => <Result runID={runID} />)
   }
 
-  function confirmUpdate(question: { title: string; message: string }, signal: AbortSignal, restore: () => void): Promise<boolean> {
+  // A native dialog.confirm() can remain pending after a command or its plugin
+  // has been cancelled. Own the dialog so only this prompt closes on abort.
+  function confirmAction(action: 'update' | 'model', question: { title: string; message: string }, signal: AbortSignal, restore: () => void): Promise<boolean> {
     return new Promise(resolve => {
       if (signal.aborted) { resolve(false); return }
       let visible = false, settled = false, scroll: ScrollBoxRenderable | undefined
       const finish = (accepted: boolean, close: boolean) => {
         if (settled) return
         const owned = visible; visible = false; settled = true
-        if (updateConfirmation() === controls) setUpdateConfirmation(undefined)
+        if (confirmation() === controls) setConfirmation(undefined)
         signal.removeEventListener('abort', abort); resolve(accepted)
         if (close && owned) context.ui.dialog.clear()
       }
       const abort = () => finish(false, true)
       const accept = () => { if (!visible || settled) return; finish(true, false); restore() }
-      const controls = { accept, cancel: () => finish(false, true), move: (amount: number) => scroll?.scrollBy(amount), page: (direction: number) => scroll?.scrollBy(direction * Math.max(1, (scroll?.height ?? 4) - 1)) }
+      const controls = { action, accept, cancel: () => finish(false, true), move: (amount: number) => scroll?.scrollBy(amount), page: (direction: number) => scroll?.scrollBy(direction * Math.max(1, (scroll?.height ?? 4) - 1)) }
       signal.addEventListener('abort', abort, { once: true })
       try {
-        context.ui.dialog.set({ size: 'large', centered: true }); visible = true; setUpdateConfirmation(controls)
+        context.ui.dialog.set({ size: 'large', centered: true }); visible = true; setConfirmation(controls)
         const Confirmation = () => {
           const terminal = useTerminalDimensions()
           return <box flexDirection="column" gap={1} padding={1}>
             <Text tone="info">{safeText(question.title)}</Text>
             <scrollbox ref={scroll} height={Math.max(3, Math.min(18, terminal().height - 12))} scrollX={false}><Text>{safeText(question.message)}</Text></scrollbox>
-            <box flexDirection="row" flexWrap="wrap" gap={2}><Action label="u Update" run={accept} /><Action label="x Cancel" run={() => finish(false, true)} /></box>
-            <Text muted>↑↓ scroll · u update · x/Esc cancel</Text>
+            <box flexDirection="row" flexWrap="wrap" gap={2}><Action label={action === 'update' ? 'u Update' : 'r Run'} run={accept} /><Action label="x Cancel" run={() => finish(false, true)} /></box>
+            <Text muted>↑↓ scroll · x/Esc cancel</Text>
           </box>
         }
         context.ui.dialog.show(() => <Confirmation />, () => { visible = false; finish(false, false) })
@@ -310,7 +313,7 @@ export function setup(context: Plugin.Context): () => void {
     let dispatched = false
     let preflightOutcome: 'error' | 'rejected' = 'error'
     try {
-      const parsed = parseArgs(args), sessionless = isSessionlessCommand(parsed)
+      const parsed = parseArgs(args), needsSource = needsSessionSource(parsed)
       if (parsed.sub === 'update') {
         const client = context.client
         nativeUpdates.set(runID, client)
@@ -320,12 +323,12 @@ export function setup(context: Plugin.Context): () => void {
           check: parsed.flags.check === true, location: directory, signal: controller.signal,
           current: () => !disposed && context.client === client,
           progress: text => { if (!disposed && context.client === client) update(draft => { draft.jobs[runID]!.text = displayResult(text) }) },
-          confirm: (question, signal) => confirmUpdate(question, signal, () => { if (!disposed && context.client === client) showResult(runID) }),
+          confirm: (question, signal) => confirmAction('update', question, signal, () => { if (!disposed && context.client === client) showResult(runID) }),
         })
         if (!disposed) update(draft => { draft.jobs[runID]!.text = displayResult(result.text); draft.jobs[runID]!.pending = false })
         return
       }
-      if (!sessionless) {
+      if (needsSource) {
         // Questions preserve apostrophes; the generic shell lexer can treat one as an open quote.
         const analyze = parsed.sub === 'analyze' ? analyzeSelection(args) : undefined
         const selector = analyze ? analyze.session : parsed.flags.session
@@ -361,25 +364,43 @@ export function setup(context: Plugin.Context): () => void {
           () => !disposed && context.client === client && jobs.has(runID))
       }
       const model = selectedModel ? { providerID: selectedModel.providerID, id: selectedModel.modelID, ...(selectedModel.variant === undefined ? {} : { variant: selectedModel.variant }) } : undefined
-      dispatched = true
-      let result: CommandResult = await rpc().run({ sessionID: base, args, runID, model, useSynced: true,
-        ...(presentation === 'pane' ? { paneSnapshot: true } : {}) }, { location: location(base), signal: controller.signal })
-      if (result.confirmation) {
-        update(draft => { draft.jobs[runID]!.text = result.text })
-        const confirmed = await context.ui.dialog.confirm({ title: safeText(result.confirmation.title), message: safeText(result.confirmation.message), label: { confirm: 'Run', cancel: 'Cancel' } })
-        if (confirmed) result = await rpc().run({ sessionID: base, args, runID, model, useSynced: true, confirmationID: result.confirmation.id }, { location: location(base), signal: controller.signal })
-        else {
-          await rpc().cancel({ runID }, { location: location(base) })
-          result = { text: `${result.text}\nCancelled: no model call was made.` }
-        }
-        if (presentation === 'dialog') showResult(runID)
+      const client = context.client, peer = client.rpc(Obs)
+      const input = { sessionID: base, args, runID, model, useSynced: true, ...(presentation === 'pane' ? { paneSnapshot: true as const } : {}) }
+      const options = { location: location(base), signal: controller.signal }
+      const check = () => {
+        controller.signal.throwIfAborted()
+        if (client !== context.client) throw new Error('The server reconnected. Run the command again to refresh its result.')
       }
+      check()
+      dispatched = true
+      let result: CommandResult = await peer.run(input, options)
+      if (result.confirmation) {
+        let confirmed = false
+        try {
+          check()
+          update(draft => { draft.jobs[runID]!.text = displayResult(result.text) })
+          const accepted = await confirmAction('model', result.confirmation, controller.signal, () => {
+            if (!disposed && context.client === client && presentation === 'dialog') showResult(runID)
+          })
+          check()
+          confirmed = accepted
+        } finally {
+          // Abort/dispose already cancel remotely. A decline or reconnect
+          // discards the plan on the original server without blocking the UI.
+          if (!confirmed && !controller.signal.aborted) {
+            void peer.cancel({ runID }, { ...options, signal: AbortSignal.timeout(5000) }).catch(() => {})
+          }
+        }
+        result = confirmed ? await peer.run({ ...input, confirmationID: result.confirmation.id }, options)
+          : { text: `${result.text}\nCancelled: no model call was made.` }
+      }
+      check()
       target = result.sessionID ?? target
       if (disposed) return
       update(draft => {
-        if (base !== 'home' && !sessionless) draft.selected[base] = target
+        if (base !== 'home' && needsSource) draft.selected[base] = target
         if (result.snapshot && generations.get(target) === generation) { draft.snapshots[target] = result.snapshot; delete draft.errors[target] }
-        draft.jobs[runID] = { args, sessionID: base, ...(!sessionless ? { targetID: target } : {}), text: displayResult(commandText(result)), pending: false, url: result.url, path: result.path, snapshot: result.snapshot, data: result.data }
+        draft.jobs[runID] = { args, sessionID: base, ...(needsSource ? { targetID: target } : {}), text: displayResult(commandText(result)), pending: false, url: result.url, path: result.path, snapshot: result.snapshot, data: result.data }
         if (result.tab) { const tab = TABS.findIndex(name => name.toLowerCase() === result.tab?.toLowerCase()); if (tab >= 0) draft.tab = tab }
       })
       if (presentation === 'pane' && !result.snapshot) await refresh(target)
@@ -578,13 +599,14 @@ export function setup(context: Plugin.Context): () => void {
     return <Show when={settings.statusline}><text fg={palette().muted}>{safeText(id() ? statusText(state.snapshots[id()!]) : 'obs: open a session')}</text></Show>
   } })
   context.keymap.layer(() => ({ mode: 'global', commands: [{ id: 'trajviz-obs.command', title: 'TrajViz Obs', description: 'Visualize and diagnose session activity', group: 'TrajViz Obs', palette: true, slash: { name: 'obs', arguments: true }, run: input => command(input) }] }))
-  context.keymap.layer(() => ({ mode: 'global', priority: 10, enabled: () => !!updateConfirmation(), commands: [
-    { id: 'trajviz-obs.update.accept', bind: 'u', title: 'Update TrajViz Obs', run: () => updateConfirmation()?.accept() },
-    { id: 'trajviz-obs.update.cancel', bind: 'x', title: 'Cancel Obs update', run: () => updateConfirmation()?.cancel() },
-    { bind: 'down', title: 'Scroll confirmation down', run: () => updateConfirmation()?.move(1) },
-    { bind: 'up', title: 'Scroll confirmation up', run: () => updateConfirmation()?.move(-1) },
-    { bind: 'pagedown', title: 'Next confirmation page', run: () => updateConfirmation()?.page(1) },
-    { bind: 'pageup', title: 'Previous confirmation page', run: () => updateConfirmation()?.page(-1) },
+  context.keymap.layer(() => ({ mode: 'global', priority: 10, enabled: () => !!confirmation(), commands: [
+    { id: 'trajviz-obs.update.accept', bind: 'u', title: 'Update TrajViz Obs', enabled: () => confirmation()?.action === 'update', run: () => confirmation()?.accept() },
+    { id: 'trajviz-obs.model.accept', bind: 'r', title: 'Run model analysis', enabled: () => confirmation()?.action === 'model', run: () => confirmation()?.accept() },
+    { id: 'trajviz-obs.update.cancel', bind: 'x', title: 'Cancel confirmation', run: () => confirmation()?.cancel() },
+    { bind: 'down', title: 'Scroll confirmation down', run: () => confirmation()?.move(1) },
+    { bind: 'up', title: 'Scroll confirmation up', run: () => confirmation()?.move(-1) },
+    { bind: 'pagedown', title: 'Next confirmation page', run: () => confirmation()?.page(1) },
+    { bind: 'pageup', title: 'Previous confirmation page', run: () => confirmation()?.page(-1) },
   ] }))
 
   return () => {

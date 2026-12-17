@@ -213,6 +213,16 @@ describe('Pi obs commands', () => {
     expect(setup).toHaveBeenCalledWith([], 'agent-trajviz==0.7.1', abort)
   })
 
+  test('dashboard treats cached labels as optional and explains how to regenerate them', async () => {
+    const h = await harness()
+    await writeFile(path.join(h.source.artifacts, 'labels.json'), '{')
+    h.backend.serve = async (_, argv) => {
+      expect(argv).toContain('--cached-labels')
+      return { url: 'http://127.0.0.1:7891/', labels_preloaded: false }
+    }
+    expect((await h.run('dashboard')).text).toContain('Run /obs label again')
+  })
+
   test('dashboards receive telemetry options, stop matching servers and export HTML locally', async () => {
     const h = await harness()
     expect((await h.run('dashboard --port 7891 --dark --inline-plotly')).url).toBe('http://127.0.0.1:7891/')

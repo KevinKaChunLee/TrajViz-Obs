@@ -231,6 +231,23 @@ test('analyze asks the question as typed, runs one completion, writes the replie
   expect(bridgeCalls(ran)[2]).toEqual(['llm-prompt', ...SESSION_ARGV, '--feature', 'analyze'])
 })
 
+test('analyze keeps quoted and literal session flags in the question without selecting another transcript', async ($, on) => {
+  const { ran } = host(on, { bridge: {
+    'llm-prompt': json(planOf('analyze', 1)), 'llm-apply': json({ reply: 'Answered.', history_path: null }),
+  } })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  for (const [input, question] of [
+    ['"Why did --session fail?"', ['--question', '"Why did --session fail?"']],
+    ["'--session=quoted'", ['--question', "'--session=quoted'"]],
+    ['-- --session', ['--question=--session']],
+  ] as const) {
+    expect((await obs($, `analyze ${input}`)).text).toContain('Answered.')
+    const calls = bridgeCalls(ran).slice(-2)
+    expect(calls[0]).toEqual(['llm-prompt', ...SESSION_ARGV, '--feature', 'analyze', ...question])
+    expect(calls[1]?.slice(-question.length)).toEqual([...question])
+  }
+})
+
 test('analyzeArgs keeps apostrophes and lifts --session out of the question', () => {
   expect(analyzeArgs("analyze why's it slow?")).toEqual({ question: "why's it slow?", session: undefined })
   expect(analyzeArgs('analyze')).toEqual({ question: undefined, session: undefined })

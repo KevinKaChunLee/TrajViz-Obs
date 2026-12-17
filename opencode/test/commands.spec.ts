@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { Backend, SourceRef } from '../src/backend.js'
@@ -18,7 +18,7 @@ function fixture(responses: Record<string, unknown> = {}, options: Options = {})
     transcript: `/tmp/controlled project/${selector ?? 'ses_current'}.json`, artifacts: '/tmp/controlled obs/artifacts',
     argv: ['--transcript', `/tmp/controlled project/${selector ?? 'ses_current'}.json`, '--artifacts', '/tmp/controlled obs/artifacts', '--window', '200000'] })
   const backend = {
-    root: '/tmp/controlled obs/sessions', options, ctx: { location: { directory: '/tmp/controlled project' } },
+    root: '/tmp/controlled obs/sessions', options, ctx: { app: { version: '2.5.1' }, location: { directory: '/tmp/controlled project' } },
     runtime: { cache: '/tmp/controlled obs', async run<T>(argv: string[], _signal: AbortSignal, timeout?: number): Promise<T> {
       calls.push({ argv, timeout })
       return (responses[argv[0]!] ?? { path: '/tmp/output.json', bytes: 10, text: 'Bridge result' }) as T
@@ -40,6 +40,10 @@ function fixture(responses: Record<string, unknown> = {}, options: Options = {})
 }
 
 describe('OpenCode obs command contract', () => {
+  test('doctor reports the connected host version', async () => {
+    expect((await fixture().execute('doctor')).text).toContain('OpenCode 2.5.1')
+  })
+
   test('only native live dashboards receive trusted Prompt Explorer arguments, excluding imports, exports and comparisons', async () => {
     const keys = ['TRAJVIZ_OBS_PROMPT_CAPTURE', 'TRAJVIZ_OBS_PROMPT_CAPTURE_DIR'] as const
     const previous = keys.map(key => [key, process.env[key]] as const)
@@ -202,6 +206,21 @@ describe('OpenCode obs command contract', () => {
     expect(served[0]!.argv).toEqual(['dashboard', '--transcript', '/tmp/controlled project/ses_other.json', '--window', '200000', '--port', '7860'])
     await execute('dashboard stop')
     expect(stopped).toEqual([['dashboard', 'ses_current']])
+  })
+
+  test('dashboard treats cached labels as optional and explains how to regenerate them', async () => {
+    const { backend, execute } = fixture()
+    const artifacts = await mkdtemp(path.join(tmpdir(), 'trajviz-labels-'))
+    try {
+      await writeFile(path.join(artifacts, 'labels.json'), '{')
+      const session = backend.session.bind(backend)
+      backend.session = async (...args) => ({ ...await session(...args), artifacts })
+      backend.serve = async (_, argv) => {
+        expect(argv).toContain('--cached-labels')
+        return { url: 'http://127.0.0.1:7860/', labels_preloaded: false }
+      }
+      expect((await execute('dashboard')).text).toContain('Run /obs label again')
+    } finally { await rm(artifacts, { recursive: true, force: true }) }
   })
 
   test('dashboard port changes persist independently of the current session and apply only to live launches', async () => {

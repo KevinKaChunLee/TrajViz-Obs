@@ -1,5 +1,6 @@
 """Exercise /obs in one real Claude Code process (uses the configured account).
 
+Load user settings for authentication and model aliases. Ignore project and local settings.
 Writes a machine-readable ledger and private raw events under --output.
 The test deliberately produces a failed tool call, fixes a tiny program, then
 checks the live session through /obs, its views, exports, dashboards and analysis.
@@ -363,6 +364,7 @@ def exercise_command_matrix(turn, output: Path, session_id: str) -> dict:
         ('/obs context', r'^obs view context_pressure'), ('/obs timeline', r'^obs view '),
         ('/obs view context_usage agent=main window_limit=100000', r'^obs view context_usage'),
         ('/obs sessions 5', re.escape(session_id)),
+        ('/obs sessions --session obs-no-such-session', r"No session matching 'obs-no-such-session' in "),
         (f'/obs --session {session_id[:8]}', r'obs snapshot \d+'),
         (f'/obs --session "{output / "export/trajectory.json"}"', r'obs snapshot \d+'),
         (f'/obs --session "{saved}"', r'\b23 assistant steps\b'),
@@ -441,7 +443,7 @@ def main() -> None:
         '--output-format', 'stream-json', '--verbose', '--replay-user-messages', '--model', args.model,
         '--permission-mode', 'dontAsk', '--allowedTools', tools + ',mcp__trajviz-obs__obs',
         '--tools', tools, '--strict-mcp-config',
-        '--setting-sources', '', '--settings', json.dumps({'pluginConfigs': {'trajviz-obs': {'options': {
+        '--setting-sources', 'user', '--settings', json.dumps({'pluginConfigs': {'trajviz-obs': {'options': {
             'analysisModel': 'session', 'labelModel': 'session', 'llm': 'session', 'openBrowser': False}}}}),
         '--max-budget-usd', args.budget,
     ]

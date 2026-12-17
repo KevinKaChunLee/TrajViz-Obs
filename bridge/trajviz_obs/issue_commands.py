@@ -127,6 +127,21 @@ def _verify_tree(root: Path, tree: Path, head: str) -> None:
     _clean(tree)
 
 
+def _discard_unforked_copy(root: Path, tree: Path, head: str, *, created: bool) -> bool:
+    """Release this attempt's reservation only while its copy is still pristine."""
+    try:
+        if created:
+            _verify_tree(root, tree, head)
+            # Git can remove ignored files even without --force.
+            if _git(tree, "status", "--porcelain", "--ignored", "--untracked-files=all"):
+                return False
+            _git(root, "worktree", "remove", "--", str(tree))
+        tree.parent.rmdir()
+        return True
+    except (BridgeError, OSError):
+        return False
+
+
 def _apply(tree: Path, directory: Path, name: str, previous: bytes, line: str, fork_id: str,
            args: argparse.Namespace) -> dict:
     path = tree / name
@@ -248,9 +263,12 @@ def auto_fix(args: argparse.Namespace) -> dict:
             tree.parent.mkdir(mode=0o700, parents=True, exist_ok=False)
         except FileExistsError as exc:
             raise BridgeError("auto_fix", f"This preview already has a worktree. Inspect {tree}.") from exc
+    created = False
+    fork_id = args.fork_id
     try:
-        if args.fork_id is None:
+        if fork_id is None:
             _git(root, "worktree", "add", "--detach", "--", str(tree), head)
+            created = True
         _verify_tree(root, tree, head)
         if _contents(tree / name) != previous:
             raise BridgeError("auto_fix", f"The copied {name} does not match the preview.")
@@ -260,10 +278,8 @@ def auto_fix(args: argparse.Namespace) -> dict:
         if args.host == "claude":
             from .claude_fork import fork_session
             fork_id = fork_session(transcript, args.current_id, directory, expected=revision)
-        elif args.fork_id is None:
+        elif fork_id is None:
             return {"directory": str(directory), "worktree": str(tree), "needs_fork": True}
-        else:
-            fork_id = args.fork_id
         result = _apply(tree, directory, name, previous, line, fork_id, args)
         try:
             note = record_baseline(run, issue, fork_id, tree)
@@ -273,4 +289,6 @@ def auto_fix(args: argparse.Namespace) -> dict:
         result["text"] += "\n" + note
         return result
     except (BridgeError, OSError) as exc:
+        if fork_id is None and _discard_unforked_copy(root, tree, head, created=created):
+            raise BridgeError("auto_fix", f"{exc} No copy was kept. Run /obs auto_fix to retry.") from exc
         raise BridgeError("auto_fix", f"{exc} Inspect the isolated worktree at {tree}.") from exc
