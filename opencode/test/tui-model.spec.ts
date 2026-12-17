@@ -178,8 +178,8 @@ describe('native pane data', () => {
     }
     const overview = sections(PARTIAL_SNAPSHOT, 0, 80)
     expect(overview.find(section => section.title === 'Health')?.lines.join('\n')).toContain('Tool success unavailable')
-    expect(overview.find(section => section.title === 'Data quality')?.lines.join('\n')).toContain('/obs view data_quality')
-    expect(overview.find(section => section.title.startsWith('Trends'))?.lines[0]).toBe('Tokens/step ·▁·')
+    expect(overview.find(section => section.title === 'Data quality')?.lines.join('\n')).toContain('Unknown values use —. /obs view data_quality')
+    expect(overview.find(section => section.title.startsWith('Trends'))?.lines[0]).toBe('Tokens/step —▁—')
     expect(sections(PARTIAL_SNAPSHOT, 3, 32).some(section => section.lines.some(line => line.startsWith('Unavailable:')))).toBe(true)
     expect(sections(PARTIAL_SNAPSHOT, 4, 32)[0]?.lines.join('\n')).toContain('0 observed failures · 1 unknown outcome')
     expect(sections(PARTIAL_SNAPSHOT, 6, 32)[0]?.lines.join('\n')).toContain('— tokens')
@@ -188,7 +188,7 @@ describe('native pane data', () => {
 
   test('all-unknown measurements and measured zeros produce different metrics and trend glyphs', () => {
     expect(metrics(UNKNOWN_SNAPSHOT).find(row => row.label === 'Tokens')?.value).toBe('—')
-    expect(sections(UNKNOWN_SNAPSHOT, 0, 80).find(section => section.title.startsWith('Trends'))?.lines[0]).toBe('Tokens/step ·')
+    expect(sections(UNKNOWN_SNAPSHOT, 0, 80).find(section => section.title.startsWith('Trends'))?.lines[0]).toBe('Tokens/step —')
     expect(metrics(ZERO_SNAPSHOT).find(row => row.label === 'Tokens')?.value).toBe('0')
     expect(metrics(ZERO_SNAPSHOT).find(row => row.label === 'Tools')?.detail).toBe('100% success · 0 failed')
     expect(sections(ZERO_SNAPSHOT, 0, 80).find(section => section.title.startsWith('Trends'))?.lines[0]).toBe('Tokens/step ▁')
@@ -256,7 +256,7 @@ describe('bounded terminal figures', () => {
   test('keeps spikes and missing samples within requested columns', () => {
     expect(trend([1, 100, 1, 1, 1, 1], 2)).toHaveLength(2)
     expect(trend([1, 100, 1, 1, 1, 1], 2)).toStartWith('█')
-    expect(trend([null, null], 10)).toBe('··')
+    expect(trend([null, null], 10)).toBe('——')
     expect(trend([], 10)).toBe('No samples')
     expect(trend([0, 0], 0)).toBe('▁')
     expect(trend(Array.from({ length: 400 }, (_, i) => i), 100)).toHaveLength(48)

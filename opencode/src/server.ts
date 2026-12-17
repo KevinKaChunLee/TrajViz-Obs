@@ -4,7 +4,7 @@ import { Backend } from './backend.js'
 import { Obs, type RunInput } from './rpc.js'
 import { runCommand } from './commands.js'
 import { cancelModel } from './llm.js'
-import { errorMessage } from './tui-model.js'
+import { errorMessage, type Page } from './tui-model.js'
 import { CommandJobs } from './jobs.js'
 import { commandUsageOutcome, createUsageReporter, type UsageOutcome, type UsageSurface } from './telemetry.js'
 import { usageFeature } from './usage-features.js'
@@ -183,9 +183,13 @@ export default Plugin.define({
               const source = await backend.session(call.sessionID, undefined, signal)
               const args = input.what === 'brief' ? ['brief', ...source.argv] : ['view', ...source.argv, ...(input.what === 'view' ? input.view ? [input.view] : [] : [input.what]), '--json-rows', '--limit', String(input.limit)]
               for (const [key,value] of Object.entries(input.options ?? {})) args.push('--option', `${key}=${value}`)
-              const data = await backend.runtime.run<{ brief?: string; path?: string; empty?: boolean; rows_total?: number; inline?: { data?: unknown } }>(args, signal)
+              const data = await backend.runtime.run<{
+                brief?: string; path?: string; empty?: boolean; rows_total?: number; inline?: { data?: unknown }; page?: Page
+              }>(args, signal)
               const text = data.inline
-                ? toolPage(data.inline.data, data.rows_total ?? 0, input.limit, rows => JSON.stringify({ ...data, inline: { data: rows } }))
+                ? toolPage(data.inline.data, data.rows_total ?? 0, input.limit, rows => JSON.stringify({
+                  ...data, inline: { data: rows }, page: data.page && { ...data.page, count: rows.length },
+                }))
                 : data.brief ?? JSON.stringify(data)
               const content = text !== undefined && Buffer.byteLength(text) <= TOOL_BYTES ? text
                 : JSON.stringify({ path: data.path, note: 'Full output exceeds 64 KiB. Open the saved view.' })

@@ -85,7 +85,8 @@ test('the actual model tool requests fresh Desktop history through authenticated
       expect(argv).toContain('--json-rows')
       expect(argv[argv.indexOf('--limit') + 1]).toBe('5')
       const data = Array.from({ length: 5 }, (_, step) => ({ step, text: '界'.repeat(7000) }))
-      return { path: '/tmp/workflow.json', bytes: 750000, rows_total: 311, inline: { data } } as T
+      return { path: '/tmp/workflow.json', bytes: 750000, rows_total: 311, inline: { data },
+        page: { unit: 'rows', offset: 0, count: data.length, total: 311 } } as T
     }
     expect(argv[0]).toBe('brief')
     const captured = JSON.parse(await readFile(argv[argv.indexOf('--transcript')+1]!,'utf8'))
@@ -120,6 +121,7 @@ test('the actual model tool requests fresh Desktop history through authenticated
     expect(result.path).toBe('/tmp/workflow.json')
     expect(result.rows_total).toBe(311)
     expect(result.inline.data.map((row: { step: number }) => row.step)).toEqual([0, 1, 2])
+    expect(result.page).toEqual({ unit: 'rows', offset: 0, count: 3, total: 311 })
   } finally { await cleanup!?.();connection.mockRestore();run.mockRestore();await rm(directory,{recursive:true,force:true}) }
 })
 

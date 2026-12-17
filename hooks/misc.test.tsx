@@ -310,6 +310,8 @@ test('attribution passes its flags and prints its availability or verdict', asyn
 test('attributionText with nothing blamed and no verdict', () => {
   const quiet = { available: true, reason: null, mode: 'gold_free', agent: null, instance_id: null, blame_status: null, primary: null, scorecard: [], faults: [], notes: [] }
   expect(attributionText(quiet)).toBe('Attribution (gold_free): no verdict\nBlamed capabilities: none')
+  expect(attributionText({ ...quiet, faults: [{ capability: 'editing', error_type: '', confidence: 0 }] }))
+    .toContain('editing · — (confidence 0)')
   expect(attributionText({ ...quiet, available: false, reason: null })).toBe('Attribution is not available here.')
   expect(attributionText({ ...quiet, available: false, reason: 'No gold reference was found.' })).toBe('No gold reference was found.')
   expect(attributionText({ ...quiet, available: false, reason: 'Try pip install decaf-attribution.' }))

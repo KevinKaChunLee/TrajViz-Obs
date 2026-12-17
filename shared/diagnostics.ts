@@ -33,7 +33,7 @@ export type DoctorDoc = {
   reference_root: string | null
 }
 
-const str = (v: unknown): string => (typeof v === 'string' && v ? v : String(v ?? '?'))
+const str = (v: unknown): string => v == null || v === '' ? '—' : String(v)
 
 /** Keep upstream dependency names and installation commands out of attribution availability rows. */
 function attributionReason(reason: string | null, fallback: string): string {

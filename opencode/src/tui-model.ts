@@ -1,4 +1,4 @@
-import { fmtSecs as duration, fmtTime, watchLabel } from './shared/display.js'
+import { fmtSecs as duration, fmtTime, UNKNOWN, watchLabel } from './shared/display.js'
 export { duration, watchLabel }
 import type { EmptySnapshot, Snapshot } from './types.js'
 import { parseArgs, quoteArgument, tokenize } from './shared/args.js'
@@ -8,7 +8,7 @@ export type Tab = typeof TABS[number]
 export type Section = { title: string; lines: string[] }
 
 type ResultPage = { label: string; previous?: string; next?: string }
-type Page = { unit: string; offset: number; count: number; total: number }
+export type Page = { unit: string; offset: number; count: number; total: number }
 export type PageRequest = { args: string; back?: PageRequest }
 
 /** Keep visited offsets only for the lifetime of this result. With clipped
@@ -204,7 +204,7 @@ export function qualitySummary(snap: Snapshot): string {
 function qualityLines(snap: Snapshot): string[] {
   const summary = qualitySummary(snap)
   if (!summary && snap.data_quality?.capture_complete !== null) return []
-  return [summary || 'Capture completeness unknown', 'Unknown values use — / ·. /obs view data_quality']
+  return [summary || 'Capture completeness unknown', `Unknown values use ${UNKNOWN}. /obs view data_quality`]
 }
 
 /** A bounded sparkline: bin maxima retain short spikes and missing values stay unknown. */
@@ -220,7 +220,7 @@ export function trend(values: readonly (number | null)[], columns: number): stri
   }
   const maximum = Math.max(0, ...bins.filter((v): v is number => v !== null))
   const blocks = '▁▂▃▄▅▆▇█'
-  return bins.map(v => v === null ? '·' : blocks[maximum ? Math.min(7, Math.floor(Math.max(0, v) / maximum * 7)) : 0]).join('')
+  return bins.map(v => v === null ? UNKNOWN : blocks[maximum ? Math.min(7, Math.floor(Math.max(0, v) / maximum * 7)) : 0]).join('')
 }
 
 export function metrics(snap: Snapshot): { label: string; value: string; detail?: string }[] {

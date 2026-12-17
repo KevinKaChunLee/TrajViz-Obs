@@ -90,7 +90,7 @@ describe('Diagnostic presentation', () => {
 
   test('ordinary unknown capture completeness is never a warning by itself', () => {
     const snapshot = structuredClone(ZERO_SNAPSHOT)
-    snapshot.text = 'Data quality: Capture completeness unknown\nUnknown values use — / ·.'
+    snapshot.text = 'Data quality: Capture completeness unknown\nUnknown values use —.'
     const fragments = resultFragments(snapshot.text, snapshot)
     expect(joined(fragments)).toBe(snapshot.text)
     expect(fragments.some(fragment => fragment.tone === 'warning' || fragment.tone === 'danger')).toBe(false)
