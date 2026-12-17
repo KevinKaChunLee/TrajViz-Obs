@@ -221,6 +221,44 @@ test('a stuck shutdown fails a fixed-port restart promptly and leaves a later re
   await stopAll(f.$)
 })
 
+test('a fixed port stays reserved until both dashboard kinds finish closing', async () => {
+  const old = fakeStream(), fast = fakeStream(), next = fakeStream()
+  const f = await fresh([next.stream])
+  let release = () => {}
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const close = old.stream.return
+  old.stream.return = async value => { await gate; return close(value) }
+  // Two starts can reserve the same requested port before either child announces a URL.
+  const slowStart = startServerFrom(f.$, 'insight', old.stream, '', 7860)
+  const fastStart = startServerFrom(f.$, 'converge', fast.stream, '', 7860)
+  await stopAll(f.$)
+  await Promise.all([slowStart, fastStart])
+  const restart = startServer(f.$, 'insight', ['dashboard', '--port', '7860'])
+  await settle()
+  expect(fast.returned).toBe(true)
+  expect(f.spawned).toHaveLength(0)
+  release()
+  next.out(URL_LINE)
+  expect(await restart).toMatchObject({ url: 'http://127.0.0.1:7860' })
+  await stopAll(f.$)
+})
+
+test('a cancelled fixed-port restart reports cancellation even if shutdown times out', async () => {
+  const old = fakeStream()
+  const f = await fresh()
+  old.stream.return = () => new Promise(() => {})
+  const first = startServerFrom(f.$, 'insight', old.stream, '', 7860)
+  await stopServer(f.$, 'insight')
+  await first
+  const restart = startServer(f.$, 'insight', ['dashboard', '--port', '7860'])
+  await settle()
+  await stopServer(f.$, 'insight')
+  f.timers.at(-1)?.fire()
+  expect(await restart).toEqual({ error: 'the dashboard start was cancelled' })
+  expect(f.spawned).toHaveLength(0)
+  old.exit(0)
+})
+
 test('stopping while the host is resolving cwd cancels a start before it spawns a child', async () => {
   const s = fakeStream()
   const f = await fresh([s.stream])

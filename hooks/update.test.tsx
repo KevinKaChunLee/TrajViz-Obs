@@ -129,6 +129,25 @@ test('only a newer remote release recommends an update', async () => {
   }
 })
 
+test('explicit checks order prereleases by SemVer precedence and ignore build metadata', async () => {
+  for (const [version, available, upgrade] of [
+    ['1.0.0-rc.1', '1.0.0', true],
+    ['1.0.0-rc.2', '1.0.0-rc.10+build.3', true],
+    ['1.0.0-alpha', '1.0.0-alpha.1', true],
+    ['1.0.0-1', '1.0.0-beta', true],
+    ['1.0.0', '1.1.0-beta.1', true],
+    ['1.0.0', '1.0.0-rc.2', false],
+    ['1.0.0-rc.10', '1.0.0-rc.2', false],
+    ['1.0.0-rc.1+old', '1.0.0-rc.1+new', false],
+    ['1.0.0-rc.1', '1.0.0-rc.02', false],
+  ] as const) {
+    const h = host({ rows: [row({ version })], remote: catalog(available), cached: null })
+    const result = await updatePlugin(h.$, context('update --check'))
+    expect(result.text?.includes('Run /obs update')).toBe(upgrade)
+    expect(h.ran).toHaveLength(1)
+  }
+})
+
 test('invalid, ambiguous, wrong-marketplace and missing catalog versions stay unknown', async () => {
   for (const malformed of [null, { name: 'other', plugins: [{ name: 'trajviz-obs', version: '1.1.0' }] }, { ...catalog(), plugins: [catalog().plugins[0], catalog().plugins[0]] }, { ...catalog(), plugins: [{ name: 'trajviz-obs' }] }]) {
     const h = host({ remote: malformed, cached: malformed })
@@ -156,6 +175,32 @@ test('native apply refreshes only this marketplace and updates the exact user sc
   expect(h.timers).toEqual([])
   expect(h.commands).toEqual([])
   expect(h.statuses.at(-1)).toBe(undefined)
+})
+
+test('native refresh and update accept pretty JSON with or without progress and still verify the inventory', async () => {
+  for (const progress of ['', 'Refreshing…\r\n', '{"progress":"installing"}\n']) {
+    let version = '1.0.0'
+    const h = host({ run: async argv => {
+      if (argv[2] === 'list') return ok([row({ version })])
+      if (argv[2] === 'update') version = '1.1.0'
+      const doc = argv[2] === 'marketplace' ? JSON.stringify({ outcome: 'ok' }, null, 2)
+        : '{"details":{"message":"done }"}\n, "outcome":"ok", "newVersion":"1.1.0"\n}'
+      return { ...ok(null), stdout: progress + doc + '\r\n' }
+    } })
+    const result = await updatePlugin(h.$, context())
+    expect(result.text).toContain('Verified installed: 1.1.0')
+    expect(h.ran.at(-1)?.argv[2]).toBe('list')
+  }
+})
+
+test('native refresh rejects trailing garbage, incomplete output and truncated pretty JSON', async () => {
+  const stdout = JSON.stringify({ outcome: 'ok' }, null, 2)
+  for (const failure of [{ stdout: stdout + '\nmore' }, { stdout: stdout.slice(0, -1) }, { stdout, isStdoutTruncated: true }]) {
+    const h = host({ run: async argv => argv[2] === 'list' ? ok([row()]) : { ...ok(null), ...failure } })
+    const result = await updatePlugin(h.$, context())
+    expect(result.exitCode).toBe(1)
+    expect(h.ran).toHaveLength(2)
+  }
 })
 
 test('a verified interactive update schedules the native reload after its command returns', async () => {

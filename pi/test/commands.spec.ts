@@ -445,6 +445,25 @@ describe('Pi commands through the real shared bridge', () => {
   }, 30000)
 })
 
+test('auto_fix cleans up an unused worktree even after the command is cancelled', async () => {
+  const controller = new AbortController()
+  const f = await harness(async (args, signal) => {
+    if (args.includes('--discard-unforked')) {
+      expect(signal).not.toBe(controller.signal)
+      expect(signal?.aborted).toBe(false)
+      return { discarded: true }
+    }
+    return { needs_fork: true, worktree: '/copy', directory: '/copy', fork_token: 'nonce' }
+  })
+  Object.assign(f.context.sessionManager, { getSessionFile: () => 'parent.jsonl' })
+  Object.assign(f.context, { isIdle: () => true, hasPendingMessages: () => false })
+  f.backend.forkForFix = async () => { controller.abort(); throw new Error('fork rejected') }
+  await expect(f.run('auto_fix --issue 1 --apply 0123456789abcdef01234567', controller.signal))
+    .rejects.toThrow('Removed the unused worktree. fork rejected')
+  expect(f.calls).toHaveLength(2)
+  expect(f.calls[1]).toEqual([...f.calls[0]!, '--fork-token', 'nonce', '--discard-unforked'])
+})
+
 bridgeTest('issue_export writes bilingual JSON locally and auto_fix never edits an unsaved session', async () => {
   const f = await harness(invokeBridge)
   const result = await f.run('issue_export')

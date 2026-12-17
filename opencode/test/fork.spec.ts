@@ -37,8 +37,9 @@ async function fixture() {
   const stop = listenForFork(client, parent.id, 'run', { location: parent.location, signal: controller.signal }, () => true)
   backend.requestFork = async data => { emit({ data }) }
   cleanup.push(async () => { stop(); await backend.close(); await rm(root, { recursive: true }) })
-  const apply = () => backend.forkForFix(parent.id, target, controller.signal, 'run')
-  return { apply, backend, controller, child, parent, directory, target, fork, move, emit }
+  const retain = mock(() => {})
+  const apply = () => backend.forkForFix(parent.id, target, controller.signal, 'run', retain)
+  return { apply, backend, controller, child, parent, directory, target, fork, move, emit, retain }
 }
 
 test('only the applying window forks once, and a queued move must reach the worktree', async () => {
@@ -80,6 +81,20 @@ test('reject the source, a pre-existing fork, or an unrelated child even with a 
   child.fork.sessionID = 'ses_other'
   await expect(apply()).rejects.toThrow('verify')
   expect(move).not.toHaveBeenCalled()
+})
+
+test('a fork failure allows cleanup of the unused worktree', async () => {
+  const { apply, fork, retain } = await fixture()
+  fork.mockRejectedValueOnce(new Error('fork rejected'))
+  await expect(apply()).rejects.toThrow('could not fork')
+  expect(retain).not.toHaveBeenCalled()
+})
+
+test('an uncertain move protects the worktree even if the reply fails', async () => {
+  const { apply, move, retain } = await fixture()
+  move.mockRejectedValueOnce(new Error('lost reply'))
+  await expect(apply()).rejects.toThrow('lost reply')
+  expect(retain).toHaveBeenCalledTimes(1)
 })
 
 test('a failed or misdirected move never authorizes editing', async () => {

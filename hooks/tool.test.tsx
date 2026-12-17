@@ -161,6 +161,27 @@ test('issues reports the full count when the snapshot carries only its top previ
   expect(JSON.parse(result.result ?? '')).toEqual({ issues: SNAPSHOT.issues.slice(0, 1), total: 37 })
 })
 
+test('issues and health keep the largest complete UTF-8 page including coverage and total', async ($, on) => {
+  const rows = [1, 2, 3].map(id => ({ id, detail: '表'.repeat(8_000) }))
+  const coverage = { status: 'partial', basis: 'captured_operations' }
+  const data_quality = PARTIAL_SNAPSHOT.data_quality
+  host(on, { snapshot: json({ ...SNAPSHOT, counts: { ...SNAPSHOT.counts, issues: 17 }, issues: rows, health: rows,
+    availability: { issues: coverage, health: coverage }, data_quality }) })
+  await start($)
+  for (const what of ['issues', 'health']) {
+    const result = await callObs($, { what })
+    expect(JSON.parse(result.result ?? '')).toEqual({
+      [what]: rows.slice(0, 2), total: what === 'issues' ? 17 : 3, availability: coverage, data_quality,
+    })
+  }
+})
+
+test('an oversized first snapshot row never looks like an empty list', async ($, on) => {
+  host(on, { snapshot: json({ ...SNAPSHOT, issues: [{ detail: '表'.repeat(22_000) }] }) })
+  await start($)
+  expect((await callObs($, { what: 'issues' })).result).toContain('output exceeds the 64 KB tool limit')
+})
+
 test('what: "brief" answers the bridge brief of the current session', async ($, on) => {
   const { ran } = host(on, { brief: json({ brief: 'Session: 311 assistant steps, 196 tool calls.' }) })
   await start($)

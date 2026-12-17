@@ -72,6 +72,26 @@ await copyFile('../LICENSE', 'LICENSE')
 }
 
 describe('server-owned local checkout updates', () => {
+  test.skipIf(process.platform === 'win32')('desktop launches find user-local Git and Bun after inherited PATH entries', async () => {
+    const home = await mkdtemp(path.join(tmpdir(), 'trajviz update home ')); directories.push(home)
+    const gitBin = path.join(home, '.local/bin'), bunBin = path.join(home, '.bun/bin')
+    for (const file of [path.join(gitBin, 'git'), path.join(bunBin, 'bun')]) {
+      await mkdir(path.dirname(file), { recursive: true })
+      await writeFile(file, '#!/bin/sh\necho "$PATH"\n', { mode: 0o700 })
+    }
+    for (const platform of ['linux', 'darwin']) {
+      const { stdout } = await promisify(execFile)(process.execPath, ['--eval', `
+        import { runLocalUpdateCommand } from '../shared/local-update.ts'
+        Object.defineProperty(process, 'platform', { value: '${platform}' })
+        const run = command => runLocalUpdateCommand(command, ['--version'], process.cwd())
+        console.log(JSON.stringify([(await run('git')).trim(), (await run('bun')).trim(), process.env.PATH]))
+      `], { cwd: path.join(import.meta.dir, '..'), env: { ...process.env, HOME: home, PATH: home } })
+      const fallback = platform === 'darwin' ? '/opt/homebrew/bin:/usr/local/bin' : '/usr/local/bin'
+      const childPath = `${home}:${bunBin}:${gitBin}:${fallback}`
+      expect(JSON.parse(stdout)).toEqual([childPath, childPath, home])
+    }
+  })
+
   test('check is read-only and exposes the exact shared checkout revision and actions', async () => {
     const h = await fixture(), before = await readdir(path.join(h.root, '.git'))
     const plan = await h.plan()

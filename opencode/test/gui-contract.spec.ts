@@ -320,7 +320,11 @@ describe('Desktop command coordination', () => {
     try {
       await ui.start(h.origin, 'overview --session /server/capture.json --session-id A').done
       expect(ui.follow(h.origin, 'issues')).toContain('--session-id')
-      expect(ui.follow(h.origin, 'analyze -- --session')).toMatch(/^analyze --session .* --session-id .* -- --session$/)
+      for (const command of ['analyze', '  analyze', '"analyze"', "  'analyze'"]) {
+        expect(ui.follow(h.origin, command + ' -- --session')).toBe('analyze --session "/server/capture.json" --session-id "A" -- --session')
+        const explicit = command + ' --session ses_other'
+        expect(ui.follow(h.origin, explicit)).toBe(explicit)
+      }
       for (const args of ['help', 'setup --extras app', 'doctor', 'schemas /server/schemas', 'sessions 20', 'watch off', 'statusline on', 'cancel']) expect(ui.follow(h.origin, args)).toBe(args)
       for (const args of ['issues --session ses_other', "analyze what's missing --session ses_other", 'overview --session /server/capture.json --session-id B']) expect(ui.follow(h.origin, args)).toBe(args)
     } finally { ui.dispose() }

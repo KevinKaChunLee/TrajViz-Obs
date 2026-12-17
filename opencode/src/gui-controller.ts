@@ -100,8 +100,9 @@ export class GuiController {
     const target = this.target(origin)
     if (!target.selector && target.id === origin.id) return args
     const selection = quoteOption('session', target.selector ?? target.id) + (target.captureSessionID ? ` ${quoteOption('session-id', target.captureSessionID)}` : '')
-    // After --, the remainder of an analysis question must stay literal.
-    return parsed.sub === 'analyze' ? args.replace(/^analyze\b/, () => `analyze ${selection}`) : `${args} ${selection}`
+    // The first token parsed as analyze, even if quoted. Insert the selector
+    // before the question so anything after -- remains literal.
+    return parsed.sub === 'analyze' ? args.replace(/^\s*\S+/, () => `analyze ${selection}`) : `${args} ${selection}`
   }
   private key(origin: GuiOrigin, target: GuiTarget) { return JSON.stringify([origin.key, target.id]) }
   private claim(key: string) { const next = (this.generations.get(key) ?? 0) + 1; this.generations.set(key, next); return next }

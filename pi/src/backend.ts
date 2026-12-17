@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, lstat, readFile, unlink, realpath } from 'node:fs/promises'
 import path from 'node:path'
@@ -65,10 +65,12 @@ export class Backend {
       }
     }
   }
-  async forkForFix(ctx: ExtensionContext, { sessionID, leafID }: Source, directory: string): Promise<string> {
+  async forkForFix(ctx: ExtensionContext, { sessionID, leafID }: Source, directory: string,
+                   retain?: () => void, signal?: AbortSignal): Promise<string> {
     const manager = ctx.sessionManager, file = manager.getSessionFile()
     if (!file) throw new Error('Auto-fix needs the current saved, idle Pi session.')
     const checkCurrent = () => {
+      signal?.throwIfAborted()
       const current = ctx.sessionManager
       if (!leafID || current.getSessionId() !== sessionID || current.getLeafId() !== leafID
         || current.getSessionFile() !== file || !ctx.isIdle() || ctx.hasPendingMessages()) {
@@ -86,7 +88,16 @@ export class Backend {
       || records.some((line, index) => JSON.stringify(JSON.parse(line)) !== JSON.stringify(entries[index]))) {
       throw new Error('The saved Pi session no longer matches the active branch.')
     }
-    const child = SessionManager.forkFrom(file, directory)
+    const id = randomUUID()
+    let child: SessionManager
+    try {
+      child = SessionManager.forkFrom(file, directory, undefined, { id })
+    } catch (error) {
+      // Pi writes the header before copying the remaining records. A partial fork may be discoverable.
+      if (!SessionManager.findById || SessionManager.findById(directory, id)) retain?.()
+      throw error
+    }
+    retain?.() // The child now references this worktree even if subsequent checks fail.
     const childFile = child.getSessionFile()
     if (!childFile || childFile === file) throw new Error('Pi did not create a new session file.')
     await chmod(childFile, 0o600)
@@ -195,7 +206,7 @@ export class Backend {
     const source = index < 0 ? undefined : argv[index + 1]
     const labelsAt = argv.indexOf('--cached-labels')
     const labelRevision = labelsAt >= 0
-      ? await lstat(argv[labelsAt + 1]!).then(file => [file.size, file.mtimeMs, file.ctimeMs], () => undefined)
+      ? await lstat(argv[labelsAt + 1]!).then(file => [file.size, file.mtimeMs, file.ctimeMs], () => randomUUID())
       : undefined
     const signature = JSON.stringify([argv, usageArgs, labelRevision, source ? this.liveDigests.get(source) : undefined])
     const prior = this.servers.get(key)

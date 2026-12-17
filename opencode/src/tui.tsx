@@ -183,7 +183,11 @@ export function setup(context: Plugin.Context): () => void {
   const stopEvents = context.data.listen(({ details }) => {
     if (details.type === 'server.connected') {
       for (const id of nativeUpdates.keys()) jobs.get(id)?.abort()
-      if (confirmation()?.action === 'model') confirmation()?.cancel()
+      const pending = confirmation()
+      if (pending?.action === 'model') {
+        pending.cancel()
+        notice('OpenCode reconnected. Confirmation cancelled and no model call was made. Run the command again.')
+      }
       subscribe()
       const base = active()
       if (base && (settings.statusline || context.ui.panel.current()?.name === PANEL)) schedule(selected(base))

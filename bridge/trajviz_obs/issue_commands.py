@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
 import time
 from pathlib import Path
@@ -32,8 +33,11 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--current-id", required=True)
     p.add_argument("--issue", type=int)
     p.add_argument("--apply")
-    # The host supplies this only after it has verified the native fork's directory.
-    p.add_argument("--fork-id", help=argparse.SUPPRESS)
+    # Only the native host may finish or release a prepared worktree.
+    p.add_argument("--fork-token", help=argparse.SUPPRESS)
+    completion = p.add_mutually_exclusive_group()
+    completion.add_argument("--fork-id", help=argparse.SUPPRESS)
+    completion.add_argument("--discard-unforked", action="store_true", help=argparse.SUPPRESS)
 
 
 @register("issue_export")
@@ -142,11 +146,39 @@ def _discard_unforked_copy(root: Path, tree: Path, head: str, *, created: bool) 
         return False
 
 
+def _worktree(root: Path, token: str) -> Path:
+    if not re.fullmatch("[a-f0-9]{24}", token):
+        raise BridgeError("auto_fix", "Invalid worktree approval.")
+    tree = Path.home().resolve() / ".codex" / "worktrees" / f"obs-{token}" / root.name
+    if tree.is_relative_to(root) or tree.resolve() != tree:
+        raise BridgeError("auto_fix", "The worktree must be outside the source repository and free of symlinks.")
+    return tree
+
+
+def _pending_fork(args: argparse.Namespace, root: Path, tree: Path, head: str, nonce: str) -> Path:
+    """Unlinking this marker claims one attempt, even if a retry reuses the same preview and path."""
+    gitfile = (tree / ".git").lstat()
+    attempt = [nonce, args.host, args.current_id, str(root), head, gitfile.st_dev, gitfile.st_ino, gitfile.st_mtime_ns]
+    digest = hashlib.sha256(json.dumps(attempt).encode()).hexdigest()
+    return tree.parent / f".obs-pending-{digest}"
+
+
+def _release_pending_fork(args: argparse.Namespace) -> bool:
+    # The capture, source checkout or approval may have changed during a failed fork.
+    # Only the original pending copy is eligible. No user-supplied path is accepted.
+    root = Path(_git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve()
+    tree = _worktree(root, args.apply)
+    head = _git(tree, "rev-parse", "--verify", "HEAD")
+    try:
+        _pending_fork(args, root, tree, head, args.fork_token).unlink()
+    except OSError as exc:
+        raise BridgeError("auto_fix", f"Cannot verify the pending fork. Inspect {tree}.") from exc
+    return _discard_unforked_copy(root, tree, head, created=True)
+
+
 def _apply(tree: Path, directory: Path, name: str, previous: bytes, line: str, fork_id: str,
            args: argparse.Namespace) -> dict:
     path = tree / name
-    if not fork_id or fork_id == args.current_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", fork_id):
-        raise BridgeError("auto_fix", "Could not verify a distinct forked session.")
     if _contents(path) != previous:
         raise BridgeError("auto_fix", f"{name} changed since the preview.")
     # Never follow a symlink, touch another inode or replace any existing text.
@@ -209,9 +241,13 @@ def _approval(plan: list, supplied: str | None) -> str:
 
 @register("auto_fix")
 def auto_fix(args: argparse.Namespace) -> dict:
-    if args.kind != "current" or args.session_id is not None or not args.current_id or (
-            args.fork_id is not None and (not args.apply or args.host == "claude")):
+    if args.kind != "current" or args.session_id is not None or not args.current_id:
         raise BridgeError("auto_fix", "Auto-fix requires the current native session.")
+    completing = args.fork_id is not None or args.discard_unforked
+    if completing != (args.fork_token is not None) or (completing and (not args.apply or args.host == "claude")):
+        raise BridgeError("auto_fix", "Expected a pending native fork and its approval.")
+    if args.discard_unforked:
+        return {"discarded": _release_pending_fork(args)}
     try:
         # Claude reads the live transcript again after checkout. Pin its revision before loading.
         transcript = Path(args.transcript)
@@ -249,9 +285,7 @@ def auto_fix(args: argparse.Namespace) -> dict:
     plan = [args.host, args.current_id, str(root), str(Path.cwd()), head, issue, name, line,
             hashlib.sha256(previous).hexdigest(), _history_digest(run)]
     token = _approval(plan, args.apply)
-    tree = Path.home().resolve() / ".codex" / "worktrees" / f"obs-{token}" / root.name
-    if tree.is_relative_to(root) or tree.resolve() != tree:
-        raise BridgeError("auto_fix", "The worktree must be outside the source repository and free of symlinks.")
+    tree = _worktree(root, token)
     if args.apply is None:
         return {"text": f"Preview · #{issue['id']} {issue['title']}\nSource: {Path.cwd()} ({head[:10]})\n"
                         f"Fork the current session locally. Append one line to {name} in a detached copy:\n{line}\n"
@@ -279,7 +313,14 @@ def auto_fix(args: argparse.Namespace) -> dict:
             from .claude_fork import fork_session
             fork_id = fork_session(transcript, args.current_id, directory, expected=revision)
         elif fork_id is None:
-            return {"directory": str(directory), "worktree": str(tree), "needs_fork": True}
+            nonce = secrets.token_hex(16)
+            _pending_fork(args, root, tree, head, nonce).touch(mode=0o600, exist_ok=False)
+            return {"directory": str(directory), "worktree": str(tree), "needs_fork": True,
+                    "fork_token": nonce}
+        if not fork_id or fork_id == args.current_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", fork_id):
+            raise BridgeError("auto_fix", "Could not verify a distinct forked session.")
+        if args.host != "claude":
+            _pending_fork(args, root, tree, head, args.fork_token).unlink()
         result = _apply(tree, directory, name, previous, line, fork_id, args)
         try:
             note = record_baseline(run, issue, fork_id, tree)

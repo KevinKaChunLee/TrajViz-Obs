@@ -53,9 +53,9 @@ const OPTIONS_TEXT = 'options must be an object of k: v (strings, numbers or boo
 // model. A nested {text,path} object passes the generic type but core rejects it.
 type ObsResult = ToolCallResult<'mcp__trajviz-obs__obs'> & { result: string }
 
+const OUTPUT_TOO_LARGE = 'TrajViz output exceeds the 64 KB tool limit. Run /obs for the overview, or /obs view <id> for its full view file.'
 const answer = (text: string): ObsResult => ({
-  result: new TextEncoder().encode(text).length <= TOOL_BYTES ? text
-    : 'TrajViz output exceeds the 64 KB tool limit. Run /obs for the overview, or /obs view <id> for its full view file.',
+  result: new TextEncoder().encode(text).length <= TOOL_BYTES ? text : OUTPUT_TOO_LARGE,
 })
 
 /** `limit` as a row count (the default when left out), or null when it is not a whole number from 1 to MAX_LIMIT. */
@@ -121,9 +121,13 @@ async function snapshotRows($: EngineInterface, options: PluginOptions, what: 'i
   checkSelection(selection)
   if (snap === null || isEmpty(snap)) return emptyAnswer(selection)
   const rows: unknown[] = snap[what]
-  return answer(JSON.stringify({ [what]: rows.slice(0, limit), total: what === 'issues' ? (snap.counts.issues ?? rows.length) : rows.length,
-    ...(snap.availability?.[what] ? { availability: snap.availability[what] } : {}), ...(snap.data_quality ? { data_quality: snap.data_quality } : {}),
+  const total = what === 'issues' ? (snap.counts.issues ?? rows.length) : rows.length
+  const text = toolPage(rows, total, limit, data => JSON.stringify({
+    [what]: data, total,
+    ...(snap.availability?.[what] ? { availability: snap.availability[what] } : {}),
+    ...(snap.data_quality ? { data_quality: snap.data_quality } : {}),
   }, null, 2))
+  return { result: text ?? OUTPUT_TOO_LARGE }
 }
 
 /** The bridge's `brief` of the session. */

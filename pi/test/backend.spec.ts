@@ -197,6 +197,19 @@ describe('Pi dashboard lifecycle', () => {
     expect(await backend.stop('current')).toBe(false)
   })
 
+  test('unreadable cached label metadata prevents reuse of a stale dashboard', async () => {
+    const { backend, directory } = await fixture()
+    const launches = stub(backend)
+    const argv = ['dashboard', '--cached-labels', path.join(directory, 'missing.json')]
+    const signal = new AbortController().signal
+    await backend.serve('current', argv, [], signal)
+    const child = backend.servers.get('current')!.child
+    await backend.serve('current', argv, [], signal)
+    expect(backend.servers.get('current')!.child).not.toBe(child)
+    expect(launches).toHaveLength(2)
+    await backend.close()
+  })
+
   test('changed capture restarts its dashboard and external files remain direct inputs', async () => {
     const { backend, ctx, manager, directory } = await fixture()
     const launches = stub(backend)
@@ -313,6 +326,32 @@ test('a missing or truncated Pi session is never initialized by auto_fix', async
   await writeFile(file, '')
   await expect(fork()).rejects.toThrow('no longer matches')
   expect(await readFile(file, 'utf8')).toBe('')
+})
+
+test('auto_fix checks cancellation after reading the parent and protects an actual Pi fork', async () => {
+  const { backend, ctx, manager, directory } = await fixture()
+  setenv('PI_CODING_AGENT_DIR', directory)
+  const file = path.join(directory, 'parent.jsonl'), copy = path.join(directory, 'copy')
+  await mkdir(copy)
+  Object.assign(manager, { getSessionFile: () => file })
+  Object.assign(ctx, { isIdle: () => true, hasPendingMessages: () => false })
+  manager.appendMessage(user('Reviewed turn'))
+  const source = await backend.source(ctx)
+  const saved = [manager.getHeader(), ...manager.getEntries()].map(row => JSON.stringify(row)).join('\n') + '\n'
+  await writeFile(file, saved)
+  let retained = false
+  const controller = new AbortController()
+  const fork = (signal?: AbortSignal) => backend.forkForFix(ctx, source, copy, () => { retained = true }, signal)
+  const pending = fork(controller.signal)
+  controller.abort(new Error('Cancelled'))
+  await expect(pending).rejects.toThrow('Cancelled')
+  expect(retained).toBe(false)
+  await expect(stat(path.join(directory, 'sessions'))).rejects.toThrow()
+  const id = await fork()
+  expect(retained).toBe(true)
+  expect(id).not.toBe(source.sessionID)
+  expect(SessionManager.findById(copy, id)).toBeTruthy()
+  expect(await readFile(file, 'utf8')).toBe(saved)
 })
 
 test('auto_fix refuses a newer saved Pi turn completed while preparing the worktree', async () => {

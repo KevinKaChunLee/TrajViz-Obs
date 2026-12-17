@@ -420,10 +420,14 @@ def _validated_labels(path: Path, *, cached: bool) -> str | None:
             raise BridgeError("not_found", f"No such labels sidecar: {path}", path=str(path))
         tv.label_views(path)
         return str(path.resolve(strict=True))
-    except (LoadError, OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
-        if not cached:
+    except (LoadError, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError,
+            OverflowError, RecursionError) as exc:
+        if cached:
+            return None
+        if isinstance(exc, (LoadError, OSError)):
             raise
-        return None
+        # The upstream loader assumes a mapping and can leak structural errors for valid JSON.
+        raise LoadError("Invalid labels sidecar.", code="invalid_labels", path=str(path)) from exc
 
 
 def serve_insight(transcript_path: str | None, port: int | None, *, exit_on_stdin: bool = False,

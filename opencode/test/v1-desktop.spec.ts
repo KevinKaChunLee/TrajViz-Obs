@@ -86,6 +86,17 @@ test('Desktop explains when a local dashboard opened without the session', async
   expect(JSON.stringify(parts)).not.toContain(dir)
 })
 
+test('Desktop warns about skipped labels without forwarding terminal instructions or private paths', async () => {
+  await hooks.config!({})
+  spyOn(Backend.prototype, 'serve').mockResolvedValue({ url: 'http://127.0.0.1:8053/', labels_preloaded: false })
+  const parts = await command('dashboard')
+  expect(parts[1]?.text).toContain('Open session dashboard')
+  expect(parts[1]?.text).toContain('Cached labels could not load')
+  expect(parts[1]?.text).toContain('Labels tab')
+  expect(parts[1]?.text).not.toContain('/obs label')
+  expect(JSON.stringify(parts)).not.toContain(dir)
+})
+
 test('Desktop uses the running sidecar version and allows time for cold setup plus dashboard startup', async () => {
   await hooks.config!({})
   const timeout = spyOn(AbortSignal, 'timeout')

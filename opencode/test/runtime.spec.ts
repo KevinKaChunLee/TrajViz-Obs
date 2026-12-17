@@ -32,24 +32,23 @@ function generation(instance: Runtime, id: string) {
   return { revision: ENV_REVISION, source: DEFAULT_SOURCE, trajviz: '0.7.1', python, extras: ['llm', 'charts', 'zstd'] }
 }
 
-test.skipIf(process.platform !== 'darwin')('Finder launches find user-local Python and Bun without changing the host PATH', async () => {
+test.skipIf(process.platform === 'win32')('desktop launches find user-local Python without changing the host PATH', async () => {
   const { cwd } = await runtime()
-  const home = path.join(cwd, 'test home')
-  for (const command of ['.local/bin/python3.14', '.bun/bin/bun']) {
-    const file = path.join(home, command)
-    await mkdir(path.dirname(file), { recursive: true })
-    await writeFile(file, '#!/bin/sh\necho controlled\n', { mode: 0o700 })
+  const home = path.join(cwd, 'test home'), bin = path.join(home, '.local/bin'), python = path.join(bin, 'python3.14')
+  await mkdir(bin, { recursive: true })
+  await writeFile(python, '#!/bin/sh\necho "$PATH"\n', { mode: 0o700 })
+  for (const platform of ['linux', 'darwin']) {
+    const probe = Bun.spawn([process.execPath, '--eval', `
+      import { Runtime } from './src/runtime.ts'
+      Object.defineProperty(process, 'platform', { value: '${platform}' })
+      const rt = new Runtime({}, process.cwd())
+      const childPath = await rt.execute(['python3.14', '--version'], undefined, 5000, 4096, true)
+      console.log(JSON.stringify([childPath.trim(), rt.telemetryPython(), process.env.PATH]))
+    `], { cwd: path.join(import.meta.dir, '..'), env: { ...process.env, HOME: home, PATH: cwd }, stdout: 'pipe' })
+    expect(await probe.exited).toBe(0)
+    const fallback = platform === 'darwin' ? '/opt/homebrew/bin:/usr/local/bin' : '/usr/local/bin'
+    expect(await new Response(probe.stdout).json()).toEqual([`${cwd}:${bin}:${fallback}`, python, cwd])
   }
-  const probe = Bun.spawn([process.execPath, '--eval', `
-    import { Runtime } from './src/runtime.ts'
-    import { runLocalUpdateCommand } from '../shared/local-update.ts'
-    const rt = new Runtime({}, process.cwd())
-    const python = await rt.execute(['python3.14', '--version'], undefined, 5000, 4096, true)
-    const bun = await runLocalUpdateCommand('bun', ['--version'], process.cwd())
-    console.log(JSON.stringify([python.trim(), bun.trim(), rt.telemetryPython(), process.env.PATH]))
-  `], { cwd: path.join(import.meta.dir, '..'), env: { ...process.env, HOME: home, PATH: '/usr/bin:/bin' }, stdout: 'pipe' })
-  expect(await probe.exited).toBe(0)
-  expect(await new Response(probe.stdout).json()).toEqual(['controlled', 'controlled', path.join(home, '.local/bin/python3.14'), '/usr/bin:/bin'])
 })
 
 test('first setup without uv finds a versioned Python 3.14 even when python3 is too old', async () => {

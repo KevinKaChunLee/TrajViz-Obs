@@ -505,7 +505,7 @@ describe('OpenCode command adapter', () => {
     } finally { h.cleanup() }
   })
 
-  test.each(['cancel', 'dispose', 'reconnect'])('%s releases an unanswered model confirmation and ignores late approval', async action => {
+  test.each(['cancel', 'dispose', 'reconnect', 'replace client'])('%s releases an unanswered model confirmation and ignores late approval', async action => {
     const h = host(), entered = Promise.withResolvers<void>(), answer = Promise.withResolvers<boolean>()
     h.rpc.run.mockResolvedValueOnce({ text: 'Plan', confirmation: { id: 'plan-1', title: 'Run?', message: 'Five calls' } })
     h.confirm.mockImplementationOnce(async () => { entered.resolve(); return answer.promise })
@@ -514,8 +514,14 @@ describe('OpenCode command adapter', () => {
       await entered.promise
       if (action === 'cancel') await h.command('cancel')
       else if (action === 'dispose') h.cleanup()
+      else if (action === 'replace client') h.reconnect({ ...h.client })
       else h.nativeEvent('server.connected')
       await running
+      if (action === 'reconnect' || action === 'replace client') {
+        h.nativeEvent('server.connected')
+        expect(h.toast).toHaveBeenCalledTimes(1)
+        expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/reconnected.*no model call/i) }))
+      }
       expect(h.dialogClear).toHaveBeenCalledTimes(1)
       expect(h.rpc.cancel).toHaveBeenCalledTimes(1)
       expect(h.memory.get('ui-v1')).toHaveProperty('running', {})

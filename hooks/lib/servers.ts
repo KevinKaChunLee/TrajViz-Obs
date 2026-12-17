@@ -136,8 +136,11 @@ function closeServer($: EngineInterface, server: Server): void {
   if (!port) return
   let timer: Timer | undefined
   const timeout = new Promise<boolean>(resolve => { timer = $.clock.after(5_000, () => resolve(false)) })
-  const closing = Promise.race([closed.then(() => true), timeout]).finally(() => {
-    timer?.cancel()
+  // Both dashboard kinds can request the same port before either child has announced its URL.
+  const previous = closingPorts.get(port)
+  const current = Promise.race([closed.then(() => true), timeout]).finally(() => timer?.cancel())
+  const pending = previous ? Promise.all([previous, current]).then(([a, b]) => a && b) : current
+  const closing = pending.finally(() => {
     if (closingPorts.get(port) === closing) closingPorts.delete(port)
   })
   closingPorts.set(port, closing)
@@ -276,10 +279,15 @@ export async function startServer($: EngineInterface, kind: Kind, argv: string[]
   const pending = (async () => {
     await stopped
     const port = Number(argvValue(argv, 'port') ?? 0)
-    const closing = closingPorts.get(port)
-    if (closing && !await closing) return { error: `the previous dashboard is still closing port ${port}. Retry in a moment.` }
     const cwd = await $.session.cwd()
-    if (startTokens.get(kind) !== token) return { error: 'the dashboard start was cancelled' }
+    let released = true
+    for (;;) {
+      if (startTokens.get(kind) !== token) return { error: 'the dashboard start was cancelled' }
+      if (!released) return { error: `the previous dashboard is still closing port ${port}. Retry in a moment.` }
+      const closing = closingPorts.get(port)
+      if (!closing) break
+      released = await closing
+    }
     if (generation !== undefined && generation !== publicationGeneration()) return { error: 'The selected session changed during analysis; run /obs again.' }
     return startServerFrom($, kind, $.process.spawn({ argv, cwd }), identity, port)
   })()

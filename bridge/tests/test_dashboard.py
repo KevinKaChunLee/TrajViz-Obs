@@ -560,7 +560,9 @@ def test_incompatible_cached_labels_show_notice_and_clear_on_another_trajectory(
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("content", [b"{", b"{}", b"\xff", b'{"steps":[null]}', None])
+@pytest.mark.parametrize("content", [
+    b"{", b"{}", b"\xff", b'{"steps":[null]}', b"[]", b"null", b"123", b'"x"', b"true", None,
+])
 def test_unreadable_cached_labels_do_not_block_or_leak_into_dashboard(
         fixture_session, tmp_path, run_cli, monkeypatch, content):
     from trajviz_obs import dashboard_cmd
@@ -582,11 +584,29 @@ def test_unreadable_cached_labels_do_not_block_or_leak_into_dashboard(
     assert (labels.read_bytes() if labels.exists() else None) == content
 
 
-def test_dashboard_rejects_invalid_label_sidecar_before_launch(fixture_session, tmp_path, run_cli):
+@pytest.mark.parametrize("content", ["{}", "[]", "null", "123", '"x"', '{"steps":[null]}'])
+def test_dashboard_rejects_invalid_label_sidecar_before_launch(fixture_session, tmp_path, run_cli, content):
     labels = tmp_path / "invalid.json"
-    labels.write_text("{}", encoding="utf-8")
+    labels.write_text(content, encoding="utf-8")
     code, out = run_cli(["dashboard", "--transcript", str(fixture_session), "--labels", str(labels)])
     assert code == 1 and out["error"]["trajviz_code"] == "invalid_labels"
+
+
+def test_label_loader_index_error_is_treated_as_invalid_data(tmp_path, monkeypatch):
+    import agent_trajviz as tv
+
+    from trajviz_obs.dashboard_cmd import _validated_labels
+
+    labels = tmp_path / "labels.json"
+    labels.write_text("{}", encoding="utf-8")
+
+    def invalid_index(_):
+        raise IndexError
+
+    monkeypatch.setattr(tv, "label_views", invalid_index)
+    assert _validated_labels(labels, cached=True) is None
+    with pytest.raises(tv.LoadError, match="Invalid labels sidecar"):
+        _validated_labels(labels, cached=False)
 
 
 def test_dashboard_rejects_missing_label_sidecar_before_launch(fixture_session, tmp_path, run_cli):

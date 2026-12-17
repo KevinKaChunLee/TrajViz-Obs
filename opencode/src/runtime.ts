@@ -13,11 +13,14 @@ export type Options = {
   openBrowser?: boolean; watch?: boolean; statusline?: boolean; dashboardPort?: number
 }
 type Environment = { python: string; source: string; trajviz: string; revision: number; extras: string[]; pythonOption?: string; sourceCwd?: string }
-/** Finder can omit user-local tools and Homebrew. Append fallbacks only to child processes. */
+/** Desktop launchers can omit user-local Python and uv. Keep the host's PATH first. */
 function runtimeEnv(): NodeJS.ProcessEnv {
-  if (process.platform !== 'darwin') return process.env
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return process.env
   const dirs = (process.env.PATH || '/usr/bin:/bin').split(path.delimiter)
-  dirs.push(path.join(homedir(), '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin')
+  const home = homedir()
+  if (path.isAbsolute(home) && !home.includes(path.delimiter)) dirs.push(path.join(home, '.local/bin'))
+  if (process.platform === 'darwin') dirs.push('/opt/homebrew/bin')
+  dirs.push('/usr/local/bin')
   return { ...process.env, PATH: [...new Set(dirs)].join(path.delimiter) }
 }
 

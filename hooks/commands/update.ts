@@ -1,5 +1,4 @@
 import type { CommandRunResult, EngineInterface, ProcessRunResult } from 'claude-code'
-import { newerRelease } from '../../shared/update-notice'
 import { configDir } from '../lib/paths'
 import { displayText } from '../lib/format'
 import { publicationGeneration } from '../lib/publication'
@@ -46,11 +45,21 @@ function json(text: string): unknown {
 
 /** Native mutation commands print their structured result after any progress lines. */
 function nativeDocument(result: ProcessRunResult): Record<string, unknown> | undefined {
-  if (result.isStdoutTruncated || result.isStderrTruncated) return undefined
-  try {
-    const value = json(result.stdout.trim().split('\n').at(-1) ?? '')
-    return object(value) ? value : undefined
-  } catch { return undefined }
+  if (result.isStdoutTruncated || result.isStderrTruncated || result.stdout.length > MAX_JSON) return undefined
+  function parse(text: string): Record<string, unknown> | undefined {
+    try {
+      const value = json(text)
+      return object(value) ? value : undefined
+    } catch { return undefined }
+  }
+  const output = result.stdout.trim()
+  const doc = parse(output)
+  if (doc) return doc
+  // Skip text and complete JSON progress lines, parsing the remaining suffix just once.
+  const lines = output.split('\n')
+  const start = lines.findIndex((line, index) =>
+    line.trimStart().startsWith('{') && (index === lines.length - 1 || !parse(line)))
+  return start > 0 ? parse(lines.slice(start).join('\n')) : undefined
 }
 
 function nativeMessage(result: ProcessRunResult): string {
@@ -177,12 +186,38 @@ async function target($: EngineInterface, rows: Installation[], configuration: s
   return { installation: first.row, marketplace, metadata: known[marketplace] as Marketplace }
 }
 
+/** Explicit checks include prereleases. Build metadata has no effect on SemVer precedence. */
+function versionParts(version: string): string[] | undefined {
+  if (version.length >= 128) return
+  const match = /^(\d+\.\d+\.\d+)(?:-([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$/.exec(version)
+  if (!match) return
+  const parts = [...match[1]!.split('.'), ...(match[2]?.split('.') ?? [])]
+  return parts.some(part => /^0\d+$/.test(part)) ? undefined : parts
+}
+
+function newerVersion(installed: string, available: string): boolean {
+  const from = versionParts(installed), to = versionParts(available)
+  if (!from || !to) return false
+  for (let i = 0; i < Math.min(from.length, to.length); i++) {
+    const a = from[i]!, b = to[i]!
+    if (a === b) continue
+    const numericA = /^\d+$/.test(a), numericB = /^\d+$/.test(b)
+    if (numericA !== numericB) return numericA
+    // Comparing lengths first avoids losing precision on large numeric identifiers.
+    if (numericA && a.length !== b.length) return b.length > a.length
+    return b > a
+  }
+  // Stable outranks every prerelease of the same core. A longer prerelease wins a prefix tie.
+  if (from.length === 3 || to.length === 3) return to.length < from.length
+  return to.length > from.length
+}
+
 function catalogVersion(value: unknown, marketplace: string): string | undefined {
   if (!object(value) || value.name !== marketplace || !Array.isArray(value.plugins)) return undefined
   const entries = value.plugins.filter((entry): entry is PluginEntry => object(entry) && entry.name === NAME)
   if (entries.length !== 1) return undefined
   const version = entries[0]!.version
-  return typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(version) && version.length < 128 ? version : undefined
+  return typeof version === 'string' && versionParts(version) ? version : undefined
 }
 
 /** A remote check reads the configured ref, including pins; it never refreshes a marketplace. */
@@ -325,7 +360,7 @@ export async function updatePlugin($: EngineInterface, ctx: CommandContext): Pro
       if (row.scope === 'managed') next = 'This installation is managed by your administrator.'
       else if (latest.remote && latest.version === row.version) {
         next = currentVersion === row.version ? 'TrajViz Obs is up to date.' : RELOAD_GUIDANCE
-      } else if (latest.remote && latest.version && newerRelease(row.version, latest.version)) {
+      } else if (latest.remote && latest.version && newerVersion(row.version, latest.version)) {
         next = 'Run /obs update to ask Claude Code to update this installation.'
       }
       return { text: `${info}\nNo installation was changed.${next ? '\n' + next : ''}` }

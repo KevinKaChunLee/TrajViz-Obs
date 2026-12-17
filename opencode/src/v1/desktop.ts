@@ -78,7 +78,8 @@ function display(result: CommandResult, args: string) {
     const link = result.preloaded === false
       ? 'The dashboard could not load this session. [Open dashboard](' + result.url + ') and upload a bundle exported from the terminal.'
       : '[Open session dashboard](' + result.url + ')'
-    return 'TrajViz Obs · ' + link + ' · Close with `/obs dashboard stop`.'
+    const labels = result.labelsPreloaded === false ? ' · Cached labels could not load. Upload a valid file in the Labels tab.' : ''
+    return 'TrajViz Obs · ' + link + labels + ' · Close with `/obs dashboard stop`.'
   }
   const snap = result.snapshot
   if (!snap || snap.empty) return 'TrajViz Obs · Complete an assistant response first, then run /obs.'

@@ -120,7 +120,7 @@ export class Backend {
     })
   }
   /** Fork only on the connected host. Never move, prompt or edit the original session. */
-  async forkForFix(sessionID: string, directory: string, signal: AbortSignal, runID: string): Promise<string> {
+  async forkForFix(sessionID: string, directory: string, signal: AbortSignal, runID: string, retain?: () => void): Promise<string> {
     // In 1.19.6 a fork inherits its source directory even when the caller
     // supplies a different directory, and there is no session.move API.
     if ('capture' in this.ctx) throw new Error('OpenCode 1 cannot move a session fork into a worktree. Use /obs issue_export.')
@@ -151,6 +151,8 @@ export class Backend {
     const current = await host.get(child, options)
     if (!valid(current) || busy(current) || current.location.directory !== local.location.directory) throw new Error('The connected host could not verify the session fork.')
     options.signal.throwIfAborted()
+    // A lost reply does not tell us whether the host has already queued the move.
+    retain?.()
     await host.move({ ...child, directory: target }, options)
     // A move is queued. Wait for the host to report the new location before
     // allowing the caller to use the fork, even when move() has resolved.

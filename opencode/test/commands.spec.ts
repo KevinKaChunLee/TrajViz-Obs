@@ -42,6 +42,10 @@ function fixture(responses: Record<string, unknown> = {}, options: Options = {})
 describe('OpenCode obs command contract', () => {
   test('doctor reports the connected host version', async () => {
     expect((await fixture().execute('doctor')).text).toContain('OpenCode 2.5.1')
+    const v1 = fixture()
+    Object.assign(v1.backend, { isV1: true })
+    Object.assign(v1.backend.ctx.app, { version: '' })
+    expect((await v1.execute('doctor')).text).toEndWith('OpenCode terminal')
   })
 
   test('only native live dashboards receive trusted Prompt Explorer arguments, excluding imports, exports and comparisons', async () => {
@@ -312,7 +316,7 @@ test('issue commands export saved sessions but only fork the current native sess
   expect(calls[0]?.argv[1]).toBe('--transcript')
   expect((await execute('auto_fix')).text).toBe('Preview')
   expect(calls[1]?.argv.slice(-4)).toEqual(['--host', 'opencode', '--current-id', 'ses_current'])
-  for (const bad of ['--session other', '--host pi', '--fork-id x', '--apply', '--issue 0', '--issue 1 --issue 2']) {
+  for (const bad of ['--session other', '--host pi', '--fork-id x', '--discard-unforked x', '--apply', '--issue 0', '--issue 1 --issue 2']) {
     expect(validateArguments('auto_fix ' + bad)).toBeTruthy()
   }
   Object.assign(backend, { isV1: true })
@@ -320,15 +324,22 @@ test('issue commands export saved sessions but only fork the current native sess
   expect(calls).toHaveLength(2)
 })
 
-test('a failed native fork never authorizes the instruction write', async () => {
-  const { execute, calls, backend } = fixture({ auto_fix: { needs_fork: true, worktree: '/copy', directory: '/copy/sub' } })
+test('a failed native fork releases an unused copy but keeps any possibly attached copy', async () => {
+  const { execute, calls, backend } = fixture({ auto_fix: { needs_fork: true, worktree: '/copy', directory: '/copy/sub', fork_token: 'nonce' } })
+  const apply = () => execute('auto_fix --issue 1 --apply 0123456789abcdef01234567')
   backend.forkForFix = async () => { throw new Error('missing host') }
-  await expect(execute('auto_fix --issue 1 --apply 0123456789abcdef01234567')).rejects.toThrow('No instruction applied')
-  expect(calls).toHaveLength(1)
+  await expect(apply()).rejects.toThrow('Inspect the detached copy at /copy. missing host')
+  expect(calls[1]?.argv).toEqual([...calls[0]!.argv, '--fork-token', 'nonce', '--discard-unforked'])
+  backend.forkForFix = async (_id, _directory, _signal, _runID, retain) => {
+    retain!()
+    throw new Error('move status unknown')
+  }
+  await expect(apply()).rejects.toThrow('No instruction applied')
+  expect(calls).toHaveLength(3)
   backend.forkForFix = async (id, directory) => {
     expect([id, directory]).toEqual(['ses_current', '/copy/sub'])
     return 'ses_child'
   }
-  await execute('auto_fix --issue 1 --apply 0123456789abcdef01234567')
-  expect(calls[2]?.argv.slice(-2)).toEqual(['--fork-id', 'ses_child'])
+  await apply()
+  expect(calls[4]?.argv.slice(-4)).toEqual(['--fork-token', 'nonce', '--fork-id', 'ses_child'])
 })

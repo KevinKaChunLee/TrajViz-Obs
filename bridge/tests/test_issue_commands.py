@@ -80,9 +80,10 @@ def test_preview_and_single_instruction_only_after_fork(run_cli, checkout, comma
     assert not marker.exists()
     assert tree.is_relative_to(tree_root) and git(tree, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
     assert git(tree, "status", "--porcelain") == ""
-    assert run_cli([*argv, "--fork-id", command[6]])[0] == 1
+    pending = [*argv, "--fork-token", plan["fork_token"]]
+    assert run_cli([*pending, "--fork-id", command[6]])[0] == 1
     assert git(tree, "status", "--porcelain") == ""
-    code, result = run_cli([*argv, "--fork-id", "new-child"])
+    code, result = run_cli([*pending, "--fork-id", "new-child"])
     assert code == 0 and result["fork_id"] == "new-child", result
     assert json.loads(marker.read_text())["fork_id"] == "new-child"
     assert "private trace" not in marker.read_text()
@@ -93,7 +94,62 @@ def test_preview_and_single_instruction_only_after_fork(run_cli, checkout, comma
     assert git(checkout, "status", "--porcelain") == ""
     assert Path(command[2]).read_bytes() == original
     assert run_cli(argv)[0] == 1
-    assert run_cli([*argv, "--fork-id", "repeated"])[0] == 1
+    assert run_cli([*pending, "--fork-id", "repeated"])[0] == 1
+
+
+@pytest.mark.parametrize("host", ["opencode", "pi"])
+def test_host_fork_failure_releases_only_its_own_reservation(run_cli, checkout, command, host):
+    argv = approval(run_cli, [*command, "--host", host])
+    code, plan = run_cli(argv)
+    assert code == 0 and plan["needs_fork"]
+    tree = Path(plan["worktree"])
+    rollback = [*argv, "--discard-unforked", "--fork-token", plan["fork_token"]]
+    assert run_cli([*rollback[:-1], "wrong"])[0] == 1
+    assert tree.is_dir()
+    assert run_cli(rollback) == (0, {"discarded": True})
+    assert not tree.parent.exists()
+    assert str(tree) not in git(checkout, "worktree", "list", "--porcelain")
+    assert run_cli(rollback)[0] == 1 and not tree.parent.exists()
+    code, retry = run_cli(argv)
+    assert code == 0 and retry["fork_token"] != plan["fork_token"]
+    assert run_cli(rollback)[0] == 1 and tree.is_dir()
+    assert run_cli([*argv, "--fork-id", "old-child", "--fork-token", plan["fork_token"]])[0] == 1
+    assert run_cli([*argv, "--fork-id", "new-child", "--fork-token", retry["fork_token"]])[0] == 0
+    # Even a reverted instruction does not make an attached worktree disposable.
+    (tree / "AGENTS.md").write_bytes((checkout / "AGENTS.md").read_bytes())
+    assert git(tree, "status", "--porcelain") == ""
+    assert run_cli([*rollback[:-1], retry["fork_token"]])[0] == 1
+    assert tree.is_dir()
+
+
+@pytest.mark.parametrize("filename", ["AGENTS.md", "ignored", "untracked"])
+def test_host_fork_failure_preserves_changes(run_cli, checkout, command, filename):
+    (checkout / ".git/info/exclude").write_text("ignored\n")
+    argv = approval(run_cli, command)
+    _, plan = run_cli(argv)
+    tree = Path(plan["worktree"])
+    (tree / filename).write_text("keep me")
+    rollback = [*argv, "--discard-unforked", "--fork-token", plan["fork_token"]]
+    assert run_cli(rollback) == (0, {"discarded": False})
+    assert (tree / filename).read_text() == "keep me"
+    assert git(checkout, "status", "--porcelain") == ""
+
+
+def test_failed_host_fork_can_release_copy_after_source_changes(run_cli, checkout, command, monkeypatch):
+    from trajviz_obs import issue_commands
+
+    argv = approval(run_cli, command)
+    _, plan = run_cli(argv)
+    rollback = [*argv, "--discard-unforked", "--fork-token", plan["fork_token"]]
+    for invalid in [[*rollback, "--host", "opencode"], [*rollback, "--current-id", "other"],
+                    [*rollback, "--apply", "../unknown"], [*rollback, "--host", "claude"]]:
+        assert run_cli(invalid)[0] == 1
+    Path(command[2]).unlink()
+    (checkout / "AGENTS.md").write_text("new source edits")
+    monkeypatch.setattr(issue_commands.time, "time", lambda: int(argv[-1][:8], 16) + 901)
+    assert run_cli(rollback) == (0, {"discarded": True})
+    assert not Path(plan["worktree"]).parent.exists()
+    assert (checkout / "AGENTS.md").read_text() == "new source edits"
 
 
 def test_failed_checkout_releases_empty_reservation(run_cli, checkout, command, monkeypatch):
@@ -161,7 +217,7 @@ def test_baseline_failure_never_retries_or_overwrites_a_file(run_cli, checkout, 
     tree = Path(plan["worktree"])
     marker = tree.parent / "auto-fix.json"
     marker.write_text("unrelated file")
-    code, result = run_cli([*argv, "--fork-id", "child"])
+    code, result = run_cli([*argv, "--fork-id", "child", "--fork-token", plan["fork_token"]])
     assert code == 0 and "baseline could not be saved" in result["text"]
     assert marker.read_text() == "unrelated file"
     assert len((tree / "AGENTS.md").read_text().splitlines()) == 2
@@ -191,7 +247,7 @@ def test_changed_copy_is_never_written_through(run_cli, checkout, command):
     path = Path(plan["worktree"]) / "AGENTS.md"
     path.unlink()
     path.symlink_to(checkout / "AGENTS.md")
-    assert run_cli([*apply, "--fork-id", "fork"])[0] == 1
+    assert run_cli([*apply, "--fork-id", "fork", "--fork-token", plan["fork_token"]])[0] == 1
     assert git(checkout, "status", "--porcelain") == ""
 
 

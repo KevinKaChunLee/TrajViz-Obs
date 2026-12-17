@@ -189,8 +189,9 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     if (backend.isV1) return rejected('OpenCode 1 cannot move a session fork to the copied worktree. Use /obs issue_export to review fixes manually.')
     const source = await session()
     const argv = [sub, ...source.argv, '--host', 'opencode', '--current-id', source.sessionID, ...autoFixArgs(flags)]
-    const doc = await autoFix(argv, args => run<Record<string, unknown>>(args),
-      directory => backend.forkForFix(source.sessionID, directory, signal, input.runID))
+    const doc = await autoFix(argv,
+      (args, operation = signal) => backend.runtime.run<Record<string, unknown>>(args, operation, LONG_TIMEOUT),
+      (directory, retain) => backend.forkForFix(source.sessionID, directory, signal, input.runID, retain))
     return result(doc as Written | EmptySnapshot, 'Auto-fix', source.sessionID)
   }
   if (sub === 'json' || sub === 'bundle' || sub === 'issue_export') {
@@ -247,7 +248,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     const warning = server.preloaded === false ? '\nSession preload was unavailable. Upload an /obs bundle in the dashboard.' : ''
     return {
       text: `${sub === 'dashboard' ? 'Session' : 'Converge'} dashboard: ${server.url}${warning}${labelsNote}\n${stop} closes it.${forwarding}`,
-      url: server.url, preloaded: server.preloaded, sessionID: target,
+      url: server.url, preloaded: server.preloaded, labelsPreloaded: server.labels_preloaded, sessionID: target,
     }
   }
   if (sub === 'compare' || sub === 'scorecard') {
@@ -291,7 +292,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
   }
   if (sub === 'doctor') {
     const doc = await run<Doc>(['doctor', '--cwd', backend.ctx.location.directory], 120_000)
-    const host = `OpenCode ${backend.ctx.app.version}${backend.isV1 ? ' terminal' : ''}`
+    const host = ['OpenCode', backend.ctx.app.version, backend.isV1 && 'terminal'].filter(Boolean).join(' ')
     return { text: `obs doctor\n${json(doc)}\nModel mode: ${backend.options.llm ?? (backend.isV1 ? 'off' : 'session')}; ${host}`, data: doc }
   }
   return { text: 'Unknown command. /obs help lists the supported commands.' }

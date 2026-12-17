@@ -225,6 +225,15 @@ function availableUpdate() {
   return plan
 }
 
+test('lazy terminal controllers keep the module load time for update restart checks', () => {
+  const loadedAt = controller['updater']['loadedAt']
+  const later = Date.now() + 60_000
+  spyOn(Date, 'now').mockReturnValue(later)
+  const reopened = new TerminalController(backend, controller['actions'], new AbortController().signal)
+  expect(loadedAt).toBeGreaterThan(0)
+  expect(reopened['updater']['loadedAt']).toBe(loadedAt)
+})
+
 test('update checks and declined plans never apply changes, confirmation uses only the reviewed token', async () => {
   const plan = availableUpdate()
   const apply = spyOn(LocalCheckoutUpdater.prototype, 'apply').mockResolvedValue({ state: 'updated', text: 'Updated to 0.6.1. Restart the OpenCode 1 terminal.' })
