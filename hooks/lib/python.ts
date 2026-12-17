@@ -5,11 +5,9 @@
 // `$` is a function declaration (validate follows `$` into one); the
 // environment is read only through paths.ts, whose env names are literals.
 import type { EngineInterface, PluginOptions } from 'claude-code'
+import { configuredSource, ENV_REVISION, runtimeMatches, VERSION_PROBE } from '../../opencode/src/runtime-version'
 import { cacheRoot, isWindows } from './paths'
 import { readSession, updateSession } from './state'
-
-/** The manifest's default `trajvizSource`. */
-export const DEFAULT_SOURCE = 'agent-trajviz==0.7.1'
 
 /** The interpreters tried on PATH, in order, when no override is set. */
 export const PYTHON_CANDIDATES: readonly string[] = ['python3.13', 'python3.12', 'python3.11', 'python3', 'python']
@@ -22,8 +20,6 @@ const PROBE_TIMEOUT_MS = 10_000
 const BOOTSTRAP_TIMEOUT_MS = 600_000
 /** Includes host Python discovery/download, lock waiting, installation and verification. */
 export const SETUP_TIMEOUT_MS = BOOTSTRAP_TIMEOUT_MS + PROBE_TIMEOUT_MS * (PYTHON_CANDIDATES.length + 2)
-/** Rebuild cached environments from before the TrajViz 0.5 runtime migration. */
-export const ENV_REVISION = 6
 const BASE_EXTRAS: readonly string[] = ['llm', 'charts', 'zstd']
 
 export type EnvState = {
@@ -57,10 +53,9 @@ export class NoPythonError extends Error {
   }
 }
 
-/** `options.trajvizSource` as a string, the manifest's default when unset. */
+/** Older Claude Code configurations can retain the previous manifest's default pin. */
 export function trajvizSource(options: PluginOptions): string {
-  const s = options['trajvizSource']
-  return typeof s === 'string' && s.trim() ? s.trim() : DEFAULT_SOURCE
+  return configuredSource(options['trajvizSource'])
 }
 
 /** `options.python` as a string; "" when unset. */
@@ -222,9 +217,44 @@ function isEnvState(v: unknown): v is EnvState {
   )
 }
 
-/** Whether the source, interpreter option or installer layout changed. */
+/** Reject stale metadata before executing the cached interpreter. */
 export function needsSetup(state: EnvState | null, options: PluginOptions): boolean {
-  return state === null || state.revision !== ENV_REVISION || !state.trajviz?.trim() || !BASE_EXTRAS.every(extra => state.extras.includes(extra)) || state.source !== trajvizSource(options) || (state.pythonOption ?? '') !== pythonOverride(options)
+  return state === null || state.revision !== ENV_REVISION || state.source !== trajvizSource(options)
+    || !runtimeMatches(state.source, state.trajviz) || !BASE_EXTRAS.every(extra => state.extras.includes(extra))
+    || (state.pythonOption ?? '') !== pythonOverride(options)
+}
+
+// Module-local so a plugin reload rechecks even a session pin retained by Claude Code.
+let verification: { session: string; python: string; version: string | null; ready: Promise<boolean> } | undefined
+
+/** A manual setup or a bridge version error requires a fresh import check. */
+export function forgetRuntimeCheck(): void {
+  verification = undefined
+}
+
+async function probeRuntime($: EngineInterface, state: EnvState): Promise<boolean> {
+  try {
+    const result = await $.process.run([state.python, '-I', '-c', VERSION_PROBE], { timeoutMs: PROBE_TIMEOUT_MS })
+    return result.exitCode === 0 && !result.isStdoutTruncated && result.stdout.trim() === state.trajviz
+  } catch (error) {
+    if (isProcessWithheld(error)) throw error
+    return false
+  }
+}
+
+/** Verify the actual import once per session and generation, only for analysis or setup. */
+export async function runtimeReady($: EngineInterface, state: EnvState, options: PluginOptions): Promise<boolean> {
+  if (needsSetup(state, options)) return false
+  const session = await $.session.id()
+  if (verification?.session === session && verification.python === state.python && verification.version === state.trajviz) return verification.ready
+  const ready = probeRuntime($, state)
+  verification = { session, python: state.python, version: state.trajviz, ready }
+  try {
+    return await ready
+  } catch (error) {
+    if (verification?.ready === ready) verification = undefined
+    throw error
+  }
 }
 
 /** Pins the immutable interpreter to this Claude session, independent of other sessions' latest pointer. */
@@ -326,6 +356,8 @@ async function runBootstrap($: EngineInterface, argv: readonly string[], options
   const error = typeof result === 'object' && result !== null && 'error' in result ? (result as { error?: { message?: unknown } }).error : undefined
   if (code !== 0 || error) throw new Error(`obs setup: ${typeof error?.message === 'string' ? error.message : `bootstrap exited with ${code ?? 'a signal'}${last ? `: ${last}` : ''}`}`)
   if (!isEnvState(result) || needsSetup(result, options) || !extras.every(extra => result.extras.includes(extra)) || !await usableState($, result)) throw new Error('obs setup: bootstrap returned an invalid environment document.')
+  // The worker just verified this generation under its install lock.
+  verification = { session: await $.session.id(), python: result.python, version: result.trajviz, ready: Promise.resolve(true) }
   return pinEnv($, result)
 }
 
@@ -350,13 +382,13 @@ async function setupEnvironment($: EngineInterface, options: PluginOptions, extr
 /** Reuses a ready immutable interpreter without spawning, otherwise asks the locked worker to build or find one. */
 export async function ensureEnv($: EngineInterface, options: PluginOptions, report: (line: string) => void): Promise<EnvState> {
   const existing = await readEnvState($)
-  if (existing && !needsSetup(existing, options)) return pinEnv($, existing)
+  if (existing && await runtimeReady($, existing, options)) return pinEnv($, existing)
   return setupEnvironment($, options, BASE_EXTRAS, report)
 }
 
 /** Extra installs publish a new generation; running analyses keep their existing interpreter. */
 export async function ensureExtra($: EngineInterface, options: PluginOptions, extra: Extra, report: (line: string) => void): Promise<void> {
   const existing = await readEnvState($)
-  if (existing && !needsSetup(existing, options) && existing.extras.includes(extra)) { await pinEnv($, existing); return }
+  if (existing && existing.extras.includes(extra) && await runtimeReady($, existing, options)) { await pinEnv($, existing); return }
   await setupEnvironment($, options, [...BASE_EXTRAS, ...(existing && !needsSetup(existing, options) ? existing.extras : []), extra], report)
 }

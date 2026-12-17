@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { EngineInterface, On } from 'claude-code'
 import { forgetPlatform, openTarget } from './lib/open'
 import { flagValues } from './lib/args'
@@ -16,7 +17,7 @@ const NOW = 1_761_150_000_000
 
 /** `state.json` with the given extras installed. */
 const stateJson = (extras: string[]): string =>
-  JSON.stringify({ revision: 6, python: VENV_PY, trajviz: '0.7.1', extras, source: 'agent-trajviz==0.7.1', createdAt: 1 })
+  JSON.stringify(runtimeState(VENV_PY, { extras }))
 
 /** The argv every session-bound bridge subcommand gets for the current session. */
 const SESSION_ARGV = ['--transcript', DERIVED, '--window', '1000000', '--artifacts', ARTIFACTS, '--kind', 'current']
@@ -83,6 +84,7 @@ function host(on: On, world: World = {}): Host {
     return { value: undefined }
   })
   on('process.run', (_, e) => {
+    if (isRuntimeProbe(e.argv)) return { value: runtimeReply }
     ran.push([...e.argv])
     if (e.argv[0] === 'uv' && e.argv[1] === '--version') return { value: { exitCode: 0, stdout: 'uv 0.9.0\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     const a = answers(e.argv)
@@ -94,7 +96,7 @@ function host(on: On, world: World = {}): Host {
     timeline.push('spawn')
     if (e.argv.some(a => a.endsWith('/bridge/bootstrap.py'))) {
       const req = JSON.parse(e.argv[e.argv.indexOf('--request') + 1] as string)
-      const state = { revision: 6, python: VENV_PY, pythonOption: req.pythonOption, trajviz: '0.7.1', extras: [...new Set(['llm', 'charts', 'zstd', ...req.extras])], source: req.source, ...(req.local ? { sourceCwd: CWD } : {}), createdAt: 1 }
+      const state = { ...runtimeState(VENV_PY), pythonOption: req.pythonOption, extras: [...new Set(['llm', 'charts', 'zstd', ...req.extras])], source: req.source, ...(req.local ? { sourceCwd: CWD } : {}), createdAt: 1 }
       files[STATE_PATH] = JSON.stringify(state)
 
       yield { stream: 'stderr' as const, text: 'Installed\n' }
@@ -377,3 +379,18 @@ test('fmtBytes', () => {
 })
 
 const setupRequests = (spawned: string[][]) => spawned.map(s => s).filter(a => a.some(v => v.endsWith('/bridge/bootstrap.py'))).map(a => JSON.parse(a[a.indexOf('--request') + 1] as string))
+
+test('issue export and auto-fix bind to the native session and never forward internal flags', async ($, on) => {
+  const { ran } = host(on, { bridge: { issue_export: json({ text: 'Written.' }), auto_fix: json({ text: 'Preview.' }) } })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  expect((await obs($, 'issue_export -o "review file.json"')).text).toBe('Written.')
+  expect((await obs($, 'auto_fix')).text).toBe('Preview.')
+  await obs($, 'auto_fix --issue 2 --apply 0123456789abcdef01234567')
+  for (const bad of ['--apply', '--apply yes', '--session xyz', '--fork-id x', '--host pi', '--issue 0', '--issue 1 --issue 2']) {
+    await obs($, 'auto_fix ' + bad)
+  }
+  await $.command.run({ command: 'obs', args: 'auto_fix --issue 2 --apply 0123456789abcdef01234567' } as never)
+  const base = ['auto_fix', ...SESSION_ARGV, '--host', 'claude', '--current-id', 'abc']
+  expect(bridgeCalls(ran)).toEqual([['issue_export', ...SESSION_ARGV, '--out', 'review file.json'], base,
+    [...base, '--issue', '2', '--apply', '0123456789abcdef01234567']])
+})

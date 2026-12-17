@@ -166,6 +166,7 @@ function overviewBody(b: Body): RenderElement {
   if (e.props.scroll.bodyRows < 12) return (
     <Box flexDirection="column">
       {PaneMetrics({ els, snap, usage: usage ?? undefined, columns, compact: true })}
+      {snap.auto_fix_comparison ? <Text wrap="wrap">{snap.auto_fix_comparison.summary}</Text> : null}
       {snap.issues.length ? (
         <Box flexDirection="column">
           <Text weight="semibold">{`Top issue: ${clip(snap.issues[0]!.title, Math.max(1, columns - 11))}`}</Text>
@@ -180,6 +181,7 @@ function overviewBody(b: Body): RenderElement {
   return (
     <Box flexDirection="column" gap={short ? 0 : 1}>
       {PaneMetrics({ els, snap, usage: usage ?? undefined, columns, compact: short })}
+      {snap.auto_fix_comparison ? <Text wrap="wrap">{snap.auto_fix_comparison.summary}</Text> : null}
       {DataQualityNote({ els, snap })}
       {!short ? HealthChips({ els, health: snap.health.map(row => ({
         ...row, label: /^(?:n\/a|unknown|\?|—)$/i.test(row.label.trim()) ? row.label : row.status,

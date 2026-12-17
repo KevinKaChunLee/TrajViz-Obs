@@ -1089,6 +1089,60 @@ def test_dashboard_persists_actions_while_delivery_is_stalled(opted_in, monkeypa
         release.set()
 
 
+@pytest.mark.parametrize("change", ["none", "disable", "destination"])
+def test_busy_dashboard_write_retries_once_at_the_original_destination(opted_in, monkeypatch, change):
+    dashboard = DashboardUsage("opencode", "0.6.0", "2.2.5")
+    attempts, sent = [], []
+    record = client._record
+
+    def capture(connection, event, *args, **kwargs):
+        attempts.append(event.copy())
+        return record(connection, event, *args, **kwargs)
+
+    def send(endpoint, payload, *, token):
+        sent.append((endpoint, payload["events"]))
+        return ACCEPTED
+
+    monkeypatch.setattr(client, "_record", capture)
+    monkeypatch.setattr(client, "_send", send)
+    # Keep the background drain paused until the lock and settings change.
+    dashboard._running = True
+    with closing(client._open_queue(opted_in, "opencode", ENDPOINT)) as writer, writer:
+        writer.execute("BEGIN IMMEDIATE")
+        dashboard._enqueue("dashboard.inspect")
+        assert len(attempts) == 1 and not sent
+        if change == "disable":
+            client._write_consent(opted_in, "opencode", "off")
+        elif change == "destination":
+            monkeypatch.setenv("TRAJVIZ_OBS_TELEMETRY_URL", "http://127.0.0.1:18753/v1/events")
+
+    dashboard._drain()
+    if change == "none":
+        assert attempts == [attempts[0], attempts[0]]
+        assert sent == [(ENDPOINT, [attempts[0]])]
+    else:
+        assert len(attempts) == 1 and not sent
+    assert not dashboard._running and not dashboard._retries
+
+
+def test_coalesced_dashboard_burst_drains_without_another_click(opted_in, monkeypatch):
+    dashboard = DashboardUsage("pi", "0.1.5")
+    received = []
+
+    def send(endpoint, payload, *, token):
+        received.extend(event["id"] for event in payload["events"])
+        return ACCEPTED
+
+    monkeypatch.setattr(client, "_send", send)
+    dashboard._running = True
+    count = client.MAX_BATCHES_PER_RUN * client.MAX_BATCH + 1
+    for _ in range(count):
+        dashboard._enqueue("dashboard.inspect")
+    dashboard._drain()
+    assert len(received) == len(set(received)) == count
+    assert client.delivery_status(os.environ, "pi")["queued"] == 0
+
+
 def test_protocol_accepts_only_fixed_fields_and_duration_buckets():
     assert [duration_bucket(ms) for ms in (0, 100, 1000, 5000, 30_000)] == list(DURATION_BUCKETS)
     event = {"id": uuid4().hex, "day": "2026-11-11", "surface": "terminal", "feature": "view",

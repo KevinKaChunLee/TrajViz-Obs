@@ -116,7 +116,7 @@ test('Desktop starts and stops the current session only, without exposing genera
   expect(start.mock.calls[0]?.[3]).toBe(sessionID)
   expect((await command('dashboard stop'))[1]?.text).toContain('dashboard stopped')
   expect(stop).toHaveBeenCalledWith('dashboard', sessionID)
-  for (const args of ['dashboard --session private', 'dashboard --html private', 'update', 'telemetry_destination https://private', 'analyze private']) {
+  for (const args of ['dashboard --session private', 'dashboard --html private', 'update', 'telemetry_destination https://private', 'analyze private', 'issue_export -o private.json', 'auto_fix --issue 1 --apply private']) {
     const result = await command(args)
     expect(result[0]?.text).toBe('/obs help')
     expect(JSON.stringify(result)).not.toContain('private')
@@ -151,4 +151,14 @@ test('Desktop telemetry controls never include a destination or import a session
     if (prior === undefined) delete process.env.TRAJVIZ_OBS_TELEMETRY_URL
     else process.env.TRAJVIZ_OBS_TELEMETRY_URL = prior
   }
+})
+
+test('Desktop saves the fixed issue export without exposing an artifact path to chat', async () => {
+  await hooks.config!({})
+  const run = spyOn(Runtime.prototype, 'run').mockResolvedValue({ path: dir + '/issues.json', text: 'private findings' })
+  const parts = await command('issue_export')
+  expect(run.mock.calls[0]?.[0][0]).toBe('issue_export')
+  expect(parts[1]?.text).toContain('issues.json')
+  expect(JSON.stringify(parts)).not.toContain(dir)
+  expect(JSON.stringify(parts)).not.toContain('private findings')
 })

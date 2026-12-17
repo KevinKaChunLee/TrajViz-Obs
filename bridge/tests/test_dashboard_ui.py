@@ -345,11 +345,15 @@ vm.runInNewContext('(' + JSON.parse(process.argv[1]) + ')()', {
   requestAnimationFrame: callback => callback(),
 });
 window.tvClickMainTab('Workflow');
+window.tvTranslate = label => label === 'Workflow' ? '工作流' : label;
+controls = [{textContent: '工作流', click: () => calls.push('translated-overflow')}];
+window.tvClickMainTab('Workflow');
+delete window.tvTranslate;
 controls = [{textContent: 'Workflow', click: () => calls.push('visible-tab')}];
 window.tvClickMainTab('Workflow');
 controls = [];
 window.tvClickMainTab('Comparison');
-assert.deepEqual(calls, ['overflow', 'visible-tab', 'native:Comparison']);
+assert.deepEqual(calls, ['overflow', 'translated-overflow', 'visible-tab', 'native:Comparison']);
 window.tvGotoWorkflowStep(3);
 assert.deepEqual(historyCalls, [['source', 'Overview'], ['target', 'Workflow']]);
 assert.equal(nativeReturnPoints, 0);

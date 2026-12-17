@@ -270,6 +270,7 @@ export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number
       ]
       const quality = qualityLines(snap)
       if (quality.length) result.splice(1, 0, { title: 'Data quality', lines: quality })
+      if (snap.auto_fix_comparison) result.unshift({ title: 'Before and after', lines: [snap.auto_fix_comparison.summary] })
     }
   }
   if (snap.trajviz.warnings.length) result.push({ title: 'Notes', lines: snap.trajviz.warnings })

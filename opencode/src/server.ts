@@ -148,6 +148,7 @@ export default Plugin.define({
       start: async (input, call) => { call.signal.throwIfAborted(); return asyncJobs.start(input, fixed => track(run(fixed, 'desktop'))) },
       poll: async input => asyncJobs.poll(input),
       sync: input => track(backend.sync(input.source, input.requestID)),
+      forked: async input => { backend.acceptFork(input.requestID, input.forkID); return {} },
       resolve: input => track(backend.resolve(input.sessionID, input.selector, input.captureSessionID)),
       snapshot: (input, call) => read(call.signal, signal => backend.withSources(input.useSynced, () => backend.snapshot(input.sessionID, signal, input.selector, input.captureSessionID))),
       usageStatus: async () => ({ enabled: report.enabled() }),
@@ -166,6 +167,7 @@ export default Plugin.define({
     })
     backend.progress = async (runID, text) => { asyncJobs.progress(runID, text); await rpc.events.emit('progress', {runID, text}) }
     backend.requestCapture = request => rpc.events.emit('capture', request)
+    backend.requestFork = request => rpc.events.emit('fork', request)
     // Read-only data for the agent. This tool never calls another model or runs a diagnostic shell command.
     const tool = await ctx.tool.transform(editor => {
       editor.add({

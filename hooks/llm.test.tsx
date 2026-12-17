@@ -1,4 +1,5 @@
 import { expect, mock, test, type MockClock } from 'claude-code/testing'
+import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { On } from 'claude-code'
 import { SESSION_DELAY_TEXT, planLine, usageLine, type PromptPlan, type Usage } from './lib/llm'
 import { analyzeArgs, LIMIT_TEXT, MAX_STEPS_TEXT } from './commands/llm'
@@ -9,7 +10,7 @@ const CWD = '/Users/me/p'
 const CACHE = `${HOME}/.cache/trajviz-obs`
 const VENV_PY = `${CACHE}/envs/0123456789abcdef01234567/0123456789abcdef0123456789abcdef/bin/python`
 const STATE_PATH = `${CACHE}/state.json`
-const STATE_JSON = JSON.stringify({ revision: 6, python: VENV_PY, trajviz: '0.7.1', extras: ['llm', 'charts', 'zstd'], source: 'agent-trajviz==0.7.1', createdAt: 1 })
+const STATE_JSON = JSON.stringify(runtimeState(VENV_PY))
 const DERIVED = `${HOME}/.claude/projects/-Users-me-p/abc.jsonl`
 const ARTIFACTS = `${CACHE}/sessions/abc`
 const USAGE = { startedAt: 0, context: { window: 1_000_000, percent: 12 }, rateLimits: [] }
@@ -118,6 +119,7 @@ function host(on: On, world: World = {}): Host {
     return { value: { isAnswered: false as const, reason: r.reason, usage: NO_USAGE } }
   })
   on('process.run', async (_, e) => {
+    if (isRuntimeProbe(e.argv)) return { value: runtimeReply }
     if (world.onTelemetry && e.argv[2]?.endsWith('/bridge/telemetry_client.py')) {
       world.onTelemetry(e.argv)
       return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }

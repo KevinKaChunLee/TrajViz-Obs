@@ -1,19 +1,19 @@
-import { BOOLEAN_FLAGS, DASHBOARD_PORT_USAGE, TELEMETRY_DESTINATION_USAGE, dashboardPortValue, parseArgs, selectionError, suggest, type Parsed } from '../hooks/lib/args.js'
+import { autoFixError, BOOLEAN_FLAGS, DASHBOARD_PORT_USAGE, TELEMETRY_DESTINATION_USAGE, dashboardPortValue, parseArgs, selectionError, suggest, type Parsed } from '../hooks/lib/args.js'
 
 const VIEW = ['limit', 'offset', 'json']
 const OUTPUT = ['o', 'out']
 const FLAGS: Record<string, readonly string[]> = {
   overview: [], pane: [], view: VIEW, brief: [],
   issues: VIEW, health: VIEW, patterns: VIEW, agents: VIEW, context: VIEW, timeline: VIEW,
-  json: [...OUTPUT, 'view', 'with-trajectory', 'views-only'], bundle: OUTPUT, schemas: OUTPUT,
+  json: [...OUTPUT, 'view', 'with-trajectory', 'views-only'], auto_fix: ['issue', 'apply'], issue_export: OUTPUT, bundle: OUTPUT, schemas: OUTPUT,
   dashboard: ['port', 'html', 'dark', 'inline-plotly'], converge: ['data-root', 'port'],
   compare: ['anchor-patch', 'fuzzy-commands', 'reverse'], scorecard: ['fuzzy-commands', 'labels', 'no-self'], labels: [],
   fixes: ['limit'], label: [...OUTPUT, 'assistant-only', 'model', 'max-steps', 'taxonomy', 'max-content-chars', 'delay', 'user-phase', 'user-action', 'max-tokens', 'temperature'],
   attribution: ['reference-root', 'agent', 'instance'], sessions: [], watch: [], statusline: [],
   setup: ['extras', 'source'], doctor: [], update: ['check'], telemetry: [], telemetry_destination: ['use-launch-token'], enable_telemetry: [], disable_telemetry: [], help: [], cancel: [], report: [],
 }
-const SESSION = ['overview', 'pane', 'brief', 'view', ...Object.keys(FLAGS).filter(k => FLAGS[k] === VIEW), 'json', 'bundle', 'dashboard', 'compare', 'scorecard', 'analyze', 'fixes', 'label', 'attribution', 'sessions']
-const NO_POSITIONALS = ['overview', 'brief', 'help', 'doctor', 'update', 'telemetry', 'enable_telemetry', 'disable_telemetry', 'setup', 'json', 'bundle', 'fixes', 'label', 'attribution', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'cancel', 'report']
+const SESSION = ['overview', 'pane', 'brief', 'view', ...Object.keys(FLAGS).filter(k => FLAGS[k] === VIEW), 'json', 'issue_export', 'bundle', 'dashboard', 'compare', 'scorecard', 'analyze', 'fixes', 'label', 'attribution', 'sessions']
+const NO_POSITIONALS = ['overview', 'brief', 'help', 'doctor', 'update', 'telemetry', 'enable_telemetry', 'disable_telemetry', 'setup', 'json', 'issue_export', 'auto_fix', 'bundle', 'fixes', 'label', 'attribution', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'cancel', 'report']
 const SESSIONLESS = new Set(['help', 'setup', 'doctor', 'update', 'telemetry', 'telemetry_destination', 'enable_telemetry', 'disable_telemetry', 'sessions', 'schemas', 'converge', 'labels', 'collect', 'converge-cli'])
 
 export function isDashboardPortCommand({ sub, positional }: Pick<Parsed, 'sub' | 'positional'>): boolean {
@@ -50,6 +50,10 @@ export function validateArguments(args: string, parsed: Parsed = parseArgs(args)
     if (BOOLEAN_FLAGS.includes(flag) && value !== true) return `--${flag} does not take a value.`
     if (OUTPUT.includes(flag) && (value === true || !value.trim())) return '-o/--out needs an output path.'
     if (!BOOLEAN_FLAGS.includes(flag) && value === true) return `--${flag} needs a value.`
+  }
+  if (sub === 'auto_fix') {
+    const invalidFix = autoFixError(args, flags)
+    if (invalidFix) return invalidFix
   }
   let invalid = passthrough.length > 0 || (NO_POSITIONALS.includes(sub) && positional.length > 0)
   if (sub === 'telemetry_destination') {

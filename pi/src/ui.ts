@@ -190,6 +190,7 @@ function trends(snap: Snapshot, out: Lines): void {
 
 function overview(snap: Snapshot, out: Lines, compactMode: boolean): void {
   metrics(snap, out, compactMode)
+  if (snap.auto_fix_comparison) out.add(snap.auto_fix_comparison.summary, 'accent')
   quality(snap, out, compactMode)
   if (!compactMode && snap.health.length) {
     out.heading('Health')

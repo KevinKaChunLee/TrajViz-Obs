@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import functools
+import hashlib
 import inspect
 import io
 import json
@@ -200,6 +201,12 @@ def _message(message: dict, session: dict, *, parent: str, depth: int) -> dict |
                  if kind == "user" else [{"type": "opencode_skill", "skill": message.get("name")
                                           or message.get("skill", ""), "native_id": native_mid}])
         if kind == "user":
+            # OpenCode sends attachments alongside text. Keep a stable comparison
+            # marker in the parsed step without copying file data into its parts.
+            attachments = {key: message[key] for key in ("files", "agents", "skills") if _list(message.get(key))}
+            if attachments:
+                encoded = json.dumps(attachments, sort_keys=True, separators=(",", ":")).encode()
+                parts.append({"type": "attachment", "sha256": hashlib.sha256(encoded).hexdigest()})
             parts.extend({"type": "opencode_skill", "skill": skill.get("name") or skill.get("id", ""),
                           "native_id": f"{native_mid}:{skill.get('id', '')}"}
                          for skill in _list(message.get("skills")) if isinstance(skill, dict))

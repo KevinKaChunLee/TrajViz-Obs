@@ -55,6 +55,9 @@ def test_every_subcommand_runs_on_fixture(run_cli, fixture_session, synthetic_se
     assert ok(["view", *session])["views"]
     assert Path(ok(["view", *session, "tool_usage"])["path"]).is_file()
     assert (Path(ok(["json", *session, "--view", "tool_usage"])["path"]) / "index.json").is_file()
+    assert Path(ok(["issue_export", *session])["path"]).is_file()
+    assert "text" in ok(["auto_fix", *session, "--host", "claude", "--kind", "current",
+                         "--current-id", fixture_session.stem])
     assert ok(["schemas", "--out", str(tmp_path / "schemas")])["files"]
     assert Path(ok(["bundle", "--transcript", str(fixture_session), "--artifacts", str(tmp_artifacts)])["path"]).is_file()
     assert ok(["brief", *session])["brief"]

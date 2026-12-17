@@ -195,6 +195,7 @@ export type DataQuality = {
 
 /** The bridge's `snapshot` document: mirrors the contract exactly. */
 export type Snapshot = {
+  auto_fix_comparison?: { summary: string }
   schema_version: 1
   empty?: false
   generated_at: string
@@ -272,13 +273,16 @@ export type RefreshState = {
   busySince: number
 }
 
+// Current Claude Code declarations also export a host-level SessionState.
+export type ObsSessionState = SessionState
+
 declare module 'claude-code' {
   interface PluginState {
     'trajviz-obs': {
       latest: Snapshot | EmptySnapshot | null
       snapshot: StateFamily<Snapshot | EmptySnapshot | null>
       snapshotIds: string[]
-      session: SessionState
+      session: ObsSessionState
       flags: Flags
       dashboards: Dashboards
       paneTab: number

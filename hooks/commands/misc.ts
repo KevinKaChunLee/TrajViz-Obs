@@ -2,7 +2,7 @@ import type { CommandRunResult, EngineInterface, PluginOptions } from 'claude-co
 import { passArgs } from '../lib/args'
 import { BridgeError, NO_ENV_TEXT, runBridge } from '../lib/bridge'
 import { clip } from '../lib/format'
-import { ensureEnv, ensureExtra, readEnvState, trajvizSource, type EnvState, type Extra } from '../lib/python'
+import { ensureEnv, ensureExtra, forgetRuntimeCheck, needsSetup, readEnvState, trajvizSource, type EnvState, type Extra } from '../lib/python'
 import { BUSY_STALE_MS, BUSY_TEXT, FIRST_RUN_TOAST, ensureReady, sessionArgv } from '../lib/snapshot'
 import { claimRefresh, releaseRefresh } from '../lib/state'
 import { publicationGeneration } from '../lib/publication'
@@ -149,11 +149,15 @@ async function setup($: EngineInterface, ctx: CommandContext): Promise<string> {
   if (extras === undefined || sourceFlag === true || (typeof sourceFlag === 'string' && !sourceFlag.trim())) return markOutcome(ctx.telemetry, 'rejected', SETUP_USAGE)
   const options: PluginOptions = sourceFlag === undefined ? ctx.options : { ...ctx.options, trajvizSource: sourceFlag }
   const source = trajvizSource(options)
+  if (typeof sourceFlag === 'string' && sourceFlag.trim() !== source) {
+    return markOutcome(ctx.telemetry, 'rejected', 'That source pins an unsupported TrajViz version. Run /obs setup without --source to use the configured source.')
+  }
   const claim = await claimRefresh($, BUSY_STALE_MS)
   if (claim === null) throw new BridgeError('busy', BUSY_TEXT)
   const generation = publicationGeneration()
   const report = (line: string) => $.ui.status(`obs setup: ${clip(line, 80)}`)
   try {
+    forgetRuntimeCheck()
     if ((await readEnvState($)) === null) $.ui.toast(FIRST_RUN_TOAST)
     let state = await ensureEnv($, options, report)
     for (const extra of extras) await ensureExtra($, options, extra, report)
@@ -228,11 +232,18 @@ export function doctorText(doc: DoctorDoc, state: EnvState, options: PluginOptio
 async function doctor($: EngineInterface, ctx: CommandContext): Promise<string> {
   const state = await readEnvState($)
   if (state === null) return markOutcome(ctx.telemetry, 'empty', NO_ENV_TEXT)
+  const repair = row('repair', 'Run /obs setup to refresh the managed environment, then /obs doctor.')
+  if (needsSetup(state, ctx.options)) {
+    return ['obs doctor', ...envRows(state), row('cached', `TrajViz ${state.trajviz || 'unknown'} (outdated environment)`), repair].join('\n')
+  }
   try {
     const doc = await runBridge<DoctorDoc>($, ['doctor', '--cwd', await $.session.cwd()], { timeoutMs: DOCTOR_TIMEOUT_MS })
-    return doctorText(doc, state, ctx.options)
+    const text = doctorText(doc, state, ctx.options)
+    if (doc.trajviz.version === state.trajviz) return text
+    forgetRuntimeCheck()
+    return `${text}\n${repair}`
   } catch (e) {
-    return ['obs doctor', ...envRows(state), row('error', observedError(ctx.telemetry, e))].join('\n')
+    return ['obs doctor', ...envRows(state), row('error', observedError(ctx.telemetry, e)), repair].join('\n')
   }
 }
 

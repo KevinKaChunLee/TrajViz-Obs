@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import re
 
 from .errors import BridgeError
 
@@ -65,7 +66,7 @@ def _compound_segment(tokens: list[str], nesting: int) -> bool:
 
 
 def install() -> None:
-    """Install one display-label rule at the engine's shared chart/diagnostic boundary.
+    """Keep shell parsing and display labels consistent across charts and diagnostics.
 
     Canonical calls, commands, outcomes and source bytes stay unchanged. The
     failed shell invocation is known; its failing inner command is not.
@@ -79,6 +80,21 @@ def install() -> None:
         return
     if any(module.tool_chart_name is not original for module in (chart_data, diagnostics)):
         raise BridgeError("unsupported_trajviz", "TrajViz shell display labels changed; update the plugin.")
+
+    # shlex builds long words one character at a time. For plain commands
+    # its only boundaries are spaces, tabs, CR and runs of shell punctuation.
+    # Keep the native lexer for all quoting, escapes and Windows paths.
+    native_tokens = shell_cmd._shell_tokens
+    punctuation = re.escape(shell_cmd._SHELL_PUNCTUATION)
+    plain_tokens = re.compile(rf"[{punctuation}]+|[^ \t\r{punctuation}]+")
+
+    @functools.wraps(native_tokens)
+    def tokens(command: str) -> list[str]:
+        if len(command) < 8192 or "'" in command or '"' in command or "\\" in command:
+            return native_tokens(command)
+        return plain_tokens.findall(command)
+
+    shell_cmd._shell_tokens = diagnostics._shell_tokens = tokens
 
     @functools.wraps(original)
     def label(call):

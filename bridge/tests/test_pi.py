@@ -34,6 +34,21 @@ def write(tmp_path, rows):
     return path
 
 
+def test_pi_images_with_identical_mime_types_do_not_share_an_approval(tmp_path):
+    from trajviz_obs.fix_comparison import prompt_attachments
+    from trajviz_obs.issue_commands import _history_digest
+
+    rows = entries()
+    image = {"type": "image", "mimeType": "image/png", "data": "YQ=="}
+    rows[1]["message"]["content"] = [{"type": "text", "text": "Review this"}, image]
+    first = load_run(str(write(tmp_path, rows)))
+    image["data"] = "Yg=="
+    second = load_run(str(write(tmp_path, rows)))
+    assert prompt_attachments(first.steps[0])
+    assert first.steps[0]["parts"] == second.steps[0]["parts"]
+    assert _history_digest(first) != _history_digest(second)
+
+
 @pytest.mark.parametrize("version", [2, 3])
 def test_pi_active_branch_matches_session_manager_leaf_and_preserves_all_source_entries(tmp_path, version):
     rows = entries(version)
@@ -475,6 +490,9 @@ def test_legacy_idless_source_is_preserved_before_conversion_and_through_export(
 
 def test_fork_elapsed_covers_retained_history_and_matches_the_true_wall_clock_chart(tmp_path):
     from agent_trajviz.insight.charts.gantt import build_execution_gantt_chart
+    from agent_trajviz.insight.session import session_from_run
+
+    from trajviz_obs.dashboard_language import localized_warnings
 
     rows = entries()
     rows = [rows[0], rows[1], rows[3]]
@@ -491,7 +509,9 @@ def test_fork_elapsed_covers_retained_history_and_matches_the_true_wall_clock_ch
     assert session["finished_at"] == "2026-10-30T02:00:03.000Z"
     assert run.raw["_pi_inherited_timing"] == {
         "basis": "selected_branch_steps", "fork_created_at": "2026-10-30T03:00:00.000Z"}
-    assert any("inherited history" in warning for warning in run.warnings)
+    assert sum("inherited history" in warning for warning in run.warnings) == 1
+    notice = localized_warnings(session_from_run(run))
+    assert "继承了原会话" in notice and "Pi fork includes" in notice
     figure = build_execution_gantt_chart(run.steps, axis_mode="wallclock")
     ends = [float(base) + float(duration) for trace in figure.data if trace.type == "bar"
             for base, duration in zip(trace.base or [], trace.x or []) if base is not None and duration is not None]

@@ -6,7 +6,7 @@
 // person's choice (`label`: one request per step). Every helper taking `$`
 // is a function declaration (validate follows `$` into one).
 import type { EngineInterface, ProcessRunResult } from 'claude-code'
-import { isProcessWithheld, readEnvState } from './python'
+import { forgetRuntimeCheck, isProcessWithheld, readEnvState } from './python'
 
 /** The launcher, relative to the plugin root. */
 export const LAUNCHER = 'bridge/trajviz_obs_cli.py'
@@ -90,6 +90,7 @@ function decode<T>(name: string, r: Ended): T {
   const err = envelope(doc)
   if (err) {
     const { code, message, ...extra } = err
+    if (code === 'unsupported_trajviz') forgetRuntimeCheck()
     throw new BridgeError(typeof code === 'string' ? code : 'error', typeof message === 'string' ? message : lastLine(r.stderr), extra)
   }
   const detail = lastLine(r.stderr)

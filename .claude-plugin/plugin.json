@@ -1,6 +1,6 @@
 {
   "name": "trajviz-obs",
-  "version": "0.3.13",
+  "version": "0.3.14",
   "description": "TrajViz observability for the current Claude Code session: /obs visualizes and diagnoses the session's trajectory",
   "author": { "name": "Rui Shu" },
   "homepage": "https://github.com/rshu/TrajViz-Obs#readme",
@@ -12,8 +12,8 @@
     "trajvizSource": {
       "type": "string",
       "title": "TrajViz source",
-      "description": "pip requirement or local checkout path for agent-trajviz",
-      "default": "agent-trajviz==0.7.1"
+      "description": "Leave blank to follow the plugin's tested TrajViz release, or specify a compatible pip requirement or local checkout path",
+      "default": ""
     },
     "python": {
       "type": "string",

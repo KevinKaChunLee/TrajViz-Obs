@@ -8,7 +8,9 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
+import venv
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,7 +20,7 @@ sys.modules[spec.name] = b
 spec.loader.exec_module(b)
 
 
-def request(cache, source="agent-trajviz>=0.2.0,<0.3", extras=()):
+def request(cache, source="agent-trajviz==0.7.1", extras=()):
     return {"cache": str(cache), "source": source, "installSource": source, "local": False, "pythonOption": "", "uv": None, "extras": list(extras)}
 
 
@@ -28,12 +30,19 @@ def fake_builder(generation, req, extras):
     time.sleep(0.05)
     python = generation / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     python.parent.mkdir()
-    python.write_text("ready", encoding="utf-8")
-    return "0.2.0"
+    python.write_text("0.7.1", encoding="utf-8")
+
+
+def fake_probe(python, extras):
+    return Path(python).read_text(encoding="utf-8")
+
+
+def fake_setup(req, *, builder=fake_builder, probe=fake_probe):
+    return b.setup(req, builder=builder, probe=probe)
 
 
 def concurrent_setup(req, queue):
-    queue.put(b.setup(req, builder=fake_builder))
+    queue.put(fake_setup(req))
 
 
 def hold_lock(path, queue):
@@ -50,6 +59,82 @@ class BootstrapTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_adapter_and_installer_defaults_match_the_bridge_dependency(self):
+        bridge = Path(b.__file__).parent
+        dependency, = tomllib.loads((bridge / "pyproject.toml").read_text())["project"]["dependencies"]
+        source = dependency.replace("[all]", "")
+        policy = (bridge.parent / "opencode/src/runtime-version.ts").read_text(encoding="utf-8")
+        self.assertIn(f"export const DEFAULT_SOURCE = '{source}'", policy)
+        self.assertIn(f"export const ENV_REVISION = {b.REVISION}\n", policy)
+        self.assertTrue(b.supported_version(b._requested_pin(source)))
+
+    def test_rebuilds_an_incompatible_cached_import_despite_current_metadata(self):
+        # Exercise the real isolated interpreter. Distribution metadata can
+        # stay current when a checkout or the importable package changes.
+        def install(generation, req, extras):
+            venv.EnvBuilder(with_pip=False).create(generation)
+            site = next(generation.rglob("site-packages"))
+            package = site / "agent_trajviz"
+            package.mkdir()
+            (package / "__init__.py").write_text('__version__ = "0.7.1"')
+            (package / "llm.py").touch()
+            (site / "plotly.py").touch()
+            (site / "gradio.py").touch()
+            metadata = site / "agent_trajviz-0.7.1.dist-info"
+            metadata.mkdir()
+            (metadata / "METADATA").write_text("Name: agent-trajviz\nVersion: 0.7.1\n")
+
+        first = b.setup(request(self.cache, extras=["app"]), builder=install)
+        original = Path(first["python"]).parent.parent
+        module = next(original.rglob("agent_trajviz/__init__.py"))
+        module.write_text('__version__ = "0.5.1"\n')
+        repaired = b.setup(request(self.cache), builder=install)
+        self.assertNotEqual(repaired["python"], first["python"])
+        self.assertEqual(repaired["trajviz"], "0.7.1")
+        self.assertIn("app", repaired["extras"])
+        self.assertEqual(b.read_json(self.cache / "state.json"), repaired)
+        self.assertEqual(b.read_json(original.parent / "state.json"), repaired)
+        self.assertEqual(b.setup(request(self.cache), builder=install), repaired)
+        self.assertIn("0.5.1", module.read_text())
+
+    def test_broken_import_triggers_repair(self):
+        req = request(self.cache)
+        first = fake_setup(req)
+
+        def probe(python, extras):
+            if python == first["python"]:
+                raise RuntimeError("missing module")
+            return fake_probe(python, extras)
+
+        repaired = fake_setup(req, probe=probe)
+        self.assertNotEqual(first["python"], repaired["python"])
+        self.assertEqual(fake_setup(req), repaired)
+
+    def test_incompatible_pin_cannot_displace_a_working_runtime(self):
+        first = fake_setup(request(self.cache))
+        for source in ("agent-trajviz==0.5.1", "Agent_TrajViz[app] == 0.7.0", "agent-trajviz==0.8.0"):
+            with self.assertRaisesRegex(ValueError, "trajvizSource"):
+                fake_setup(request(self.cache, source=source))
+        self.assertEqual(b.read_json(self.cache / "state.json"), first)
+        self.assertEqual(len((self.cache / "builds").read_text().splitlines()), 1)
+
+    def test_invalid_new_runtime_never_publishes_either_pointer(self):
+        first = fake_setup(request(self.cache))
+        folder = Path(first["python"]).parent.parent.parent
+        for version in ("", "unknown", "0.5.1", "0.7.0", "0.7.2", "0.8.0"):
+            with self.assertRaisesRegex(RuntimeError, "trajvizSource"):
+                fake_setup(request(self.cache, extras=["app"]), probe=lambda *_, value=version: value)
+            self.assertEqual(b.read_json(self.cache / "state.json"), first)
+            self.assertEqual(b.read_json(folder / "state.json"), first)
+            self.assertEqual([p for p in folder.iterdir() if p.is_dir()], [Path(first["python"]).parent.parent])
+
+    def test_compatible_local_build_and_unpinned_upgrade(self):
+        req = request(self.cache, source="agent-trajviz")
+        first = fake_setup(req)
+        upgraded = fake_setup(req, probe=lambda *_: "0.7.10+local.1")
+        self.assertEqual(upgraded["trajviz"], "0.7.10+local.1")
+        self.assertNotEqual(upgraded["python"], first["python"])
+
     def test_concurrent_first_runs_build_once_and_atomic_metadata(self):
         ctx = multiprocessing.get_context("spawn")
         queue = ctx.Queue()
@@ -65,13 +150,13 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(json.loads((self.cache / "state.json").read_text()), states[0])
 
     def test_different_sources_and_extras_do_not_change_published_interpreters(self):
-        first = b.setup(request(self.cache), builder=fake_builder)
-        second = b.setup(request(self.cache, extras=["app"]), builder=fake_builder)
-        other = b.setup(request(self.cache, source="agent-trajviz==0.2.1"), builder=fake_builder)
+        first = fake_setup(request(self.cache))
+        second = fake_setup(request(self.cache, extras=["app"]))
+        other = fake_setup(request(self.cache, source="agent-trajviz"))
         self.assertNotEqual(first["python"], second["python"])
         self.assertNotEqual(second["python"], other["python"])
-        self.assertEqual(Path(first["python"]).read_text(), "ready")
-        again = b.setup(request(self.cache), builder=fake_builder)
+        self.assertEqual(Path(first["python"]).read_text(), "0.7.1")
+        again = fake_setup(request(self.cache))
         self.assertEqual(again["python"], second["python"])
         self.assertEqual(again["extras"], ["llm", "charts", "zstd", "app"])
         self.assertEqual(len((self.cache / "builds").read_text().splitlines()), 3)
@@ -79,42 +164,42 @@ class BootstrapTests(unittest.TestCase):
     def test_new_runtime_revision_replaces_same_source_without_mutating_the_old_generation(self):
         req = request(self.cache, source="agent-trajviz")
         with patch.object(b, "REVISION", b.REVISION - 1):
-            old = b.setup(req, builder=fake_builder)
+            old = fake_setup(req)
 
-        new = b.setup(req, builder=fake_builder)
+        new = fake_setup(req)
         self.assertEqual(new["revision"], b.REVISION)
         self.assertEqual(new["source"], old["source"])
         self.assertNotEqual(new["python"], old["python"])
-        self.assertEqual(Path(old["python"]).read_text(), "ready")
-        self.assertEqual(b.setup(req, builder=fake_builder), new)
+        self.assertEqual(Path(old["python"]).read_text(), "0.7.1")
+        self.assertEqual(fake_setup(req), new)
         self.assertEqual(len((self.cache / "builds").read_text().splitlines()), 2)
 
     def test_failed_install_preserves_prior_environment_and_metadata(self):
-        first = b.setup(request(self.cache), builder=fake_builder)
+        first = fake_setup(request(self.cache))
         def failed(generation, req, extras):
             raise RuntimeError("network unavailable")
         with self.assertRaisesRegex(RuntimeError, "network unavailable"):
-            b.setup(request(self.cache, extras=["app"]), builder=failed)
+            fake_setup(request(self.cache, extras=["app"]), builder=failed)
         self.assertEqual(json.loads((self.cache / "state.json").read_text()), first)
         self.assertTrue(Path(first["python"]).is_file())
         self.assertEqual(len(list((self.cache / "envs").glob("*/*/Scripts" if os.name == "nt" else "*/*/bin"))), 1)
 
     def test_invalid_metadata_rebuilds_without_mutating_old_generation(self):
-        first = b.setup(request(self.cache), builder=fake_builder)
+        first = fake_setup(request(self.cache))
         metadata = Path(first["python"]).parent.parent.parent / "state.json"
         external = self.cache / "external-python"
         external.write_text("unrelated")
-        invalid = [{"python": str(external)}, {"extras": ["llm"]}, {"trajviz": None},
+        invalid = [{"python": str(external)}, {"extras": ["llm"]}, {"trajviz": None}, {"trajviz": "0.5.1"},
                    {"createdAt": float("inf")}, {"sourceCwd": "/wrong/working-directory"}]
         for change in invalid:
             metadata.write_text(json.dumps({**first, **change}))
-            rebuilt = b.setup(request(self.cache), builder=fake_builder)
+            rebuilt = fake_setup(request(self.cache))
             self.assertNotEqual(rebuilt["python"], first["python"])
-            self.assertEqual(Path(first["python"]).read_text(), "ready")
+            self.assertEqual(Path(first["python"]).read_text(), "0.7.1")
         self.assertEqual(external.read_text(), "unrelated")
 
     def test_metadata_cannot_redirect_generation_directory_through_symlink(self):
-        first = b.setup(request(self.cache), builder=fake_builder)
+        first = fake_setup(request(self.cache))
         generation = Path(first["python"]).parent.parent
         elsewhere = self.cache / "elsewhere"
         generation.rename(elsewhere)
@@ -122,23 +207,23 @@ class BootstrapTests(unittest.TestCase):
             generation.symlink_to(elsewhere, target_is_directory=True)
         except OSError as exc:
             self.skipTest(f"Directory symlinks unavailable: {exc}")
-        rebuilt = b.setup(request(self.cache), builder=fake_builder)
+        rebuilt = fake_setup(request(self.cache))
         self.assertNotEqual(rebuilt["python"], first["python"])
         self.assertTrue((elsewhere / ("Scripts/python.exe" if os.name == "nt" else "bin/python")).is_file())
 
     def test_relative_checkout_metadata_requires_its_original_working_directory(self):
         req = {**request(self.cache, "./checkout"), "local": True}
-        first = b.setup(req, builder=fake_builder)
+        first = fake_setup(req)
         self.assertEqual(first["sourceCwd"], str(Path.cwd()))
         metadata = Path(first["python"]).parent.parent.parent / "state.json"
         missing = {key: value for key, value in first.items() if key != "sourceCwd"}
         metadata.write_text(json.dumps(missing))
-        rebuilt = b.setup(req, builder=fake_builder)
+        rebuilt = fake_setup(req)
         self.assertNotEqual(rebuilt["python"], first["python"])
         other = self.cache / "other"
         other.mkdir()
         with b.contextlib.chdir(other):
-            different = b.setup(req, builder=fake_builder)
+            different = fake_setup(req)
         self.assertNotEqual(different["python"], rebuilt["python"])
 
     def test_transient_metadata_permission_errors_retry_but_corrupt_json_does_not(self):
@@ -343,9 +428,9 @@ print('nested termination completed')
                               ("agent-trajviz[app] @ https://example.test/a.whl", False),
                               (str(self.cache / "local checkout") + "[app]", True)]:
             req = {**request(self.cache, source), "local": local}
-            first = b.setup(req, builder=fake_builder)
+            first = fake_setup(req)
             self.assertIn("app", first["extras"])
-            again = b.setup({**req, "extras": ["app"]}, builder=fake_builder)
+            again = fake_setup({**req, "extras": ["app"]})
             self.assertEqual(again["python"], first["python"])
 
 

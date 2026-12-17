@@ -43,15 +43,14 @@ from typing import Any
 import agent_trajviz
 from agent_trajviz import LoadError, Trajectory
 
+from bootstrap import REQUIRED, supported_version
+
 from .errors import BridgeError
 from .native_quality import _clone_native_function, project_analysis, project_brief, project_view  # noqa: F401
 from .native_records import claude_usage_gaps, normalize_native_records
 
 #: The installed TrajViz version.
 TRAJVIZ_VERSION: str = agent_trajviz.__version__
-
-#: Supported releases: ``>=0.7.1,<0.8`` as ``[lowest, first unsupported)``.
-_SUPPORTED = ((0, 7, 1), (0, 8, 0))
 
 #: ``LoadError`` codes that mean "no assistant step yet" for the session being written.
 _EMPTY_CODES = frozenset({"unknown_format", "no_steps"})
@@ -74,21 +73,13 @@ class EmptySession(BridgeError):
         self.reason = reason
 
 
-def _release(version: str) -> tuple[int, int, int] | None:
-    match = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?", version)
-    if not match:
-        return None
-    major, minor, patch = match.groups()
-    return int(major), int(minor), int(patch or 0)
-
-
 def check_supported() -> None:
     """Refuse a TrajViz outside ``>=0.7.1,<0.8``, whose internals the shims were not written against."""
-    release = _release(TRAJVIZ_VERSION)
-    if release is None or not _SUPPORTED[0] <= release < _SUPPORTED[1]:
+    if not supported_version(TRAJVIZ_VERSION):
         raise BridgeError("unsupported_trajviz",
-                          f"agent-trajviz {TRAJVIZ_VERSION} is installed; this bridge needs >=0.7.1,<0.8.",
-                          version=TRAJVIZ_VERSION, required=">=0.7.1,<0.8")
+                          f"agent-trajviz {TRAJVIZ_VERSION} is installed. This bridge needs {REQUIRED}. "
+                          "Reload the plugin or restart the agent server. If this persists, check trajvizSource.",
+                          version=TRAJVIZ_VERSION, required=REQUIRED)
 
 
 @functools.cache
@@ -212,6 +203,13 @@ def _install_native_record_filter() -> None:
             children[agent] = {**bundle, "events": records} if isinstance(bundle, dict) else records
         result = native_convert(parent, source_path=source_path, child_event_lists=children,
                                 child_warnings=child_warnings)
+        # Claude can send a separate image-source message to the model. Keep
+        # that evidence in Workflow without counting it as a new human turn.
+        companions = [row["uuid"] for row in parent if isinstance(row, dict) and row.get("type") == "user"
+                      and row.get("isMeta") is True and row.get("turnCompanion") is True
+                      and isinstance(row.get("uuid"), str) and row["uuid"]]
+        if companions:
+            result["_trajviz_obs_turn_companions"] = companions
         if ignored:
             result["_trajviz_obs_ignored_ui_records"] = ignored
         return result
@@ -389,6 +387,8 @@ def _dashboard_overview_presenter():
     from agent_trajviz.insight import formatting
     from agent_trajviz.insight.presenters import overview
 
+    from .dashboard_issues import guided_issues_renderer
+    from .dashboard_language import localize_kpis
     from .dashboard_metrics import format_deep_dive_metrics
     from .native_quality import project_hotspots
 
@@ -419,10 +419,13 @@ def _dashboard_overview_presenter():
     @functools.wraps(overview.build_overview_outputs)
     def build(session, **options):
         native = _clone_native_function(overview.build_overview_outputs, {
+            "build_overview_issues_html": guided_issues_renderer(),
             "_build_hotspots_md": render_hotspots, "_build_per_message_md": render_per_message,
             "format_performance_md": lambda metrics, clock: format_deep_dive_metrics(metrics, clock, session.message_rows),
         })
-        return native(session, **options)
+        result = native(session, **options)
+        result["kpi_html"] = localize_kpis(result["kpi_html"])
+        return result
 
     return build
 
@@ -431,8 +434,16 @@ def write_dashboard_report(writer, source, *, dest, dark, inline_plotly):
     """Use the same Deep Dive presentation in the downloadable and live dashboard."""
     from agent_trajviz.insight import report
 
-    render = _clone_native_function(report.build_report_html, {"build_overview_outputs": _dashboard_overview_presenter()})
-    write = _clone_native_function(writer, {"build_report_html": render})
+    from .dashboard_language import localize_report, localized_warnings
+
+    render = _clone_native_function(report.build_report_html, {
+        "build_overview_outputs": _dashboard_overview_presenter(), "load_warnings_html": localized_warnings,
+    })
+
+    def localized(*args, **kwargs):
+        return localize_report(render(*args, **kwargs))
+
+    write = _clone_native_function(writer, {"build_report_html": localized})
     return write(source, dest=dest, dark=dark, inline_plotly=inline_plotly)
 
 
@@ -441,6 +452,7 @@ def _dashboard_load_packer():
     from agent_trajviz.insight.presenters import overview, workflow
     from agent_trajviz.insight.ui import load
 
+    from .dashboard_language import localized_warnings
     from .dashboard_step_charts import overview_figure
     from .dashboard_timeline import timeline_builder
     from .dashboard_tokens import token_presenters
@@ -458,6 +470,7 @@ def _dashboard_load_packer():
     })
     packers = {
         "shell": clone(load.pack_shell, {"build_analysis_brief_from_session": build_brief}),
+        "upload": clone(load.upload.pack_load, {"load_warnings_html": localized_warnings}),
         "workflow_tab": clone(load.workflow_tab.pack_load, {"build_workflow_outputs": workflow_outputs}),
         "overview_tab": clone(load.overview_tab.pack_load, {
             "build_overview_outputs": _dashboard_overview_presenter(),

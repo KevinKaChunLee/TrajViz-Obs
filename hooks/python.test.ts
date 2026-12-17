@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
+import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { EngineInterface, PluginOptions, ProcessSpawnChunk, ProcessSpawnResult, StateAddress } from 'claude-code'
-import { NoPythonError, SETUP_TIMEOUT_MS, ensureEnv, ensureExtra, findPython, findUv, isLocalPath, needsSetup, readEnvState, requirementArgv, withExtras } from './lib/python'
+import { NoPythonError, SETUP_TIMEOUT_MS, ensureEnv, ensureExtra, findPython, findUv, isLocalPath, needsSetup, readEnvState, requirementArgv, runtimeReady, trajvizSource, withExtras } from './lib/python'
 
 type RunAnswer = { exitCode: number; stdout: string; stderr?: string }
 type SpawnAnswer = { chunks: ProcessSpawnChunk[]; code: number }
@@ -12,15 +13,17 @@ const VENV_PY = `${CACHE}/envs/0123456789abcdef01234567/0123456789abcdef01234567
 const STATE = `${CACHE}/state.json`
 const BOOTSTRAP = '/plugin/bridge/bootstrap.py'
 const OPTIONS: PluginOptions = { trajvizSource: 'agent-trajviz==0.7.1', python: '' }
-const STATE_JSON = JSON.stringify({ revision: 6, python: VENV_PY, trajviz: '0.7.1', extras: ['llm', 'charts', 'zstd'], source: 'agent-trajviz==0.7.1', createdAt: 1700000000000 })
+const STATE_JSON = JSON.stringify(runtimeState(VENV_PY, { createdAt: 1700000000000 }))
 
+let sessionNumber = 0
 function fake(world: FakeWorld): Fake {
   const files = { ...(world.files ?? {}) }, writes: Record<string, string> = {}
   const spawned: string[][] = [], ran: string[][] = []
+  const id = String(++sessionNumber)
   const state = new Map<string, { value: unknown; version: number }>()
   let pythonExists = world.pythonExists !== false
   const $ = {
-    plugin: { root: '/plugin' }, session: { cwd: async () => '/work' },
+    plugin: { root: '/plugin' }, session: { id: async () => id, cwd: async () => '/work' },
     env: { get: async (name: string) => ({ HOME })[name] },
     clock: { sleep: async (_ms: number, options?: { signal?: AbortSignal }) => new Promise<void>((_resolve, reject) => { options?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true }) }) },
     state: {
@@ -34,13 +37,18 @@ function fake(world: FakeWorld): Fake {
       write: async (path: string, text: string) => { files[path] = text; writes[path] = text },
     },
     process: {
-      run: async (argv: readonly string[]) => { ran.push([...argv]); const a = world.run?.(argv); if (!a) throw new Error(`cannot start ${argv[0]}`); return { ...a, stderr: a.stderr ?? '', isStdoutTruncated: false, isStderrTruncated: false } },
+      run: async (argv: readonly string[]) => {
+        ran.push([...argv])
+        const a = world.run?.(argv) ?? (isRuntimeProbe(argv) ? runtimeReply : undefined)
+        if (!a) throw new Error(`cannot start ${argv[0]}`)
+        return { ...a, stderr: a.stderr ?? '', isStdoutTruncated: false, isStderrTruncated: false }
+      },
       spawn: (request: { argv: readonly string[] }) => {
         spawned.push([...request.argv])
         let a = world.spawn?.(request.argv)
         if (!a) {
           const payload = JSON.parse(request.argv[request.argv.indexOf('--request') + 1] as string)
-          const doc = { revision: 6, python: VENV_PY, pythonOption: payload.pythonOption, trajviz: '0.7.1', extras: [...new Set(['llm', 'charts', 'zstd', ...payload.extras])], source: payload.source, createdAt: 1 }
+          const doc = { ...runtimeState(VENV_PY), pythonOption: payload.pythonOption, extras: [...new Set(['llm', 'charts', 'zstd', ...payload.extras])], source: payload.source, createdAt: 1 }
           files[STATE] = writes[STATE] = JSON.stringify(doc)
           pythonExists = true
           a = { chunks: [{ stream: 'stderr', text: 'Installing isolated environment\n' }, { stream: 'stdout', text: JSON.stringify(doc) }], code: 0 }
@@ -59,7 +67,7 @@ const payload = (argv: string[]) => JSON.parse(argv[argv.indexOf('--request') + 
 test('readEnvState parses state.json', async () => {
   const ok = fake({ files: { [STATE]: STATE_JSON } })
   const state = await readEnvState(ok.$)
-  expect(state).toEqual({ revision: 6, python: VENV_PY, trajviz: '0.7.1', extras: ['llm', 'charts', 'zstd'], source: 'agent-trajviz==0.7.1', createdAt: 1700000000000 })
+  expect(state).toEqual(runtimeState(VENV_PY, { createdAt: 1700000000000 }))
   expect(needsSetup(state, OPTIONS)).toBe(false)
   expect(needsSetup(state, {})).toBe(false)
   expect(needsSetup(state && { ...state, source: 'agent-trajviz==0.5.1', trajviz: '0.5.1' }, {})).toBe(true)
@@ -151,6 +159,71 @@ test('the selected interpreter stays pinned when another session replaces the gl
   expect(w.spawned).toEqual([])
 })
 
+test('legacy Claude defaults migrate without changing compatible custom requirements or checkout paths', async () => {
+  for (const old of ['agent-trajviz==0.7.1', 'agent-trajviz==0.5.1', 'agent-trajviz==0.5.0', 'agent-trajviz==0.4.2', '']) {
+    expect(trajvizSource({ trajvizSource: old })).toBe(OPTIONS.trajvizSource)
+  }
+  for (const source of ['agent-trajviz==0.7.2', 'agent-trajviz>=0.7.1,<0.8', 'agent-trajviz[app]==0.5.1', '/tmp/agent-trajviz==0.5.1']) {
+    expect(trajvizSource({ trajvizSource: ` ${source} ` })).toBe(source)
+  }
+  const source = 'agent-trajviz==0.5.1'
+  for (const stale of [{ revision: 6 }, { source, trajviz: '0.5.1' }, { trajviz: '0.5.1' }, { trajviz: '0.8.0' }, { trajviz: '0.7.2' }]) {
+    const state = runtimeState(VENV_PY, stale)
+    const w = fake({ files: { [STATE]: JSON.stringify(state) }, run: versions({ uv: 'uv 0.9.0' }) })
+    // A session pin can survive a module reload even after another session publishes a good pointer.
+    expect(await readEnvState(w.$)).toEqual(state)
+    w.files[STATE] = STATE_JSON
+    await ensureEnv(w.$, { trajvizSource: source }, () => {})
+    expect(w.ran.some(isRuntimeProbe)).toBe(false)
+    expect(w.spawned).toHaveLength(1)
+    expect(payload(w.spawned[0]!).source).toBe(OPTIONS.trajvizSource)
+    expect((await readEnvState(w.$))?.trajviz).toBe('0.7.1')
+  }
+})
+
+test('cold cache checks the actual import once per session and interpreter, never for metadata inspection', async () => {
+  const w = fake({ files: { [STATE]: STATE_JSON } })
+  await readEnvState(w.$, false)
+  expect(w.ran).toEqual([])
+  const state = runtimeState(VENV_PY)
+  await Promise.all([runtimeReady(w.$, state, OPTIONS), runtimeReady(w.$, state, OPTIONS)])
+  await ensureEnv(w.$, OPTIONS, () => {})
+  await ensureExtra(w.$, OPTIONS, 'charts', () => {})
+  expect(w.ran.filter(isRuntimeProbe)).toHaveLength(1)
+  w.$.session.id = async () => 'resumed'
+  await ensureEnv(w.$, OPTIONS, () => {})
+  expect(w.ran.filter(isRuntimeProbe)).toHaveLength(2)
+  const python = VENV_PY.replace('0123456789abcdef0123456789abcdef', 'b'.repeat(32))
+  await runtimeReady(w.$, { ...state, python }, OPTIONS)
+  expect(w.ran.filter(isRuntimeProbe).map(call => call[0])).toEqual([VENV_PY, VENV_PY, python])
+  expect(w.spawned).toEqual([])
+})
+
+test('stale or broken imports behind current metadata repair once, preserving requested dashboard extras', async () => {
+  for (const probe of [{ exitCode: 0, stdout: '0.5.1\n' }, { exitCode: 1, stdout: '' }]) {
+    const installed = runtimeState(VENV_PY, { extras: ['llm', 'charts', 'zstd', 'app'] })
+    const w = fake({ files: { [STATE]: JSON.stringify(installed) }, run: argv => isRuntimeProbe(argv) ? probe : versions({ uv: 'uv 0.9.0' })(argv) })
+    await ensureExtra(w.$, OPTIONS, 'app', () => {})
+    await ensureEnv(w.$, OPTIONS, () => {})
+    expect(w.spawned).toHaveLength(1)
+    expect(payload(w.spawned[0]!).extras).toContain('app')
+    expect(w.ran.filter(isRuntimeProbe)).toHaveLength(1)
+  }
+})
+
+test('custom source supports a compatible patch release but rejects an unsupported bootstrap result', async () => {
+  const source = '/tmp/my-engine'
+  const state = runtimeState(VENV_PY, { source, trajviz: '0.7.3' })
+  const w = fake({ files: { [STATE]: JSON.stringify(state) }, run: () => ({ exitCode: 0, stdout: '0.7.3\n' }) })
+  expect(await ensureEnv(w.$, { trajvizSource: source }, () => {})).toEqual(state)
+  expect(w.spawned).toEqual([])
+  const stale = fake({ run: versions({ uv: 'uv 0.9.0' }), spawn: () => ({
+    chunks: [{ stream: 'stdout', text: JSON.stringify({ ...state, trajviz: '0.5.1' }) }], code: 0,
+  }) })
+  await expect(ensureEnv(stale.$, { trajvizSource: source }, () => {})).rejects.toThrow('invalid environment document')
+  expect(await readEnvState(stale.$)).toBeNull()
+})
+
 test('a pinned relative checkout is invalidated when the session changes directory', async () => {
   const state = { ...JSON.parse(STATE_JSON), source: './checkout', sourceCwd: '/work' }
   const w = fake({ files: { [STATE]: JSON.stringify(state) } })
@@ -202,7 +275,7 @@ test('changed source, Python override, old revision and deleted interpreter use 
   const old = { ...JSON.parse(STATE_JSON), revision: 5, trajviz: '0.4.2' }
   expect(needsSetup(old, OPTIONS)).toBe(true)
   const w = fake({ files: { [STATE]: JSON.stringify(old) }, run: versions({ uv: 'uv 0.9.0' }) })
-  expect((await ensureEnv(w.$, OPTIONS, () => {})).revision).toBe(6)
+  expect((await ensureEnv(w.$, OPTIONS, () => {})).revision).toBe(7)
   expect(await readEnvState(fake({ files: { [STATE]: STATE_JSON }, pythonExists: false }).$)).toBeNull()
 })
 

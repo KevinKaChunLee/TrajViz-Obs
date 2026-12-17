@@ -13,10 +13,9 @@ import re
 import textwrap
 from typing import TYPE_CHECKING, Any, get_type_hints
 
-from .attribution_ui import public_translation_head
 from .compat import attribution_message, write_dashboard_report
-from .dashboard_metrics import METRIC_TRANSLATIONS
-from .dashboard_timeline import TIMELINE_TRANSLATIONS, timeline_builder
+from .dashboard_language import configure_language, dashboard_guide, translation_head
+from .dashboard_timeline import timeline_builder
 from .errors import BridgeError
 from .native_quality import _clone_native_function
 
@@ -31,15 +30,6 @@ _EMPTY_CHART = {
 }
 _GANTT_STEP = re.compile(r"^<b>Step (\d+)</b> ")
 _GANTT_TOKEN_COUNT = re.compile(r"(?<=<br>)-?[\d,]+ tokens$")
-_DEEP_DIVE_TRANSLATIONS = {
-    "Top context-growth steps": "上下文增长最多的步骤",
-    "Context Growth": "上下文增长",
-    "Own Completion": "本步生成",
-    "New Content": "新增内容",
-    "No cache-read shares could be ranked.": "没有可排序的缓存读取占比。",
-    "No positive context growth could be measured between consecutive calls.": "未能测得相邻调用间的上下文增长。",
-    "Open Workflow step {n}": "在工作流中查看第 {n} 步",
-}
 
 _CSS = """
 .obs-dashboard .main { width: 100% !important; min-width: 0 !important; max-width: 1440px !important;
@@ -52,8 +42,8 @@ _CSS = """
 .obs-dashboard .obs-guide { padding: 12px 16px; border: 1px solid var(--ov-border, #dce3ef);
   border-radius: 10px; background: var(--ov-nav-bg, #f8fafc); color: var(--ov-text, #0f172a); }
 .obs-dashboard .obs-dashboard-heading { align-items: start; }
-.obs-dashboard .obs-dashboard-heading > #tv-app-header { padding: 0; margin: 0; flex: 0 0 auto; }
-.obs-dashboard .obs-dashboard-heading > #tv-app-header .form { flex: 0 0 auto; }
+.obs-dashboard .obs-dashboard-heading > :is(#tv-app-header, #tv-converge-header) { padding: 0; margin: 0; flex: 0 0 auto; }
+.obs-dashboard .obs-dashboard-heading > :is(#tv-app-header, #tv-converge-header) .form { flex: 0 0 auto; }
 .obs-dashboard .obs-guide-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
 .obs-dashboard .obs-guide h1 { font-size: 19px; margin: 0; line-height: 1.4; }
 .obs-dashboard .obs-guide details { margin-top: 6px; }
@@ -166,6 +156,11 @@ _CSS = """
   .obs-dashboard .filter-group-label { flex-basis: auto; }
   .obs-dashboard .filter-options { width: 100%; max-height: 100px; }
 }
+@media (max-width: 640px) {
+  .obs-dashboard #tv-app-header {
+    order: -1; flex: 0 0 100% !important; min-height: 44px; padding: 0 !important; }
+  .obs-dashboard #tv-app-header #tv-language-selector { margin-left: 0 !important; }
+}
 /* Gradio 6 drops @container rules when scoping CSS. ResizeObserver sets these
    classes from the actual tab width, including space taken by the AI sidebar. */
 .obs-main-tabs.obs-content-medium .ov-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
@@ -208,6 +203,9 @@ _JS = "() => {\n  " + _LIGHT + r"""
   let tokenPanel = null;
   let guideTip = null;
   const guideSelector = '#obs-summary-chart-guide .section-guide-tip';
+  // Never mark component names, source paths, values or prompt content.
+  const promptHeadings = '#obs-prompt-explorer :is(.pe-empty > h2, .pe-empty > p, .pe-heading > h2, '
+    + '.pe-heading > h3, .pe-components-heading > h3, .pe-detail dt, .pe-detail summary, .pe-content-pair h4)';
   const reopenGuide = tip => tip.classList.remove('obs-guide-dismissed');
   let shownToken = null;
   const tokenSelection = new MutationObserver(() => {
@@ -292,7 +290,7 @@ _JS = "() => {\n  " + _LIGHT + r"""
       const clickTab = label => {
         const button = Array.from(root.querySelectorAll(
           '.obs-main-tabs [role="tab"], .obs-main-tabs .overflow-dropdown button'
-        )).find(el => el.textContent.trim() === label);
+        )).find(el => el.textContent.trim() === (window.tvTranslate?.(label) ?? label));
         if (button) button.click();
         else original(label);
       };
@@ -336,7 +334,7 @@ _JS = "() => {\n  " + _LIGHT + r"""
       const caption = label.querySelector('span');
       if (key && caption && caption.getAttribute('data-tv-i18n') !== key) caption.setAttribute('data-tv-i18n', key);
     });
-    root.querySelectorAll('.diagnostics-data-table p > :is(strong, em)').forEach(caption => {
+    root.querySelectorAll('.diagnostics-data-table p > :is(strong, em), ' + promptHeadings).forEach(caption => {
       const key = caption.textContent.trim();
       if (!caption.hasAttribute('data-tv-i18n') && Object.hasOwn(window.__tvTranslations || {}, key)) {
         caption.setAttribute('data-tv-i18n', key);
@@ -390,7 +388,7 @@ _JS = "() => {\n  " + _LIGHT + r"""
       el.setAttribute('aria-label', el.querySelector('label')?.textContent.trim() || 'Interactive chart');
     });
   }
-  const decorated = [guideSelector, '.token-step-explain', '.obs-main-tabs', '.obs-timeline-axis',
+  const decorated = [guideSelector, '#obs-prompt-explorer', '.token-step-explain', '.obs-main-tabs', '.obs-timeline-axis',
     '.diagnostics-data-table', '.obs-metric-text', '.tv-owned-markdown p > strong',
     '.insight-step-link', '.obs-chart'].join(', ');
   const observer = new MutationObserver(records => {
@@ -408,25 +406,6 @@ _JS = "() => {\n  " + _LIGHT + r"""
   polish();
   return [];
 } """
-
-_GUIDE = {
-    "insight": """<section class="obs-guide" aria-label="Dashboard guide">
-<div class="obs-guide-header"><h1>TrajViz Obs</h1><p>Session health, evidence, and comparisons.</p>
-<a class="obs-guide-charts" href="#obs-summary-chart-guide"><span data-tv-i18n="" data-tv-i18n-en="Chart guide" data-tv-i18n-zh="图表说明">Chart guide</span></a></div>
-<details><summary>How to use this dashboard</summary><div class="obs-guide-grid">
-<p><strong>1 · Overview</strong>Review health and issues in Summary. Choose <b>Analyze issue with AI</b> on a finding to discuss it in the sidebar. Find context growth in Deep Dive.</p>
-<p><strong>2 · Workflow</strong>Follow individual steps and switch to Expanded for full evidence. Click an issue’s step number to jump to its evidence.</p>
-<p><strong>3 · Comparison</strong>Compare runs. Patterns, Raw Data, and Labels provide the supporting detail.</p>
-</div><p class="obs-model-note">Use <code>/obs analyze</code> or <code>/obs fixes</code> for your host’s configured model.
-The browser’s AI controls use the connection in Settings, with environment settings as defaults.</p></details></section>""",
-    "converge": """<section class="obs-guide" aria-label="Comparison guide">
-<div class="obs-guide-header"><h1>Compare trajectories</h1><p>Choose a comparison mode below.</p></div>
-<details><summary>How to compare runs</summary><div class="obs-guide-grid">
-<p><strong>1 · Pairwise</strong>Load a reference and a compared run. Add a patch to check write recall.</p>
-<p><strong>2 · Batch</strong>Compare multiple pairs with a manifest. Paths resolve within the selected data root.</p>
-<p><strong>3 · Before/After</strong>Load two manifests to see how an intervention changes results.</p>
-</div></details></section>""",
-}
 
 
 def presentation(kind: str, upstream: dict[str, Any]) -> dict[str, Any]:
@@ -448,9 +427,7 @@ def presentation(kind: str, upstream: dict[str, Any]) -> dict[str, Any]:
         explorer_css += "\n" + NAVIGATION_CSS
     result = {**upstream, "css": f'{native_css}\n{css}\n{explorer_css}'}
     if kind == "insight" and isinstance(result.get("head"), str):
-        result["head"] = public_translation_head(result["head"], extra={
-            **TIMELINE_TRANSLATIONS, **_DEEP_DIVE_TRANSLATIONS, **METRIC_TRANSLATIONS,
-        })
+        result["head"] = translation_head(result["head"])
     return result
 
 
@@ -517,15 +494,23 @@ def _scope_overview_issues(app: gr.Blocks) -> None:
     from agent_trajviz.insight.session import session_from_run
     from agent_trajviz.insight.ui import overview_tab, settings
 
+    from .dashboard_issues import guided_issues_download, guided_issues_renderer
     from .native_quality import project_dashboard_session
 
     def displayed_session(run, path=None):
         return project_dashboard_session(session_from_run(run, path))
 
-    offline = _replace_native_binding(settings._offline_issues, "session_from_run", displayed_session)
+    def render(callback):
+        scoped = _replace_native_binding(callback, "session_from_run", displayed_session)
+        return _replace_native_binding(scoped, "build_overview_issues_html", guided_issues_renderer())
+
+    offline = render(settings._offline_issues)
+    download = overview_tab.prepare_issues_agent_download
+    # The native writer is referenced by a nested lambda in the staging callback.
+    staged = _clone_native_function(download, {"write_issues_agent_export": guided_issues_download()})
     issue_callbacks = {
-        function: _replace_native_binding(function, "session_from_run", displayed_session)
-        for function in (overview_tab.prepare_issues_agent_download, overview_tab.on_suggest_fixes)
+        download: _replace_native_binding(staged, "session_from_run", displayed_session),
+        overview_tab.on_suggest_fixes: render(overview_tab.on_suggest_fixes),
     }
     settings_callbacks = {"on_apply_settings", "on_reset_settings"}
     found = set()
@@ -769,7 +754,7 @@ def decorate_dashboard(app: gr.Blocks, kind: str, *, dark: bool = False) -> gr.B
     with gr.Blocks(title="TrajViz Obs", analytics_enabled=False,
                    elem_classes=["trajectory-viz", "obs-dashboard"]) as page:
         with gr.Row(elem_classes=["obs-dashboard-heading"]) as heading:
-            gr.HTML(_GUIDE[kind], elem_classes=["obs-guide-block"], scale=1)
+            gr.HTML(dashboard_guide(kind), elem_classes=["obs-guide-block"], scale=1)
         app.render()
         page.load(fn=None, js=_JS.replace(_LIGHT, _DARK) if dark else _JS)
         if getattr(app, "_obs_prompt_diff_summary", False):
@@ -780,17 +765,17 @@ def decorate_dashboard(app: gr.Blocks, kind: str, *, dark: bool = False) -> gr.B
             from .workflow_navigation import mount_navigation_script
 
             mount_navigation_script(page)
-    # Keep the original upload component and every callback referring to it.
-    # Only move the native source row under a disclosure in this app's tree.
+    # Keep the language switch reachable from every tab on either dashboard.
+    header = next((child for child in page.children if child.elem_id in {"tv-app-header", "tv-converge-header"}), None)
+    if header is not None:
+        page.children.remove(header)
+        heading.children.append(header)
+        for child in header.children:
+            if "app-title" in (child.elem_classes or []) or isinstance(child, gr.Markdown):
+                child.visible = False
     if kind == "insight":
         _focus_overview(page)
-        header = next((child for child in page.children if child.elem_id == "tv-app-header"), None)
-        if header is not None:
-            page.children.remove(header)
-            heading.children.append(header)
-            for child in header.children:
-                if "app-title" in (child.elem_classes or []):
-                    child.visible = False
+        # Keep the original upload component and every callback referring to it.
         source = next((child for child in page.children if "upload-row" in (child.elem_classes or [])), None)
         if source is not None:
             position = page.children.index(source)
@@ -803,10 +788,10 @@ def decorate_dashboard(app: gr.Blocks, kind: str, *, dark: bool = False) -> gr.B
     elif kind == "converge":
         # The native comparison app is one long page. Put its unchanged sections
         # in tabs so empty pairwise plots do not bury batch and before/after.
-        body = page.children[1:]
-        for child in body:
-            if isinstance(child, gr.Markdown) and str(child.value).startswith("# Converge\n"):
-                child.value = "Upload a reference and a compared run, then select **Compare**. The anchor patch is optional."
+        # Hidden tabs mount lazily. The browser preference store must be
+        # mounted on page load, even if Before/After is never opened.
+        state = [child for child in page.children[1:] if isinstance(child, (gr.BrowserState, gr.State))]
+        body = [child for child in page.children[1:] if child not in state]
         batch = next((i for i, child in enumerate(body) if isinstance(child, gr.Markdown)
                       and str(child.value).startswith("## Batch Comparison")), None)
         before_after = next((i for i, child in enumerate(body) if isinstance(child, gr.Markdown)
@@ -815,9 +800,10 @@ def decorate_dashboard(app: gr.Blocks, kind: str, *, dark: bool = False) -> gr.B
             sections = [body[:batch], body[batch:before_after], body[before_after:]]
             with page, gr.Tabs(elem_classes=["obs-main-tabs"]) as tabs:
                 panels = [gr.Tab(label) for label in ("Pairwise", "Batch", "Before/After")]
-            page.children = [page.children[0], tabs]
+            page.children = [page.children[0], tabs, *state]
             for panel, children in zip(panels, sections, strict=True):
                 panel.children.extend(children)
+    configure_language(page)
     return page
 
 

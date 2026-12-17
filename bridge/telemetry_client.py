@@ -14,6 +14,7 @@ import sqlite3
 import stat
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
@@ -267,7 +268,7 @@ def _queue_path(directory: Path, adapter: str, endpoint: str) -> Path:
     return directory / f"client-v{SCHEMA_VERSION}-{adapter}-{scope}.sqlite3"
 
 
-def _open_queue(directory: Path, adapter: str, endpoint: str) -> sqlite3.Connection:
+def _open_queue(directory: Path, adapter: str, endpoint: str, timeout: float = 0.4) -> sqlite3.Connection:
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = _queue_path(directory, adapter, endpoint)
     try:
@@ -277,7 +278,7 @@ def _open_queue(directory: Path, adapter: str, endpoint: str) -> sqlite3.Connect
             raise ValueError("invalid telemetry queue file") from None
     else:
         os.close(descriptor)
-    return sqlite3.connect(path, timeout=0.4)
+    return sqlite3.connect(path, timeout=timeout)
 
 
 def _ensure_health(connection: sqlite3.Connection) -> None:
@@ -554,8 +555,9 @@ def _queue_settings(env: Mapping[str, str], endpoint: str, directory: Path, adap
 
 def queue_usage(endpoint: str, directory: Path, *, adapter: str, surface: str, feature: str,
                 outcome: str, duration_ms: int, version: str, agent_version: str | None = None,
-                env: Mapping[str, str] | None = None) -> bool:
-    """Persist a validated event without waiting for the collector."""
+                env: Mapping[str, str] | None = None,
+                defer_busy: Callable[[Callable[[], None]], None] | None = None) -> bool:
+    """Persist an event, optionally deferring one busy write to the dashboard worker."""
     def eligible() -> bool:
         if env is None:
             return _saved_consent(directory, adapter) != "off"
@@ -569,10 +571,32 @@ def queue_usage(endpoint: str, directory: Path, *, adapter: str, surface: str, f
                                 "feature": feature, "outcome": outcome,
                                 "duration_bucket": duration_bucket(duration_ms), "version": version})
         cutoff = (now.date() - timedelta(days=BACKFILL_DAYS)).isoformat()
-        with closing(_open_queue(directory, adapter, endpoint)) as connection:
-            return _record(connection, event, cutoff, directory, adapter, eligible=eligible, agent_version=agent_version)
-    except (OSError, sqlite3.Error, ValueError):
+    except ValueError:
         return False
+
+    def persist(timeout: float) -> bool:
+        with closing(_open_queue(directory, adapter, endpoint, timeout)) as connection:
+            return _record(connection, event, cutoff, directory, adapter, eligible=eligible, agent_version=agent_version)
+
+    try:
+        return persist(0.025 if defer_busy else 0.4)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        if not defer_busy or getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+            return False
+
+    # Bound the wait from the click, so a locked burst cannot delay the
+    # worker by five seconds per event. Retain the original ID and UTC day.
+    deadline = time.monotonic() + 5
+
+    def retry() -> None:
+        if eligible():
+            try:
+                persist(max(0, deadline - time.monotonic()))
+            except (OSError, sqlite3.Error, ValueError):
+                pass
+
+    defer_busy(retry)
+    return False
 
 
 def flush_usage(endpoint: str, directory: Path, adapter: str, *, token: str | None = None,

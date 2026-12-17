@@ -21,11 +21,28 @@ import time
 import uuid
 from pathlib import Path
 
-REVISION = 6
+REVISION = 7
+REQUIRED = ">=0.7.1,<0.8"
 BASE_EXTRAS = ("llm", "charts", "zstd")
 LOCK_WAIT_S = 180
 _active: subprocess.Popen | None = None
 _job = None
+
+
+def supported_version(version: object) -> bool:
+    """The same stable releases and local builds accepted by all four adapters."""
+    return isinstance(version, str) and bool(re.fullmatch(
+        r"0\.7\.[1-9]\d*(?:\.post\d+)?(?:\+[a-z0-9]+(?:[._-][a-z0-9]+)*)?", version, re.IGNORECASE | re.ASCII,
+    ))
+
+
+def _requested_pin(source: str) -> str | None:
+    match = re.fullmatch(r"agent[-_.]trajviz(?:\[[^\]]*\])?\s*==\s*(\d+\.\d+\.\d+)", source, re.IGNORECASE)
+    return match[1] if match else None
+
+
+def _matches(version: str, pin: str | None) -> bool:
+    return supported_version(version) and (not pin or version.partition("+")[0] == pin)
 
 
 @contextlib.contextmanager
@@ -226,7 +243,8 @@ def run_command(argv: list[str], *, capture: bool = False) -> str:
             child.stdin.close()
         if capture:
             # Verification emits only a version. Bound output before retaining it.
-            data = child.stdout.read(4097)
+            with child.stdout as output:
+                data = output.read(4097)
             if len(data) > 4096:
                 raise RuntimeError("Environment verification returned too much output.")
             result = data.decode("utf-8").strip()
@@ -288,7 +306,16 @@ def supervise(argv: list[str], *, parent: int | None = None) -> int:
         stop()
 
 
-def build_generation(generation: Path, request: dict, extras: list[str]) -> str:
+def probe_version(python: str, extras: list[str]) -> str:
+    # Editable checkouts and replaced package files can disagree with the
+    # distribution metadata. Check the same import the bridge will use.
+    imports = "import agent_trajviz, agent_trajviz.llm, plotly; "
+    if "app" in extras:
+        imports += "import gradio; "
+    return run_command([python, "-I", "-c", imports + "print(agent_trajviz.__version__)"], capture=True)
+
+
+def build_generation(generation: Path, request: dict, extras: list[str]) -> None:
     uv = request.get("uv")
     if uv:
         run_command([uv, "venv", "--python", request.get("pythonOption") or ">=3.11", str(generation)])
@@ -296,20 +323,28 @@ def build_generation(generation: Path, request: dict, extras: list[str]) -> str:
         run_command([sys.executable, "-m", "venv", str(generation)])
     python = generation / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     pip = [uv, "pip", "install", "--python", str(python)] if uv else [str(python), "-m", "pip", "install"]
-    run_command([*pip, *requirement(request["installSource"], extras, request["local"])])
-    imports = "import agent_trajviz, agent_trajviz.llm, plotly; "
-    if "app" in extras:
-        imports += "import gradio; "
-    return run_command([str(python), "-I", "-c", imports + 'import importlib.metadata as m; print(m.version("agent-trajviz"))'], capture=True)
+    # Let pip/uv intersect unpinned requirements with the bridge's range
+    # without rewriting paths, direct URLs, markers or user-specified extras.
+    with tempfile.TemporaryDirectory() as directory:
+        constraints = Path(directory) / "constraints.txt"
+        constraints.write_text(f"agent-trajviz{REQUIRED}\n", encoding="utf-8")
+        try:
+            run_command([*pip, "-c", str(constraints), *requirement(request["installSource"], extras, request["local"])])
+        except RuntimeError as exc:
+            raise RuntimeError(f"{exc} Check that trajvizSource allows agent-trajviz{REQUIRED}.") from exc
 
 
-def setup(request: dict, *, builder=build_generation) -> dict:
+def setup(request: dict, *, builder=build_generation, probe=probe_version) -> dict:
     cache = Path(request["cache"]).resolve()
     source = request["installSource"]
     if request["local"]:
         match = re.fullmatch(r"(.*?)(?:\[([^\]]*)\])?", source, re.DOTALL)
         source = str(Path(match[1]).expanduser().resolve()) + ("[" + match[2] + "]" if match[2] else "")
     request = {**request, "installSource": source}
+    pin = _requested_pin(source)
+    if pin and not supported_version(pin):
+        raise ValueError(f"The source pins agent-trajviz {pin}. This bridge needs {REQUIRED}. "
+                         "Clear trajvizSource to use the plugin default, then reload the plugin.")
     own = source_parts(source, request["local"])[1]
     source_extras = [value.strip().lower() for value in (own or "").split(",") if value.strip()]
     identity = {"source": source, "python": request.get("pythonOption", ""), "revision": REVISION}
@@ -318,16 +353,29 @@ def setup(request: dict, *, builder=build_generation) -> dict:
     with install_lock(cache / "install.lock", request.get("lockWaitSeconds", LOCK_WAIT_S)):
         old = load_state(folder / "state.json", request)
         extras = list(dict.fromkeys([*BASE_EXTRAS, *(old["extras"] if old else []), *source_extras, *request.get("extras", [])]))
-        if old and set(extras) <= set(old["extras"]):
-            atomic_json(cache / "state.json", old)
-            return old
+        if old and _matches(old["trajviz"], pin) and set(extras) <= set(old["extras"]):
+            # The adapter may have rejected the top-level state. Never return
+            # the same broken interpreter via the per-source state under lock.
+            try:
+                actual = probe(old["python"], extras)
+            except (OSError, RuntimeError, UnicodeError):
+                actual = None
+            if actual == old["trajviz"]:
+                atomic_json(cache / "state.json", old)
+                return old
         generation = folder / uuid.uuid4().hex
         generation.mkdir(parents=True)
         published = False
         try:
             print("Installing TrajViz into an isolated environment...", file=sys.stderr, flush=True)
-            version = builder(generation, request, extras)
-            state = {"revision": REVISION, "python": str(generation / ("Scripts/python.exe" if os.name == "nt" else "bin/python")),
+            builder(generation, request, extras)
+            python = str(generation / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+            version = probe(python, extras)
+            if not _matches(version, pin):
+                expected = f"=={pin}" if pin else REQUIRED
+                raise RuntimeError(f"The new runtime imported agent-trajviz {version!r}, expected {expected}. "
+                                   "Check trajvizSource or clear it to use the plugin default.")
+            state = {"revision": REVISION, "python": python,
                      "trajviz": version, "extras": extras, "source": request["source"],
                      "pythonOption": request.get("pythonOption", ""), "createdAt": int(time.time() * 1000)}
             if request["local"] and not Path(request["source"].split("[")[0]).expanduser().is_absolute():

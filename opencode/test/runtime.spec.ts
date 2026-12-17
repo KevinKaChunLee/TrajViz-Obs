@@ -1,8 +1,11 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, spyOn, test } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { atomicJSON, Runtime } from '../src/runtime.js'
+import { DEFAULT_SOURCE, ENV_REVISION, VERSION_PROBE } from '../src/runtime-version.js'
+import { runCommand } from '../src/commands.js'
+import type { Backend } from '../src/backend.js'
 
 const owned: { runtime: Runtime; folder: string }[] = []
 afterEach(async () => {
@@ -23,21 +26,35 @@ test('telemetry resolves the configured interpreter before runtime setup', () =>
   expect(relative.telemetryPython()).toBe(process.execPath)
 })
 
-test.each([
-  { revision: 5, source: 'agent-trajviz==0.5.1' },
-  { revision: 6, source: 'agent-trajviz==0.5.1' },
-])('runtime replaces a stale engine ($revision, $source) and reuses its current one', async (stale) => {
-  const instance = await runtime()
-  const interpreter = (generation: string) => path.join(instance.cache, 'envs', 'a'.repeat(24), generation.repeat(32),
+function generation(instance: Runtime, id: string) {
+  const python = path.join(instance.cache, 'envs', 'a'.repeat(24), id.repeat(32),
     ...(process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python']))
-  const old = { ...stale, python: interpreter('b'), extras: ['llm', 'charts', 'zstd'] }
-  const current = { ...old, revision: 6, source: 'agent-trajviz==0.7.1', python: interpreter('c') }
+  return { revision: ENV_REVISION, source: DEFAULT_SOURCE, trajviz: '0.7.1', python, extras: ['llm', 'charts', 'zstd'] }
+}
+
+test.each([
+  { reason: 'old default', state: { revision: 6, source: 'agent-trajviz==0.5.1', trajviz: '0.5.1' } },
+  { reason: 'old revision', state: { revision: 6 } },
+  { reason: 'missing engine metadata', state: { trajviz: undefined } },
+  { reason: 'stale engine metadata', state: { trajviz: '0.5.1' } },
+  { reason: 'wrong pinned release', state: { trajviz: '0.7.2' } },
+  { reason: 'stale interpreter', state: {}, actual: '0.5.1' },
+  { reason: 'broken import', state: {}, actual: null },
+])('runtime repairs $reason once, then verifies the replacement on cold reuse', async ({ state, actual }) => {
+  const instance = await runtime()
+  const old = { ...generation(instance, 'b'), ...state }
+  const current = generation(instance, 'c')
   const statePath = path.join(instance.cache, 'state.json')
   await atomicJSON(old.python, 'old interpreter')
   await atomicJSON(current.python, 'current interpreter')
   await atomicJSON(statePath, old)
-  let bootstraps = 0
+  let bootstraps = 0, probes = 0
   instance.execute = async <T>(argv: readonly string[]) => {
+    if (argv[0] === old.python) {
+      probes++
+      if (actual === null) throw new Error('Import failed')
+      return actual as T
+    }
     if (argv[0] === 'uv' && argv[1] === '--version') return 'uv 0.11.28' as T
     expect(argv.at(-2)).toBe('--request')
     expect(JSON.parse(argv.at(-1)!)).toMatchObject({ source: current.source, extras: [] })
@@ -46,13 +63,101 @@ test.each([
     return current as T
   }
 
-  expect(await instance.ready()).toEqual(current)
+  expect(await Promise.all([instance.ready(), instance.ready()])).toEqual([current, current])
+  expect(probes).toBe(actual === undefined ? 0 : 1)
   expect(bootstraps).toBe(1)
   const fresh = new Runtime({ cacheRoot: instance.cache }, instance.cwd)
   try {
-    fresh.execute = async () => { throw new Error('Unexpected bootstrap') }
+    const calls: (readonly string[])[] = []
+    fresh.execute = async <T>(argv: readonly string[]) => { calls.push(argv); return '0.7.1\n' as T }
     expect(await fresh.ready()).toEqual(current)
+    expect(await fresh.ready()).toEqual(current)
+    expect(calls).toEqual([[current.python, '-I', '-c', VERSION_PROBE]])
   } finally { fresh.close() }
+})
+
+test('explicit pins are preserved and an incompatible bootstrap result is never cached', async () => {
+  const instance = await runtime()
+  const source = 'agent-trajviz==0.5.1'
+  instance.options.trajvizSource = source
+  const requests: string[] = []
+  instance.execute = async <T>(argv: readonly string[]) => {
+    if (argv[0] === 'uv' && argv[1] === '--version') return 'uv' as T
+    requests.push(JSON.parse(argv.at(-1)!).source)
+    return { ...generation(instance, 'b'), source, trajviz: '0.5.1' } as T
+  }
+  await expect(instance.ready()).rejects.toThrow('incompatible environment')
+  await expect(instance.ready()).rejects.toThrow('incompatible environment')
+  expect(requests).toEqual([source, source])
+})
+
+test.each(['setup', `setup --source ${DEFAULT_SOURCE}`])('%s rechecks a warm generation and bridge errors never retry commands', async args => {
+  const instance = await runtime()
+  const cache = generation(instance, 'b')
+  await atomicJSON(cache.python, 'interpreter')
+  await atomicJSON(path.join(instance.cache, 'state.json'), cache)
+  const spawn = instance.spawn.bind(instance)
+  let probes = 0, commands = 0
+  instance.spawn = argv => {
+    if (argv[0] !== cache.python) throw new Error('Unexpected bootstrap')
+    if (argv.at(-1) === VERSION_PROBE) {
+      probes++
+      return spawn([process.execPath, '-e', 'console.log("0.7.1")'])
+    }
+    commands++
+    return spawn([process.execPath, '-e', 'console.log(JSON.stringify({error:{code:"unsupported_trajviz",message:"stale"}}));process.exit(1)'])
+  }
+  expect(await instance.ready()).toEqual(cache)
+  const backend = { runtime: instance, options: {} } as Backend
+  const setup = await runCommand(backend, { sessionID: '', runID: 'test', args }, new AbortController().signal)
+  expect(setup.text).toContain('TrajViz ready')
+  expect(setup.text).not.toContain('applies to setup only')
+  expect(probes).toBe(2)
+  await expect(instance.run(['snapshot'])).rejects.toThrow('stale')
+  expect(commands).toBe(1)
+  expect(probes).toBe(2)
+  expect(await instance.ready()).toEqual(cache)
+  expect(probes).toBe(3)
+  instance.bridgeError(['earlier-generation'], { code: 'unsupported_trajviz' })
+  instance.bridgeError([cache.python], { code: 'bad_view' })
+  expect(await instance.ready()).toEqual(cache)
+  expect(probes).toBe(3)
+})
+
+test('a different setup source is temporary and preserves the configured session interpreter', async () => {
+  const instance = await runtime()
+  const primary = generation(instance, 'b')
+  const alternate = { ...generation(instance, 'c'), source: 'agent-trajviz==0.7.2', trajviz: '0.7.2' }
+  const requests: string[] = []
+  const execute = spyOn(Runtime.prototype, 'execute').mockImplementation(async <T>(argv: readonly string[]) => {
+    if (argv[0] === 'uv' && argv[1] === '--version') return 'uv' as T
+    const { source } = JSON.parse(argv.at(-1)!)
+    requests.push(source)
+    return (source === primary.source ? primary : alternate) as T
+  })
+  try {
+    expect(await instance.ready()).toEqual(primary)
+    expect(await instance.setup([], alternate.source)).toEqual(alternate)
+    expect(await instance.ready()).toEqual(primary)
+    expect(requests).toEqual([primary.source, alternate.source])
+  } finally { execute.mockRestore() }
+})
+
+test('a custom source is rechecked when its compatible installed version differs from the metadata', async () => {
+  const instance = await runtime()
+  const source = 'agent-trajviz>=0.7.1,<0.8'
+  instance.options.trajvizSource = source
+  const cached = { ...generation(instance, 'b'), source }
+  const updated = { ...generation(instance, 'c'), source, trajviz: '0.7.2' }
+  await atomicJSON(cached.python, 'changed interpreter')
+  await atomicJSON(path.join(instance.cache, 'state.json'), cached)
+  instance.execute = async <T>(argv: readonly string[]) => {
+    if (argv[0] === cached.python) return '0.7.2\n' as T
+    if (argv[0] === 'uv' && argv[1] === '--version') return 'uv' as T
+    expect(JSON.parse(argv.at(-1)!).source).toBe(source)
+    return updated as T
+  }
+  expect(await instance.ready()).toEqual(updated)
 })
 
 test('runtime executes argument arrays literally and keeps stdout as one JSON result', async () => {

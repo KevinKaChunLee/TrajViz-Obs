@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { On, ProcessSpawnChunk } from 'claude-code'
 import type { Dashboards } from '../types'
 import { forgetPlatform } from './lib/open'
@@ -33,7 +34,7 @@ const INSTALLING_APP = "obs: installing TrajViz's app extra (the dashboards, dow
 const DECLINED = "TrajViz's app extra is not installed (the dashboards need it); /obs setup --extras app installs it."
 
 const stateJson = (extras: string[]): string =>
-  JSON.stringify({ revision: 6, python: VENV_PY, trajviz: '0.7.1', extras, source: 'agent-trajviz==0.7.1', createdAt: 1 })
+  JSON.stringify(runtimeState(VENV_PY, { extras }))
 
 type RunAnswer = { exitCode: number; stdout: string; stderr?: string }
 
@@ -143,6 +144,7 @@ function host(on: On, world: World = {}): Host {
     return { value: { isSet: true, version: held.version } }
   })
   on('process.run', (_, e) => {
+    if (isRuntimeProbe(e.argv)) return { value: runtimeReply }
     ran.push([...e.argv])
     if (e.argv[0] === 'uv' && e.argv[1] === '--version') return { value: { exitCode: 0, stdout: 'uv 0.9.0\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     if (e.argv[0] === 'open') timeline.push('open')
@@ -154,7 +156,7 @@ function host(on: On, world: World = {}): Host {
     spawned.push({ argv: [...e.argv], cwd: e.cwd })
     if (e.argv.some(a => a.endsWith('/bridge/bootstrap.py'))) {
       const req = JSON.parse(e.argv[e.argv.indexOf('--request') + 1] as string)
-      const state = { revision: 6, python: VENV_PY, pythonOption: req.pythonOption, trajviz: '0.7.1', extras: [...new Set(['llm', 'charts', 'zstd', ...req.extras])], source: req.source, ...(req.local ? { sourceCwd: CWD } : {}), createdAt: 1 }
+      const state = { ...runtimeState(VENV_PY), pythonOption: req.pythonOption, extras: [...new Set(['llm', 'charts', 'zstd', ...req.extras])], source: req.source, ...(req.local ? { sourceCwd: CWD } : {}), createdAt: 1 }
       files[STATE_PATH] = JSON.stringify(state)
       timeline.push('pip')
       yield { stream: 'stderr' as const, text: 'Installed\n' }

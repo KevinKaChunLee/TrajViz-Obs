@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { link, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
@@ -58,7 +58,7 @@ async function harness(execute?: Run) {
   const backend = {
     cwd: dir, root: path.join(dir, 'sessions'), options: { llm: 'session' },
     runtime: { cache: dir, bridge,
-      ready: async (extras: string[]) => ({ python, source: 'agent-trajviz==0.7.1', extras }),
+      setup: async (extras: string[]) => ({ python, source: 'agent-trajviz==0.7.1', extras }),
       run: async (argv: string[], abort?: AbortSignal) => {
         abort?.throwIfAborted(); calls.push(argv)
         if (execute) return execute(argv, abort)
@@ -192,7 +192,7 @@ describe('Pi obs commands', () => {
     const h = await harness()
     for (const command of ['json --view summary --view metrics --views-only -o exports', 'bundle -o portable.zip', 'schemas schemas',
       'compare other', 'scorecard first second --no-self', 'labels one.json two.json', 'brief',
-      'attribution --reference-root reference --agent main --instance controlled', 'doctor', 'setup --extras charts,app']) {
+      'attribution --reference-root reference --agent main --instance controlled', 'doctor']) {
       expect((await h.run(command)).text).not.toBeEmpty()
     }
     const json = h.calls.find(row => row[0] === 'json')!
@@ -202,6 +202,15 @@ describe('Pi obs commands', () => {
     expect(h.calls.find(row => row[0] === 'scorecard')).toContain('--no-self')
     expect(h.calls.find(row => row[0] === 'labels')).toContain('--other')
     expect(h.calls.find(row => row[0] === 'attribution')).toContain('--reference-root')
+  })
+
+  test('explicit setup rechecks the installed interpreter while retaining requested extras', async () => {
+    const h = await harness(), abort = signal()
+    const setup = spyOn(h.backend.runtime, 'setup')
+    expect((await h.run('setup --extras charts,app', abort)).text).toContain('TrajViz ready')
+    expect(setup).toHaveBeenCalledWith(['charts', 'app'], undefined, abort)
+    await h.run('setup --source agent-trajviz==0.7.1', abort)
+    expect(setup).toHaveBeenCalledWith([], 'agent-trajviz==0.7.1', abort)
   })
 
   test('dashboards receive telemetry options, stop matching servers and export HTML locally', async () => {
@@ -424,4 +433,19 @@ describe('Pi commands through the real shared bridge', () => {
     await expect(h.run(`dashboard --html ${h.source.transcript}`)).rejects.toThrow()
     expect(await readFile(h.source.transcript)).toEqual(before)
   }, 30000)
+})
+
+bridgeTest('issue_export writes bilingual JSON locally and auto_fix never edits an unsaved session', async () => {
+  const f = await harness(invokeBridge)
+  const result = await f.run('issue_export')
+  expect(result.path).toBe(path.join(f.source.artifacts, 'issues.json'))
+  const report = JSON.parse(await readFile(result.path!, 'utf8'))
+  expect(report.schema).toBe('trajviz_obs.issues.v1')
+  expect(report.issue_count).toBe(report.issues.length)
+  expect(JSON.stringify(report)).not.toContain('Controlled coding task')
+  expect((await f.run('auto_fix --issue 1 --apply 0123456789abcdef01234567')).text).toContain('saved, idle')
+  await f.run('auto_fix --session saved')
+  await f.run('auto_fix --fork-id fake')
+  expect(f.calls).toHaveLength(1)
+  expect(f.state().streams).toBe(0)
 })

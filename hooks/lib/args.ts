@@ -87,12 +87,29 @@ export function selectionError(flags: Parsed['flags'], rawAnalyze?: string): str
 /** Every subcommand the grammar names, in the help table's order. */
 export const SUBCOMMANDS: readonly string[] = [
   'overview', 'pane', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'view',
-  'json', 'bundle', 'schemas',
+  'json', 'issue_export', 'auto_fix', 'bundle', 'schemas',
   'dashboard', 'converge',
   'compare', 'scorecard', 'converge-cli', 'labels',
   'analyze', 'fixes', 'label',
   'attribution', 'collect', 'sessions', 'watch', 'statusline', 'setup', 'doctor', 'update', 'telemetry', 'telemetry_destination', 'help',
 ]
+
+/** Require a preview-specific approval. Internal fork and path arguments never come from slash commands. */
+export function autoFixError(args: string, flags: Parsed['flags']): string | undefined {
+  const { issue, apply } = flags
+  if (flagValues(args, 'issue').length > 1 || flagValues(args, 'apply').length > 1
+    || (issue !== undefined && (typeof issue !== 'string' || !/^[1-9][0-9]{0,6}$/.test(issue)))
+    || (apply !== undefined && (typeof apply !== 'string' || !/^[a-f0-9]{24}$/.test(apply) || !issue))) {
+    return 'Run /obs auto_fix [--issue N] first, then use the exact approval command from the preview.'
+  }
+}
+
+export function autoFixArgs(flags: Parsed['flags']): string[] {
+  const args: string[] = []
+  if (typeof flags.issue === 'string') args.push('--issue', flags.issue)
+  if (typeof flags.apply === 'string') args.push('--apply', flags.apply)
+  return args
+}
 
 const DEFAULT_SUB = 'overview'
 /** Flags that never consume the next positional, regardless of their order. */

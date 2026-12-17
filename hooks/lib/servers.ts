@@ -13,6 +13,7 @@
 import type { EngineInterface, ProcessSpawnChunk, ProcessSpawnResult, Timer } from 'claude-code'
 import type { Dashboards } from '../../types'
 import { publicationGeneration } from './publication'
+import { forgetRuntimeCheck } from './python'
 import { resetDashboards, setDashboard } from './state'
 import { argvValue } from './args'
 
@@ -76,7 +77,8 @@ function parseErrorLine(line: string): string | null {
   if (typeof doc !== 'object' || doc === null || !('error' in doc)) return null
   const err = (doc as { error: unknown }).error
   if (typeof err !== 'object' || err === null) return null
-  const message = (err as { message?: unknown }).message
+  const { code, message } = err as { code?: unknown; message?: unknown }
+  if (code === 'unsupported_trajviz') forgetRuntimeCheck()
   return typeof message === 'string' && message ? message : 'the bridge answered an error'
 }
 

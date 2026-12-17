@@ -23,6 +23,8 @@ from agent_trajviz.insight.metrics import format_duration_seconds
 
 from .cli import register
 from .compat import TRAJVIZ_VERSION, EmptySession, input_path, load_run, project_view, window_info
+from .fix_comparison import comparison
+from .fix_comparison import summary as fix_summary
 from .opencode import _SPAWN_TOOLS, NATIVE_KEY, _number
 from .sessions import _positive_int, capture_session_id
 from .sidecars import AgentMeta, TranscriptFacts, agent_meta, scan_transcript
@@ -475,6 +477,9 @@ def build_snapshot(run: Trajectory, *, transcript_path: str, facts: TranscriptFa
         fields = ", ".join(clipped[:4]) + (f" (+{len(clipped) - 4} more)" if len(clipped) > 4 else "")
         snap["trajviz"]["warnings"].append(
             f"Snapshot preview text clipped; full data: /obs view or /obs json. Fields: {fields}.")
+    observation = comparison(run)
+    if observation:
+        snap["auto_fix_comparison"] = {**observation, "summary": fix_summary(observation)}
     snap["text"] = render_overview(snap)
     snap["duration_ms"] = duration_ms + int((time.monotonic() - started) * 1000)
     return snap

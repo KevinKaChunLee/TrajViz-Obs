@@ -4,6 +4,13 @@ import { PARTIAL_SNAPSHOT, UNKNOWN_SNAPSHOT, ZERO_SNAPSHOT } from '../../hooks/t
 import { TABS, commandText, compact, duration, errorMessage, latestPhaseLabel, metrics, percent, safeText, sections, statusText, trend } from '../src/tui-model.js'
 
 describe('native pane data', () => {
+  test('the terminal and desktop overview lead with the retry verdict only for auto-fix forks', () => {
+    const summary = 'Auto-fix · improved · Oversized tool output · flagged steps 1 → 0'
+    const snap = { ...SNAPSHOT, auto_fix_comparison: { summary } }
+    expect(sections(snap, 0, 60)[0]).toEqual({ title: 'Before and after', lines: [summary] })
+    expect(sections(snap, 2, 60)).toEqual(sections(SNAPSHOT, 2, 60))
+  })
+
   test('native SDK error objects show only their sanitized message', () => {
     const error = { type: 'rpc.internal', message: '\u001b[31mRPC call failed\u001b[0m\u0007', data: { secret: 'must never be displayed' } }
     expect(errorMessage(error)).toBe('RPC call failed')

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 from threading import Lock, Thread
 
-from telemetry_client import flush_usage, queue_usage, usage_settings
+from telemetry_client import MAX_BATCH, MAX_BATCHES_PER_RUN, MAX_PENDING, flush_usage, queue_usage, usage_settings
 
 _BUTTONS = {
     "dashboard": {
@@ -73,7 +75,8 @@ class DashboardUsage:
         self.version = version
         self.agent_version = agent_version
         self._lock = Lock()
-        self._requested = False
+        self._retries: deque[Callable[[], None]] = deque(maxlen=MAX_PENDING)
+        self._requested = 0
         self._running = False
 
     @classmethod
@@ -98,12 +101,16 @@ class DashboardUsage:
         if target is None:
             return
         endpoint, directory, _token = target
-        if not queue_usage(endpoint, directory, adapter=self.adapter, surface="browser", feature=feature,
-                           outcome="observed", duration_ms=0, version=self.version, agent_version=self.agent_version,
-                           env=os.environ):
-            return
+        if queue_usage(endpoint, directory, adapter=self.adapter, surface="browser", feature=feature,
+                       outcome="observed", duration_ms=0, version=self.version, agent_version=self.agent_version,
+                       env=os.environ, defer_busy=self._request_flush):
+            self._request_flush()
+
+    def _request_flush(self, retry: Callable[[], None] | None = None) -> None:
         with self._lock:
-            self._requested = True
+            if retry is not None:
+                self._retries.append(retry)
+            self._requested = min(MAX_PENDING, self._requested + 1)
             if self._running:
                 return
             self._running = True
@@ -118,7 +125,13 @@ class DashboardUsage:
                 if not self._requested:
                     self._running = False
                     return
-                self._requested = False
+                # One flush handles a bounded number of events. Coalescing a
+                # larger burst into one call leaves its tail waiting for a click.
+                count = min(self._requested, MAX_BATCH * MAX_BATCHES_PER_RUN)
+                self._requested -= count
+                retries = [self._retries.popleft() for _ in range(min(count, len(self._retries)))]
+            for retry in retries:
+                retry()
             if (target := self._target()) is not None:
                 endpoint, directory, token = target
                 flush_usage(endpoint, directory, self.adapter, token=token, env=os.environ)

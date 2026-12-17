@@ -1,4 +1,5 @@
 import { expect, mock, test, type Engine, type MockClock } from 'claude-code/testing'
+import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { On, PaneOpenArgs, RenderSurface, UiOpenResult } from 'claude-code'
 import { parseArgs } from './lib/args'
 import { SNAPSHOT } from './testdata/snapshot'
@@ -10,7 +11,7 @@ const CWD = '/Users/me/p'
 const CACHE = `${HOME}/.cache/trajviz-obs`
 const VENV_PY = `${CACHE}/envs/0123456789abcdef01234567/0123456789abcdef0123456789abcdef/bin/python`
 const STATE_PATH = `${CACHE}/state.json`
-const STATE_JSON = JSON.stringify({ revision: 6, python: VENV_PY, trajviz: '0.7.1', extras: ['llm', 'charts', 'zstd'], source: 'agent-trajviz==0.7.1', createdAt: 1 })
+const STATE_JSON = JSON.stringify(runtimeState(VENV_PY))
 const DERIVED = `${HOME}/.claude/projects/-Users-me-p/abc.jsonl`
 const USAGE = { startedAt: 0, context: { window: 1_000_000, percent: 24 }, rateLimits: [], cost: { usd: 1.25 } }
 const BREAKDOWN = {
@@ -90,6 +91,7 @@ function host(on: On, snapshots: unknown[], placed: UiOpenResult = { isPlaced: t
     return { value: undefined }
   })
   on('process.run', (_, e) => {
+    if (isRuntimeProbe(e.argv)) return { value: runtimeReply }
     h.bridgeCalls.push(e.argv.slice(3))
     if (e.argv[3] === 'resolve') return { value: { exitCode: 0, stdout: JSON.stringify({ path: '/outside/my run.jsonl', session_id: 'other', kind: 'file' }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     if (e.argv[3] !== 'snapshot') return { deny: `cannot start ${e.argv[0]}` }
@@ -398,6 +400,16 @@ test('a narrow overview keeps readable metrics and trends with a route to detail
   expect(await ui.find({ key: 'pane-trends' })).toBeDefined()
   // The tabs still switch.
   expect((await ui.find({ key: 'tab:3' }))?.props['hotkey']).toBe('3')
+  await ui.unmount()
+})
+
+test('the overview shows the auto-fix verdict inside a resumed worktree', async ($, on) => {
+  const summary = 'Auto-fix · improved · Oversized tool output · flagged steps 1 → 0'
+  host(on, [{ ...SNAPSHOT, auto_fix_comparison: { summary } }])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  const ui = await $.ui.mount(pane('terminal', 56))
+  expect(await ui.find({ type: 'Text', text: summary })).toBeDefined()
   await ui.unmount()
 })
 

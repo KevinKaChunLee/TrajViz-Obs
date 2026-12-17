@@ -1,5 +1,5 @@
 import type { CommandPresentation, CommandRunResult, EngineInterface, HookFailure, PluginOptions } from 'claude-code'
-import { BOOLEAN_FLAGS, parseArgs, selectionError, suggest, TELEMETRY_DESTINATION_USAGE, type Parsed } from '../lib/args'
+import { autoFixError, BOOLEAN_FLAGS, parseArgs, selectionError, suggest, TELEMETRY_DESTINATION_USAGE, type Parsed } from '../lib/args'
 import { readFlags } from '../lib/state'
 import { commandFeature, markOutcome, reportTelemetry, setTelemetryConsent, telemetryConsentAtStart, telemetryDestination, telemetryStatus, type OutcomeTracker } from '../lib/telemetry'
 import { browser } from './browser'
@@ -43,7 +43,7 @@ const OUTPUT_FLAGS = ['o', 'out']
 const COMMAND_FLAGS: Record<string, readonly string[]> = {
   overview: [], pane: [], view: VIEW_FLAGS,
   issues: VIEW_FLAGS, health: VIEW_FLAGS, patterns: VIEW_FLAGS, agents: VIEW_FLAGS, context: VIEW_FLAGS, timeline: VIEW_FLAGS,
-  json: [...OUTPUT_FLAGS, 'view', 'with-trajectory', 'views-only'], bundle: OUTPUT_FLAGS, schemas: OUTPUT_FLAGS,
+  json: [...OUTPUT_FLAGS, 'view', 'with-trajectory', 'views-only'], auto_fix: ['issue', 'apply'], issue_export: OUTPUT_FLAGS, bundle: OUTPUT_FLAGS, schemas: OUTPUT_FLAGS,
   dashboard: ['port', 'html', 'dark', 'inline-plotly'], converge: ['data-root', 'port'],
   compare: ['anchor-patch', 'fuzzy-commands', 'reverse'], scorecard: ['fuzzy-commands', 'labels', 'no-self'], labels: [],
   fixes: ['limit'], label: [...OUTPUT_FLAGS, 'assistant-only', 'model', 'max-steps', 'taxonomy', 'max-content-chars', 'delay', 'user-phase', 'user-action', 'max-tokens', 'temperature'],
@@ -51,8 +51,8 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   telemetry: [], telemetry_destination: ['use-launch-token'], enable_telemetry: [], disable_telemetry: [], help: [], update: ['check'],
 }
 
-const NO_POSITIONALS = ['overview', 'help', 'doctor', 'telemetry', 'enable_telemetry', 'disable_telemetry', 'setup', 'json', 'bundle', 'fixes', 'label', 'attribution', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'update']
-const SESSION_COMMANDS = ['overview', 'pane', 'view', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'json', 'bundle', 'dashboard', 'compare', 'scorecard', 'analyze', 'fixes', 'label', 'attribution', 'sessions']
+const NO_POSITIONALS = ['overview', 'help', 'doctor', 'telemetry', 'enable_telemetry', 'disable_telemetry', 'setup', 'json', 'issue_export', 'auto_fix', 'bundle', 'fixes', 'label', 'attribution', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'update']
+const SESSION_COMMANDS = ['overview', 'pane', 'view', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'json', 'issue_export', 'bundle', 'dashboard', 'compare', 'scorecard', 'analyze', 'fixes', 'label', 'attribution', 'sessions']
 
 export async function dispatch($: EngineInterface, ctx: CommandContext): Promise<CommandRunResult> {
   // Keep the shared parser's text default for OpenCode and for callers without a pane.
@@ -81,6 +81,10 @@ function argumentError(ctx: CommandContext): string | undefined {
   if (!COMMAND_FLAGS[sub]) return undefined
   if (flags['session'] !== undefined && !SESSION_COMMANDS.includes(sub)) return `--session is not supported by /obs ${sub}.`
   if (flags['session-id'] !== undefined && (!SESSION_COMMANDS.includes(sub) || sub === 'sessions')) return `--session-id is not supported by /obs ${sub}.`
+  if (sub === 'auto_fix') {
+    const invalidFix = autoFixError(ctx.args, flags)
+    if (invalidFix) return invalidFix
+  }
   let invalid = passthrough.length > 0 || (NO_POSITIONALS.includes(sub) && positional.length > 0)
   if (sub === 'pane') invalid ||= positional.length > 1 || (positional.length === 1 && positional[0] !== 'close')
   if (sub === 'schemas') invalid ||= positional.length > 1
@@ -131,6 +135,8 @@ async function route($: EngineInterface, ctx: CommandContext): Promise<CommandRu
     case 'context':
     case 'timeline':
       return inline($, ctx)
+    case 'issue_export':
+    case 'auto_fix':
     case 'json':
     case 'bundle':
     case 'schemas':

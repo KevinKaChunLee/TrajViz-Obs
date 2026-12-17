@@ -134,6 +134,7 @@ For **OpenCode 1 Desktop**, use the [shorter chat command list](opencode/README.
 | Task | Command |
 | --- | --- |
 | Inspect diagnostics | `/obs issues`, `/obs agents`, `/obs view` |
+| Export issues and fix suggestions | `/obs issue_export` or `/obs issue_export -o review.json` |
 | Inspect recorded workflow evidence | `/obs attribution` |
 | Open or close the live pane | `/obs pane`, `/obs pane close` |
 | Open the browser dashboard | `/obs dashboard` |
@@ -161,9 +162,21 @@ Saved OTLP captures can contain several sessions. List them with `/obs sessions 
 
 </details>
 
+### Review and fix issues
+
+`/obs issue_export` saves ranked findings, step numbers and bilingual guidance to `issues.json` in the session folder. With `-o`, choose a new file or a previous Obs issue export. The command omits raw prompts and tool output. The dashboard’s JSON download includes evidence, so keep it private.
+
+In **Claude Code, Pi or OpenCode 2**, run `/obs auto_fix` to preview one change for the current session. Use `/obs auto_fix --issue 3` to select a specific finding. Only workflow problems with a predefined remedy qualify, such as repeated searches or oversized tool results.
+
+Start with a clean Git checkout. Review the line and run the approval command within 15 minutes, before the next conversation turn. Obs forks the session into a detached worktree under `~/.codex/worktrees/` and adds the line to `CLAUDE.md` or `AGENTS.md`. Use the displayed command to resume the fork. Obs leaves application code alone and never commits or merges.
+
+**Check the result.** In the fork, repeat the exact text prompt from the turn shown after approval. The next `/obs` refresh, dashboard load or `/obs issue_export` compares the original turn with the first matching retry. If the original prompt included attachments, compare the results manually. The verdict tracks the selected issue. Check tool errors, tokens, timing and the task result separately. Obs never resends prompts on your behalf.
+
 ### Browser dashboard
 
-- **Overview → Summary** shows health, issues, and issue JSON export. Open **Chart guide** for examples. Click a token bar for its breakdown or a duration bar to jump to the step. Use **True wall-clock** below the execution timeline to include idle time.
+The dashboard opens in Simplified Chinese. Use **EN | 中** to switch languages. Your browser remembers the selection for that dashboard address.
+
+- **Overview → Summary** shows health, issues and issue JSON export. Expand **Detailed fix suggestions** to see what to inspect, change and verify. Open **Chart guide** for examples. Click a token bar for its breakdown or a duration bar to jump to the step. Use **True wall-clock** below the execution timeline to include idle time.
 - **Overview → Deep Dive** shows timing, token, efficiency, tool, and model metrics. Click a step number in the latency, token-load, lowest cache-read, context-growth, or Per-Message Diagnostics tables to open it in **Workflow**.
 - **Workflow** offers **Cards** for scanning and **Expanded** for full step content. In [DevEco traces](deveco/README.md#follow-an-agent-call-in-workflow), select a delegation under **Step into** and use **Step out** to return to its exact call. **Mark step** saves your place.
 - **Prompt Evolution** shows how a prompt changes between steps. Transcript-based estimates are labeled separately from recorded requests.
@@ -287,6 +300,8 @@ The default destination is `127.0.0.1:8765`. The collector is installed separate
 ## Troubleshooting and limits
 
 In Claude Code, Pi, the OpenCode 1 terminal, or OpenCode 2, use `/obs doctor` to check setup or `/obs setup` to install dependencies. If `/obs` is missing in Claude Code, check its debug log for disabled function hooks or an API mismatch. For the other hosts, follow the [OpenCode restart and verification steps](opencode/README.md#install) or [Pi installation steps](pi/README.md#install).
+
+After an update, reload the plugin or restart the agent server. Run `/obs` (the `obs` tool in DevEco) to check the installed TrajViz version and rebuild an incompatible runtime automatically. If a custom `trajvizSource` blocks the upgrade, remove it and reload. You can keep your cache and session data.
 
 If the dashboard is empty, run `/obs bundle` in the terminal and load its ZIP manually. Over SSH, forward the displayed port; set `openBrowser=false` to disable browser opening.
 
