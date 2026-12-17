@@ -3,13 +3,13 @@ import { ErrorBoundary, For, Match, Show, Switch, createEffect, createMemo, crea
 import { useTerminalDimensions } from '@opentui/solid'
 import type { ScrollBoxRenderable } from '@opentui/core'
 import { captureSession } from './collect.js'
-import { listenForFork } from './fork.js'
+import { fixReview, listenForFork } from './fork.js'
 import { createInteractionReporter } from './interaction.js'
 import { Obs, type CommandResult, type UsageInteraction } from './rpc.js'
 import { analyzeSelection, parseArgs, passArgs, quoteOption } from './shared/args.js'
 import { isSessionlessCommand, needsSessionSource, validateArguments } from './command-args.js'
 import { usageFeature } from './usage-features.js'
-import { TABS, commandDisplay, duration, errorMessage as errorText, failures, metrics, quantity, resultNavigation, type PageRequest, safeText, sections, statusText, type Section } from './tui-model.js'
+import { TABS, commandDisplay, localTime, metricName, watchLabel, duration, errorMessage as errorText, failures, metrics, quantity, resultNavigation, type PageRequest, safeText, sections, statusText, type Section } from './tui-model.js'
 import { agentFailureTone, comparisonTone, healthRowLabel, healthRowTone, metricTone, resultFragments, type Tone } from './presentation.js'
 import { TerminalCharts, TerminalText, terminalPalette } from './tui-charts.js'
 import { updatePlugin } from './update.js'
@@ -35,15 +35,10 @@ const displayResult = (text: string): string => {
   const clean = safeText(text)
   return clean.length > 64_000 ? `${clean.slice(0, 64_000)}\n\nDisplay clipped. Use /obs json for full session data.` : clean
 }
-const localTime = (stamp: string): string => {
-  const date = new Date(stamp)
-  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleTimeString(undefined, { hour12: false })
-}
-
 /** Direct UI commands never submit an agent prompt or alter conversation history. */
 export function setup(context: Plugin.Context): () => void {
   const [resultID, setResultID] = createSignal<string>()
-  const [confirmation, setConfirmation] = createSignal<{ action: 'update' | 'model'; accept(): void; cancel(): void; move(amount: number): void; page(direction: number): void }>()
+  const [confirmation, setConfirmation] = createSignal<{ action: 'update' | 'model' | 'fix'; accept(): void; cancel(): void; move(amount: number): void; page(direction: number): void }>()
   const [settings, updateSettings] = context.storage.store('settings', { initial: { watch: context.options.watch !== false, statusline: context.options.statusline === true } })
   const [noticeStates, updateNoticeStates] = context.storage.store<{ values: Record<string, UpdateNoticeState> }>('update-notices', { initial: { values: {} } })
   const [state, update] = context.storage.memory<UIState>('ui-v1', {
@@ -102,8 +97,11 @@ export function setup(context: Plugin.Context): () => void {
   }
 
   async function sync(id: string, signal: AbortSignal): Promise<void> {
-    const source = await captureSession(context.client, id, signal)
-    await rpc().sync({ source }, { location: location(id), signal })
+    const client = context.client
+    const source = await captureSession(client, id, signal)
+    signal.throwIfAborted()
+    if (client !== context.client) throw new Error('The server reconnected. Run the command again to refresh its result.')
+    await client.rpc(Obs).sync({ source }, { location: location(id), signal })
   }
 
   async function refresh(id: string): Promise<UsageInteraction['outcome']> {
@@ -185,9 +183,10 @@ export function setup(context: Plugin.Context): () => void {
     if (details.type === 'server.connected') {
       for (const id of nativeUpdates.keys()) jobs.get(id)?.abort()
       const pending = confirmation()
-      if (pending?.action === 'model') {
+      if (pending?.action === 'model' || pending?.action === 'fix') {
         pending.cancel()
-        notice('OpenCode reconnected. Confirmation cancelled and no model call was made. Run the command again.')
+        notice(pending.action === 'fix' ? 'OpenCode reconnected. No fix was applied. Preview it again.'
+          : 'OpenCode reconnected. Confirmation cancelled and no model call was made. Run the command again.')
       }
       subscribe()
       const base = active()
@@ -223,7 +222,7 @@ export function setup(context: Plugin.Context): () => void {
 
   // A native dialog.confirm() can remain pending after a command or its plugin
   // has been cancelled. Own the dialog so only this prompt closes on abort.
-  function confirmAction(action: 'update' | 'model', question: { title: string; message: string }, signal: AbortSignal, restore: () => void): Promise<boolean> {
+  function confirmAction(action: 'update' | 'model' | 'fix', question: { title: string; message: string }, signal: AbortSignal, restore: () => void): Promise<boolean> {
     return new Promise(resolve => {
       if (signal.aborted) { resolve(false); return }
       let visible = false, settled = false, scroll: ScrollBoxRenderable | undefined
@@ -260,9 +259,9 @@ export function setup(context: Plugin.Context): () => void {
           }))
           return <box flexDirection="column" gap={1} padding={1}>
             <Text tone="info">{safeText(question.title)}</Text>
-            <scrollbox ref={scroll} height={Math.max(3, Math.min(18, terminal().height - 12))} scrollX={false}><Text>{safeText(question.message)}</Text></scrollbox>
-            <box flexDirection="row" flexWrap="wrap" gap={2}><Action label={action === 'update' ? 'u Update' : 'r Run'} run={accept} /><Action label="x Cancel" run={() => finish(false, true)} /></box>
-            <Text muted>Enter/y accept · x/Esc cancel · ↑↓ scroll</Text>
+            <scrollbox ref={scroll} height={Math.max(2, Math.min(18, Math.floor(terminal().height * 0.75) - 10))} scrollX={false}><Text>{safeText(question.message)}</Text></scrollbox>
+            <box flexDirection="row" flexWrap="wrap" gap={2}><Action label={action === 'fix' ? 'Apply fix' : action === 'update' ? 'u Update' : 'r Run'} run={accept} /><Action label="x Cancel" run={() => finish(false, true)} /></box>
+            <Text muted>Enter/y accept · Esc/n cancel · ↑↓ scroll</Text>
           </box>
         }
         context.ui.dialog.show(() => <Confirmation />, () => { visible = false; finish(false, false) })
@@ -412,7 +411,27 @@ export function setup(context: Plugin.Context): () => void {
       check()
       dispatched = true
       let result: CommandResult = await peer.run(input, options)
-      if (result.confirmation) {
+      check()
+      const review = fixReview(input, result)
+      if (review) {
+        const current = () => !disposed && client === context.client && active() === base && jobs.has(runID)
+        if (!current()) throw new Error('The active session changed. Preview the fix again.')
+        const accepted = await confirmAction('fix', review.question, controller.signal, () => {
+          if (current()) showResult(runID)
+        })
+        check()
+        if (accepted) {
+          if (!current()) throw new Error('The active session changed. Preview the fix again.')
+          update(draft => { draft.jobs[runID]!.text = 'Creating the isolated session fork…' })
+          await sync(base, controller.signal)
+          check()
+          if (!current()) throw new Error('The active session changed. Preview the fix again.')
+          stopFork = listenForFork(client, base, runID, options, current)
+          result = await peer.run(review.apply, options)
+        } else {
+          result = { text: 'Cancelled. No fix was applied.' }
+        }
+      } else if (result.confirmation) {
         let confirmed = false
         try {
           check()
@@ -501,7 +520,7 @@ export function setup(context: Plugin.Context): () => void {
       let outcome: UsageInteraction['outcome'] = 'error'
       try { await updateSettings(draft => { draft[key] = enabled }); outcome = 'success' }
       finally { finishUsage?.(key, outcome) }
-      notice(`${key} ${enabled ? 'on' : 'off'}`)
+      notice(key === 'watch' ? watchLabel(enabled) : `${key} ${enabled ? 'on' : 'off'}`)
       if (enabled && base !== 'home') await refresh(selected(base))
       return
     }
@@ -537,7 +556,7 @@ export function setup(context: Plugin.Context): () => void {
           <box flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={0}>
             <For each={props.snapshot?.health??[]}>{row => {
               const tone = () => healthRowTone(props.snapshot!, row)
-              return <Text tone={tone()}>{`${row.metric.replaceAll('_', ' ')}: ${tone() === 'neutral' ? '' : row.label + ' · '}${healthRowLabel(props.snapshot!, row)}`}</Text>
+              return <Text tone={tone()}>{`${metricName(row.metric)}: ${tone() === 'neutral' ? '' : row.label + ' · '}${healthRowLabel(props.snapshot!, row)}`}</Text>
             }}</For>
           </box>
         </Match>
@@ -613,7 +632,7 @@ export function setup(context: Plugin.Context): () => void {
       </box>
       <box id="obs-pane-actions" flexDirection="row" flexWrap="wrap" flexShrink={0} columnGap={2} rowGap={0}>
         <Action label="r Refresh" run={() => { void manualRefresh() }} />
-        <Action label={short()?'w Watch':`w Watch ${settings.watch ? 'on' : 'off'}`} run={() => { void command('watch') }} />
+        <Action label={`w ${watchLabel(settings.watch)}`} run={() => { void command('watch') }} />
         <Action label={short()?'d Web':'d Dashboard'} run={() => { void command('dashboard', true) }} />
         <Action label={short()?'f Full':'f Fullscreen'} run={fullscreen} />
         <Action label="x Close" run={close} />
@@ -637,7 +656,7 @@ export function setup(context: Plugin.Context): () => void {
         <Show when={known() && [1,4,5].includes(state.tab)}><TerminalCharts snapshot={known()!} width={props.panel.width-4} palette={palette()} mode={state.tab===1?'tools':state.tab===4?'agents':'context'} compact={compact()}/></Show>
         <For each={sections(snapshot(), state.tab, props.panel.width - 4, 'terminal')}>{section => <DiagnosticSection section={section} snapshot={known()} width={props.panel.width-4} compact={compact()}/>}</For>
       </scrollbox>
-      <Text muted>{snapshot() && !snapshot()!.empty ? `Updated ${localTime((snapshot() as Snapshot).generated_at)} · ${quantity((snapshot() as Snapshot).counts.assistant_steps, 'step')} · watch ${settings.watch ? 'on' : 'off'} · ↑↓ scroll` : 'Dashboard provides the full interactive workflow.'}</Text>
+      <Text muted>{snapshot() && !snapshot()!.empty ? `Updated ${localTime((snapshot() as Snapshot).generated_at)} · ${quantity((snapshot() as Snapshot).counts.assistant_steps, 'step')} · ↑↓ scroll` : 'Dashboard provides the full interactive workflow.'}</Text>
     </box>
   }
 
@@ -655,6 +674,7 @@ export function setup(context: Plugin.Context): () => void {
   context.keymap.layer(() => ({ mode: 'global', priority: 10, enabled: () => !!confirmation(), commands: [
     { id: 'trajviz-obs.update.accept', bind: 'u', title: 'Update TrajViz Obs', enabled: () => confirmation()?.action === 'update', run: () => confirmation()?.accept() },
     { id: 'trajviz-obs.model.accept', bind: 'r', title: 'Run model analysis', enabled: () => confirmation()?.action === 'model', run: () => confirmation()?.accept() },
+    { bind: 'n', title: 'Decline confirmation', run: () => confirmation()?.cancel() },
     { id: 'trajviz-obs.update.cancel', bind: 'x', title: 'Cancel confirmation', run: () => confirmation()?.cancel() },
     { bind: 'down', title: 'Scroll confirmation down', run: () => confirmation()?.move(1) },
     { bind: 'up', title: 'Scroll confirmation up', run: () => confirmation()?.move(-1) },

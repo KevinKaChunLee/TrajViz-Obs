@@ -118,7 +118,7 @@ describe('Pi diagnostics presentation', () => {
     expect(overview).toContain('Elapsed —')
     expect(overview).toContain('usage incomplete')
     expect(overview).toContain('3 unknown tool outcomes')
-    expect(overview).toMatch(/\?[▁_]/)
+    expect(overview).toMatch(/—[▁_]/)
     const context = plain(harness({ snapshot: snap, tab: 5 }, 200).pane.render(100))
     expect(context).toContain('input: —')
     expect(context).toContain('output: 0')
@@ -143,7 +143,7 @@ describe('Pi diagnostics presentation', () => {
   test('dashboard URL stays visible inside the pane and untrusted control sequences are removed', () => {
     const result = plain(harness({ dashboardUrl: 'http://127.0.0.1:7891/' }).pane.render(80))
     expect(result).toContain('Dashboard: http://127.0.0.1:7891/')
-    expect(plain(harness({ watchPaused: true }).pane.render(100))).toContain('Watch paused (saved session)')
+    expect(plain(harness({ watchPaused: true }).pane.render(100))).toContain('Watch: Paused (saved session)')
     const unsafe = harness({ dashboardUrl: 'http://127.0.0.1:7891/\x1b]52;c;c2VjcmV0\x07' }).pane.render(80).join('\n')
     expect(unsafe).not.toContain('52;c;')
     for (const width of [1, 2, 12, 32, 80]) for (const line of harness({ dashboardUrl: 'http://127.0.0.1:7891/' }, 16).pane.render(width)) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
@@ -174,9 +174,9 @@ describe('Pi diagnostics presentation', () => {
       { metric: 'failure', status: 'error', label: 'failed', detail: 'observed' },
     ]
     const result = harness({ snapshot: snap }, 150).pane.render(100).join('\n')
-    expect(result).toContain('\x1b[32mworking:')
-    expect(result).toContain('\x1b[33mattention:')
-    expect(result).toContain('\x1b[31mfailure:')
+    expect(result).toContain('\x1b[32mWorking:')
+    expect(result).toContain('\x1b[33mAttention:')
+    expect(result).toContain('\x1b[31mFailure:')
     expect(result).toContain('\x1b[34mTop issues')
   })
 
@@ -199,12 +199,12 @@ describe('Pi diagnostics presentation', () => {
     const original = process.env.TERM
     try {
       process.env.TERM = 'xterm-256color'
-      expect(sparkline([null, 0, 10, 0], 4)).toBe('?▁█▁')
+      expect(sparkline([null, 0, 10, 0], 4)).toBe('—▁█▁')
       expect(sparkline([0, 0, 100, 0], 2)).toBe('▁█')
-      expect(sparkline([null, Number.NaN], 2)).toBe('??')
+      expect(sparkline([null, Number.NaN], 2)).toBe('——')
       expect(sparkline([], 10)).toBe('No samples')
       process.env.TERM = 'dumb'
-      expect(sparkline([null, 0, 10], 3)).toBe('?_#')
+      expect(sparkline([null, 0, 10], 3)).toBe('—_#')
       expect(harness({ tab: 1 }).pane.render(80).join('\n')).not.toMatch(/[━─]/)
     } finally { if (original === undefined) delete process.env.TERM; else process.env.TERM = original }
   })
@@ -231,7 +231,48 @@ describe('Pi diagnostics interactions', () => {
     pane.handleInput('\x1b')
     expect(calls).toEqual(['refresh', 'dashboard', 'watch', 'close'])
     expect(state.watch).toBe(false)
-    expect(plain(pane.render(80))).toContain('Watch off')
+    expect(plain(pane.render(80))).toContain('Watch: Off')
+  })
+
+  test('f expands content without losing the selected tab and x closes it', () => {
+    const { pane, state, calls } = harness({ tab: 2 }, 18)
+    const before = plain(pane.render(72))
+    expect(before).toContain('▸ 3 Issues')
+    pane.handleInput('f')
+    const focused = plain(pane.render(72))
+    expect(focused).toContain('f Show controls')
+    expect(focused).not.toContain('1 Overview')
+    expect(state.tab).toBe(2)
+    pane.handleInput('f')
+    expect(plain(pane.render(72))).toBe(before)
+    pane.handleInput('x')
+    expect(calls.at(-1)).toBe('close')
+  })
+
+  test('compact elapsed times, 24-hour timestamps and health names use shared conventions', () => {
+    const snap = snapshot()
+    snap.generated_at = new Date(2026, 9, 10, 0, 4, 5).toISOString()
+    snap.timing.wall_clock_fmt = '4m 5s'
+    snap.health = [{ metric: 'cache_efficiency', label: '?', detail: 'not measured', status: 'unknown' }]
+    for (const [seconds, expected] of [[245, '4m05s'], [3840, '1h04m'], [1224000, '14d04h']] as const) {
+      snap.timing.wall_clock_s = seconds
+      const result = plain(harness({ snapshot: snap }, 200).pane.render(100))
+      expect(result).toContain(`Elapsed ${expected}`)
+      expect(result).toContain('Updated 00:04:05')
+      expect(result).toContain('Cache efficiency: —')
+      expect(plain(renderOverview(snap, 100, theme))).toContain(`Elapsed ${expected}`)
+    }
+  })
+
+  test('single observations use singular labels', () => {
+    const snap = snapshot()
+    Object.assign(snap.counts, { prompts: 1, compactions: 1, assistant_steps: 1, issues: 1 })
+    snap.tools.calls = 1
+    snap.tools.by_tool = [{ tool: 'Read', calls: 1, errors: 0 }]
+    const overview = plain(renderOverview(snap, 100, theme))
+    expect(overview).toContain('1 prompt · 1 compaction ·')
+    expect(plain(renderOverview(snap, 26, theme))).toContain('1 step · 1 tool')
+    expect(plain(harness({ snapshot: snap, tab: 1 }, 100).pane.render(80))).toMatch(/Read · 1 call\n/)
   })
 
   test('scrolling reaches all issue evidence and clamps after resize or refresh', () => {

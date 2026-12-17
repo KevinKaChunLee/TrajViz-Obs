@@ -20,7 +20,9 @@ export function terminalHost(api: TuiPluginApi, directory: string): Required<V1H
       if (!response.data) throw new Error('Could not list OpenCode sessions.')
       const sessions = response.data.filter(item => item.directory === directory)
       if (limit === undefined && response.data.length >= 10_000) throw new Error('Too many sessions to resolve a prefix. Open the session directly.')
-      return sessions.map(({ id, title }) => ({ id, title }))
+      return sessions.map(({ id, title, time, tokens, summary }) => ({
+        id, title, ...(time && { time }), ...(tokens && { tokens }), ...(summary && { summary: { files: summary.files } }),
+      }))
     },
   }
 }

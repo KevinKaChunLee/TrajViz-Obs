@@ -182,8 +182,8 @@ test("an other run the bridge cannot find is its message, never the current sess
   })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   expect((await obs($, 'compare nope')).text).toBe("No session 'nope' in this project.")
-  expect((await obs($, 'compare d')).text).toBe("More than one session starts with 'd': def (2026-10-22T14:03:10Z), dgh (?)")
-  expect((await obs($, 'compare /x/def.jsonl')).text).toBe("More than one session starts with 'd': def (2026-10-22T14:03:10Z), dgh (?)")
+  expect((await obs($, 'compare d')).text).toBe("More than one session starts with 'd': def (2026-10-22T14:03:10Z), dgh (—)")
+  expect((await obs($, 'compare /x/def.jsonl')).text).toBe("More than one session starts with 'd': def (2026-10-22T14:03:10Z), dgh (—)")
 })
 
 test('compare of an empty session is the spec row', async ($, on) => {
@@ -522,7 +522,7 @@ test('doctor is a table of the bridge\'s doctor and the environment', async ($, 
   const lines = out.text!.split('\n')
   expect(lines[0]).toBe('obs doctor')
   // `createdAt` (NOW) in local time, as the sessions table prints start times.
-  expect(lines[1]).toMatch(new RegExp(`^  environment {3}${VENV_PY} \\(built from ${SOURCE.replace(/[.<>]/g, '\\$&')} on 2025-10-2[23] \\d\\d:\\d\\d\\)$`))
+  expect(lines[1]).toMatch(new RegExp(`^  environment {3}${VENV_PY} \\(built from ${SOURCE.replace(/[.<>]/g, '\\$&')} on 2025-10-2[23] \\d\\d:\\d\\d:\\d\\d\\)$`))
   expect(lines[2]).toBe('  python        3.12.4')
   expect(lines[3]).toMatch(/^ {2}trajviz {7}0\.7\.1 at \//)
   expect(lines[4]).toBe('  plugins       none')

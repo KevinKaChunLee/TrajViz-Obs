@@ -10,6 +10,9 @@ import { attributionText, doctorText, type AttributionDoc, type DoctorDoc } from
 import { autoFixArgs, dashboardPortValue, flagValues, parseArgs, passArgs, quoteOption, valueArgv } from './shared/args.js'
 import { isDashboardPortCommand, pageArguments, parseExtras, validateArguments } from './command-args.js'
 import { dashboardPortPreference, defaultDashboardPort } from './dashboard-port.js'
+import { record } from './collect.js'
+import { fmtTime } from './shared/display.js'
+import { quantity, safeText } from './tui-model.js'
 import { runModel } from './llm.js'
 import { setUsageConsent, usageDeliveryStatus, usageDestination, usageOutcome } from './telemetry.js'
 import { promptExplorerArgs } from './shared/prompt-capture.js'
@@ -20,43 +23,87 @@ const TABS: Record<string, string> = { issues: 'issues', health: 'health', patte
 
 const helpText = (isV1: boolean) => [
   `/obs [subcommand] [options] · TrajViz for OpenCode ${isV1 ? '1 terminal' : '2'}`,
-  'Session commands accept --session <id|prefix|path>. Diagnostics run locally without model calls.',
-  'Captured sessions: sessions --session PATH lists IDs; add --session-id ID to a session command.',
-  'Look',
-  isV1 ? '  overview (default) · seven-tab summary    pane | pane close · live session sidebar'
-    : '  overview (default) · quick health summary    pane | pane close · live seven-tab panel',
-  '  issues | health | patterns | agents | context | timeline · diagnostic views',
-  '  view [<id>] [k=v]... [--limit 1–500] [--offset N] [--json] · catalog or one view',
-  'Export',
-  '  issue_export [-o FILE.json] · dashboard findings and suggestions',
-  isV1 ? '  auto_fix unavailable · OpenCode 1 cannot move a session fork to a detached worktree'
-    : '  auto_fix [--issue N] · preview one isolated project instruction for the current session',
-  '  json [-o DIR] [--view ID]... [--views-only] · views and a reloadable trajectory',
-  '  bundle [-o PATH]    schemas [DIR]',
+  'Start here:',
+  '  /obs                    Show health and top issues',
+  isV1 ? '  /obs pane               Pin the live session sidebar'
+    : '  /obs pane               Open the live seven-tab pane',
+  '  /obs dashboard          Open the local dashboard',
+  'Session',
+  '  sessions [1–500]        List sessions, newest first',
+  '  sessions --session PATH  List session IDs in a capture',
+  '  overview                Summarize the session',
+  '  pane close              Close the live pane',
+  '  1–7 tabs · r refresh · w watch · d dashboard · f expand · x close',
+  '  watch [on|off]          Toggle live refresh',
+  '  statusline [on|off]     Toggle the status line',
+  '  Select with --session <id|prefix|path>.',
+  '  For a capture, add --session-id ID.',
+  'Diagnostics',
+  '  issues                  Review issues and suggestions',
+  '  health                  Check session health',
+  '  patterns                Find repeated problems',
+  '  agents                  Inspect agent activity',
+  '  context                 Inspect context usage',
+  '  timeline                Follow the workflow',
+  '  brief                   Summarize the session',
+  '  view [ID] [k=v]...      List views or inspect one',
+  '  Page with --limit 1–500 and --offset N.',
+  '  Use --json for raw data.',
+  '  attribution [--reference-root DIR] [--agent A] [--instance I]',
+  'Export and review',
+  '  issue_export [-o FILE.json]  List IDs and save issues',
+  isV1 ? '  Automatic fixes require OpenCode 2.'
+    : '  auto_fix [--issue N]    Preview a fix in a fork',
+  ...(isV1 ? [] : ['  auto_fix --issue N --apply TOKEN']),
+  '  json [-o DIR] [--view ID]... [--views-only]',
+  '  bundle [-o PATH]',
+  '  schemas [DIR]',
+  '  collect opencode <id|prefix> [PATH|-]',
+  '  collect <cursor|codearts> ...',
   'Browser',
-  '  dashboard [--port N] [--dark] [--inline-plotly] | dashboard stop · local session dashboard',
-  '  dashboard --html PATH [--dark] · save a standalone HTML dashboard',
-  '  dashboard port [auto|default|N] · show or set the default session dashboard port',
-  '  converge [--data-root DIR] [--port N] | converge stop · comparison dashboard',
+  '  dashboard [--port N] [--dark] [--inline-plotly]',
+  '  dashboard --html PATH [--dark]',
+  '  dashboard port [auto|default|N]',
+  '  dashboard stop',
+  '  converge [--data-root DIR] [--port N]',
+  '  converge stop',
   'Compare',
   '  compare <session|path> [--anchor-patch P] [--fuzzy-commands] [--reverse]',
   '  scorecard <b> [<c>...] [--fuzzy-commands] [--labels a,b] [--no-self]',
-  '  labels <sidecar> [<other>]    converge-cli [--] <arguments>',
-  isV1 ? 'Models · requires llm=env and a configured provider' : 'Models · on request, with a call preview and cancellation',
-  '  analyze [question]    fixes [--limit N]',
-  '  label [-o PATH] [--assistant-only] [--model M] [--max-steps N]',
-  '    --taxonomy PATH --user-phase TAG --user-action TAG --max-content-chars N --max-tokens N',
-  '    --delay SEC spaces label calls. --max-tokens and --temperature require llm=env.',
+  '  labels <sidecar> [<other>]',
+  '  converge-cli [--] <arguments>',
+  isV1 ? 'Models · requires llm=env and a configured provider' : 'Models · review calls before running',
+  '  analyze [question]',
+  '  fixes [--limit N]',
+  '  label [-o PATH] [--max-steps N]',
+  '  help label              See all labeling options',
   'Setup',
-  isV1 ? '  update [--check] · check or update the local checkout' : '  update [--check] · check or update this host-managed package in the native UI',
-  '  setup [--extras all|none|charts,app] [--source S]    doctor    sessions [1–500]',
-  '  telemetry · local usage telemetry delivery status',
-  '  telemetry_destination [URL [--use-launch-token] | default] · show or set the collector',
-  '  enable_telemetry | disable_telemetry · save usage telemetry preference',
-  '  watch [on|off]    statusline [on|off]    cancel · cancel the active obs command',
-  '  attribution [--reference-root DIR] [--agent A] [--instance I]',
-  '  collect opencode <id|prefix> [PATH|-] · native session and subagents',
-  '  collect <cursor|codearts> ...    help',
+  '  update [--check]        Check or update this plugin',
+  '  setup [--extras all|none|charts,app] [--source S]',
+  '  doctor                  Check the runtime and setup',
+  '  telemetry               Check delivery',
+  '  telemetry_destination [URL [--use-launch-token] | default]',
+  '  enable_telemetry',
+  '  disable_telemetry',
+  '  cancel                  Cancel the active command',
+  '  help',
+].join('\n')
+
+const labelHelp = [
+  '/obs label [options] · Label steps with a model',
+  '  -o PATH                 Save labels to a file',
+  '  --session ID|PATH       Select a session or capture',
+  '  --session-id ID         Select a captured session',
+  '  --assistant-only        Label only assistant steps',
+  '  --max-steps N           Limit the number of steps',
+  '  --model M               Override the labeling model',
+  '  --taxonomy PATH         Load a custom taxonomy',
+  '  --user-phase TAG        Set the phase for user steps',
+  '  --user-action TAG       Set the action for user steps',
+  '  --max-content-chars N   Limit the text sent per step',
+  '  --delay SEC             Space out model calls',
+  '  --max-tokens N          Limit output tokens (llm=env)',
+  '  --temperature N         Set temperature (llm=env)',
 ].join('\n')
 
 type Doc = Record<string, unknown>
@@ -68,6 +115,23 @@ const json = (value: unknown) => JSON.stringify(value, null, 2)
 const empty = (doc: object): doc is EmptySnapshot => 'empty' in doc && doc.empty === true
 const flag = (value: string | true | undefined): string | undefined => typeof value === 'string' ? value : undefined
 const rejected = (text: string): CommandResult => usageOutcome({ text }, 'rejected')
+
+// The list endpoint exposes usage counters, not complete histories. Do not
+// fetch hundreds of transcripts or interpret missing counters as zero.
+function sessionLine(row: Doc, current: string): string {
+  const time = record(row.time), stamp = time.updated ?? time.created
+  const date = typeof stamp === 'number' && Number.isFinite(stamp) ? new Date(stamp) : undefined
+  const when = date ? fmtTime(date, true) : '—'
+  const tokens = record(row.tokens), cache = record(tokens.cache)
+  const parts = [tokens.input, tokens.output, tokens.reasoning, cache.read, cache.write]
+  const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+  const total = count(tokens.total) ? tokens.total : parts.every(count) ? parts.reduce((a, b) => a + b, 0) : null
+  const files = record(row.summary).files
+  const counts = [quantity(total, 'token')]
+  if (count(files)) counts.push(quantity(files, 'file'))
+  const title = safeText(string(row.title)).replace(/\s+/g, ' ').trim() || 'Untitled'
+  return `${row.id === current ? '* ' : '  '}${string(row.id)} · ${when} · ${counts.join(' · ')} · ${title}`
+}
 
 function valueOptions(flags: Record<string, string | true>, names: readonly string[], usage: string): string[] | string {
   const args: string[] = []
@@ -131,7 +195,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     return { text: `${doc.text ?? `${label}: ${doc.path}${doc.bytes === undefined ? '' : ` (${doc.bytes.toLocaleString()} bytes)`}`}${doc.note ? `\n${doc.note}` : ''}`, path: doc.path, data: doc, ...session }
   }
 
-  if (sub === 'help') return { text: helpText(backend.isV1) }
+  if (sub === 'help') return { text: positional[0] === 'label' ? labelHelp : helpText(backend.isV1) }
   if (sub === 'update') return rejected('Run /obs update or /obs update --check in the OpenCode terminal or Desktop UI. The server RPC and agent-facing read-only tool cannot update installations. Local checkouts require git pull --ff-only, bun install --frozen-lockfile, and bun run build in their opencode directory, then plugin reload.')
   if (sub === 'telemetry') return { text: await usageDeliveryStatus(backend.runtime, signal) }
   if (sub === 'telemetry_destination') {
@@ -158,7 +222,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
       return { text: doc.text, data: doc }
     }
     const records = await backend.sessions(count)
-    return { text: records.length ? ['OpenCode sessions, newest first:', ...records.map(row => `${row.id === input.sessionID ? '* ' : '  '}${string(row.id)} · ${string(row.title || 'Untitled')}`)].join('\n') : 'No saved OpenCode sessions for this project.', data: records }
+    return { text: records.length ? [`OpenCode sessions · ${records.length} shown · newest first`, ...records.map(row => sessionLine(row, input.sessionID))].join('\n') : 'No saved OpenCode sessions for this project.', data: records }
   }
   if (sub === 'view' || TABS[sub]) {
     const page = pageArguments(flags)

@@ -96,6 +96,11 @@ describe('server-owned local checkout updates', () => {
     const h = await fixture(), before = await readdir(path.join(h.root, '.git'))
     const plan = await h.plan()
     expect(plan).toMatchObject({ root: h.root, branch: 'main', remote: origin, effectiveRemote: h.publisher, current: h.current, available: h.available, version: '0.5.5' })
+    const check = await h.updater.check()
+    for (const sha of [h.current, h.available]) {
+      expect(check.text).toContain(sha.slice(0, 12))
+      expect(check.text).not.toContain(sha)
+    }
     expect(plan.steps).toContain('bun install --frozen-lockfile')
     expect(await readdir(path.join(h.root, '.git'))).toEqual(before)
     expect(h.calls.every(call => call.command === 'git' && !call.args.includes('fetch') && !call.args.includes('merge'))).toBe(true)
@@ -133,7 +138,9 @@ describe('server-owned local checkout updates', () => {
     let metadataCalls = 0
     const updater = new LocalCheckoutUpdater({ entryURL: h.entryURL, run: h.run, remoteVersion: async () => { metadataCalls++; throw new Error('Version metadata unavailable') } })
     const result = await updater.check()
-    expect(result.state).toBe('current'); expect(result.plan).toBeUndefined(); expect(result.text).toContain('Version: 0.5.5 → 0.5.5')
+    expect(result.state).toBe('current'); expect(result.plan).toBeUndefined(); expect(result.text.match(/0\.5\.5/g)).toHaveLength(1)
+    expect(result.text).toContain(h.current.slice(0, 12))
+    expect(result.text).not.toContain(h.current)
     expect(metadataCalls).toBe(0)
   })
 

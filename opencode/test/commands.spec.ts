@@ -145,8 +145,32 @@ describe('OpenCode obs command contract', () => {
     const { text } = await execute('help')
     expect(text).toContain('OpenCode 2')
     expect(text).toContain('telemetry_destination')
-    expect(text).toContain('enable_telemetry | disable_telemetry')
+    expect(text).toContain('enable_telemetry\n  disable_telemetry')
+    expect(text).toContain('Start here:')
+    expect(text).not.toContain('--taxonomy')
+    const details = (await execute('help label')).text
+    expect(details).toContain('--taxonomy')
+    expect(details).toContain('--temperature')
+    for (const doc of [details, text]) for (const line of doc.split('\n')) expect(Bun.stringWidth(line)).toBeLessThanOrEqual(80)
+    for (const invalid of ['help label extra', 'help label --max-steps 3', 'help other']) expect(validateArguments(invalid)).toBeDefined()
     expect((await execute('sessions 20')).text).toContain('* ses_current')
+    expect(calls).toEqual([])
+  })
+
+  test('sessions show timestamps and counts from list metadata without a transcript read', async () => {
+    const { backend, execute, calls, selections } = fixture()
+    backend.sessions = async () => [
+      { id: 'one', time: { updated: new Date(2026, 5, 1, 0, 2, 3).getTime() },
+        tokens: { input: 1, output: 2, reasoning: 3, cache: { read: 4, write: 5 } }, title: 'A\nB' },
+      { id: 'two', time: { created: new Date(2026, 1, 1, 17, 0, 0).getTime() }, tokens: { total: 0 }, summary: { files: 1 } },
+      { id: 'three', tokens: { input: 0 } },
+    ]
+    const result = await execute('sessions')
+    expect(result.text).toContain('3 shown')
+    expect(result.text).toContain('one · 2026-06-01 00:02:03 · 15 tokens · A B')
+    expect(result.text).toContain('two · 2026-02-01 17:00:00 · 0 tokens · 1 file')
+    expect(result.text).toContain('three · — · — tokens')
+    expect(selections).toEqual([])
     expect(calls).toEqual([])
   })
 

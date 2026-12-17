@@ -41,7 +41,7 @@ function hotspots(data: Patterns['hotspots']): string[] {
     ranking('Slowest', data.slowest, r => fmtSecs(number(r.duration))),
     ranking('Most tokens', data.heaviest, r => fmtCompact(number(r.tokens_total))),
     ranking('Lowest cache read', data.lowest_cache_read, r => fmtPct(percent(r.cache_ratio))),
-    ranking('Context growth', data.top_growth, r => typeof r.growth === 'number' ? `+${fmtCompact(r.growth)}` : '?'),
+    ranking('Context growth', data.top_growth, r => typeof r.growth === 'number' ? `+${fmtCompact(r.growth)}` : '—'),
   ].filter(Boolean)
 }
 

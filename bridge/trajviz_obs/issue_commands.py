@@ -17,7 +17,7 @@ from agent_trajviz import Trajectory
 from .cli import register
 from .compat import EmptySession, protect_run_outputs
 from .errors import BridgeError
-from .fix_comparison import comparison, prompt_attachments, record_baseline, summary
+from .fix_comparison import comparison, prompt_attachments, record_baseline, summary, worktrees_root
 from .issue_guidance import instruction_for, issue_export
 from .native_records import local_command_text, text_content
 from .views_cmd import _artifacts, _load, _session_args, _write_json
@@ -68,10 +68,22 @@ def export_issues(args: argparse.Namespace) -> dict:
     size = _write_json(path, report)
     count = report["issue_count"]
     note = f" (first {report['steps_shown']} of {report['steps_total']} steps)" if report["truncated"] else ""
-    text = f"Exported {count} dashboard issue(s){note} to {path}"
+    lines = [f"Exported {count} dashboard issue{'' if count == 1 else 's'}{note} to {path}"]
     if observation:
-        text += "\n" + summary(observation)
-    return {"path": str(path), "bytes": size, "issue_count": count, "text": text}
+        lines.append(summary(observation))
+    index = []
+    # Use only the predefined title and step numbers, never diagnostic excerpts.
+    for issue in report["issues"]:
+        steps = issue["related_steps"]
+        first = steps[0] if steps and type(steps[0]) is int and steps[0] >= 0 else None
+        location = f" · step {first}" if first is not None else ""
+        if location and len(steps) > 1:
+            location += f" +{len(steps) - 1}"
+        eligible = issue["has_predefined_instruction"] and not report["truncated"]
+        marker = " [auto-fix]" if eligible else ""
+        lines.append(f"#{issue['id']} {issue['title']}{location}{marker}")
+        index.append({"id": issue["id"], "category": issue["category"], "auto_fix": eligible, "step": first})
+    return {"path": str(path), "bytes": size, "issue_count": count, "index": index, "text": "\n".join(lines)}
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -92,10 +104,8 @@ def _git(cwd: Path, *args: str) -> str:
                           "Check that this is a Git checkout with a commit and Git is available.") from exc
 
 
-def _clean(root: Path) -> None:
-    if _git(root, "status", "--porcelain", "--untracked-files=normal"):
-        raise BridgeError("auto_fix", "Commit or set aside local changes before using auto_fix. "
-                          "Only a clean HEAD can be copied.")
+def _dirty(root: Path) -> bool:
+    return bool(_git(root, "status", "--porcelain", "--untracked-files=normal"))
 
 
 def _check_copy_inputs(root: Path, head: str, name: str) -> None:
@@ -128,7 +138,8 @@ def _verify_tree(root: Path, tree: Path, head: str) -> None:
             or _git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir")
             != _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")):
         raise BridgeError("auto_fix", "The detached worktree no longer matches the preview.")
-    _clean(tree)
+    if _dirty(tree):
+        raise BridgeError("auto_fix", "The detached worktree has local changes.")
 
 
 def _discard_unforked_copy(root: Path, tree: Path, head: str, *, created: bool) -> bool:
@@ -149,7 +160,7 @@ def _discard_unforked_copy(root: Path, tree: Path, head: str, *, created: bool) 
 def _worktree(root: Path, token: str) -> Path:
     if not re.fullmatch("[a-f0-9]{24}", token):
         raise BridgeError("auto_fix", "Invalid worktree approval.")
-    tree = Path.home().resolve() / ".codex" / "worktrees" / f"obs-{token}" / root.name
+    tree = worktrees_root() / f"obs-{token}" / root.name
     if tree.is_relative_to(root) or tree.resolve() != tree:
         raise BridgeError("auto_fix", "The worktree must be outside the source repository and free of symlinks.")
     return tree
@@ -270,10 +281,16 @@ def auto_fix(args: argparse.Namespace) -> dict:
         return {"text": "No safe automatic change for these findings. Review /obs issue_export for manual steps."}
     root = Path(_git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve()
     head = _git(root, "rev-parse", "--verify", "HEAD")
-    _clean(root)
+    dirty = _dirty(root)
+    if dirty and args.apply is not None:
+        raise BridgeError("auto_fix", "Commit or set aside local changes before applying a fix. "
+                          "Then run /obs auto_fix again to review a fresh preview.")
     name = "CLAUDE.md" if args.host == "claude" else "AGENTS.md"
-    _check_copy_inputs(root, head, name)
-    previous = _contents(root / name)
+    # A dirty preview describes a suggestion only. Don't inspect or copy any
+    # uncommitted instruction file, or issue an approval that could outlive it.
+    if not dirty:
+        _check_copy_inputs(root, head, name)
+    previous = b"" if dirty else _contents(root / name)
     for issue in eligible:
         line = f"- {instruction_for(issue['category'])}"
         if line.encode() not in previous:
@@ -281,17 +298,23 @@ def auto_fix(args: argparse.Namespace) -> dict:
     else:
         return {"text": f"The suggested instructions are already in {name}."}
 
-    # Bind approval to the host, session, diagnosis, Git state and exact proposed text.
-    plan = [args.host, args.current_id, str(root), str(Path.cwd()), head, issue, name, line,
+    preview = (f"Preview · #{issue['id']} {issue['title']}\nSource: {Path.cwd()} ({head[:10]})\n"
+               f"Fork the current session locally. Append one line to {name} in a detached copy:\n{line}\n"
+               "No model calls, source edits, commits or merges.")
+    if dirty:
+        return {"text": preview + "\nRead-only preview. Commit or set aside local changes before applying. "
+                "Then run /obs auto_fix again to review the clean checkout.",
+                "issue": issue["id"], "dirty": True}
+
+    # Include the destination so approvals cannot be replayed after a worktree layout change.
+    plan = [args.host, args.current_id, str(root), str(Path.cwd()), str(worktrees_root()), head, issue, name, line,
             hashlib.sha256(previous).hexdigest(), _history_digest(run)]
     token = _approval(plan, args.apply)
     tree = _worktree(root, token)
     if args.apply is None:
-        return {"text": f"Preview · #{issue['id']} {issue['title']}\nSource: {Path.cwd()} ({head[:10]})\n"
-                        f"Fork the current session locally. Append one line to {name} in a detached copy:\n{line}\n"
-                        "No model calls, source edits, commits or merges. To approve within 15 minutes, run\n"
+        return {"text": f"{preview}\nTo approve within 15 minutes, run\n"
                         f"/obs auto_fix --issue {issue['id']} --apply {token}",
-                "token": token, "issue": issue["id"]}
+                "preview": preview, "token": token, "issue": issue["id"]}
     if args.fork_id is None:
         try:
             tree.parent.mkdir(mode=0o700, parents=True, exist_ok=False)

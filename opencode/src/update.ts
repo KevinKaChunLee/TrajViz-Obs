@@ -97,6 +97,9 @@ export async function updatePlugin(client: OpenCodeClient, options: UpdateOption
     check()
     const expected = result.installedVersion ?? result.plan?.currentVersion
     const matching = expected !== undefined && manifest.version === expected && status?.version === expected
+    const loaded = matching ? '' : status?.version === manifest.version
+      ? `Loaded UI and server: ${manifest.version}\n`
+      : `Loaded UI: ${manifest.version} · server: ${status ? clean(status.version) : '—'}\n`
     const sameVersionReceipt = result.finishedAt !== undefined && (result.previousVersion === undefined || result.previousVersion === expected)
     const verified = matching && !sameVersionReceipt
     const serverAfterBuild = result.finishedAt !== undefined && status !== undefined && status.loadedAt >= result.finishedAt
@@ -108,7 +111,7 @@ export async function updatePlugin(client: OpenCodeClient, options: UpdateOption
           : '\nVersions match, but the recorded build cannot be verified from version numbers alone. If changes are missing, finish current work, restart the connected server, and reopen the interface.'
         : '\nThe updated build is not yet verified in both the UI and server. After OpenCode reconnects, run /obs update --check. If an earlier build remains loaded, finish current work, restart the connected server with its matching-version CLI and original launch environment, then reopen the interface.'
     return { state: result.state,
-      text: `Loaded UI version: ${manifest.version}.\nLoaded server version: ${status ? clean(status.version) : 'unavailable'}.\n${display(result.text)}${activation}`,
+      text: `${loaded}${display(result.text)}${activation}`,
       ...(!verified && result.restartRequired ? { restartRequired: true as const } : {}),
     }
   }
@@ -145,7 +148,7 @@ export async function updatePlugin(client: OpenCodeClient, options: UpdateOption
       const transport = plan.effectiveRemote && plan.effectiveRemote !== plan.remote ? `\nTransport: ${clean(plan.effectiveRemote)}` : ''
       const accepted = await confirmation(options, {
         title: 'Update TrajViz Obs?',
-        message: `Server: ${server}\nProject: ${clean(location.directory)}\nCheckout: ${clean(plan.root)}\nBranch: ${clean(plan.branch)}\nRemote: ${clean(plan.remote)}${transport}\nInstalled: ${clean(plan.current)}\nAvailable: ${clean(plan.available)}\nVersion: ${clean(plan.currentVersion)} → ${clean(plan.availableVersion)}\n\n${plan.steps.map((step, index) => `${index + 1}. ${clean(step)}`).join('\n')}\n\nThis checkout may serve other projects, plugins, and clients. Its shared files and generated adapter outputs will change. OpenCode may reload the plugin while the build finishes. Configuration and telemetry preferences are kept. Restart the server only after the update finishes if the updated build does not load.`,
+        message: `Server: ${server}\nProject: ${clean(location.directory)}\nCheckout: ${clean(plan.root)}\nBranch: ${clean(plan.branch)}\nRemote: ${clean(plan.remote)}${transport}\nRevision: ${clean(plan.current).slice(0, 12)} → ${clean(plan.available).slice(0, 12)}\nVersion: ${clean(plan.currentVersion)}${plan.currentVersion === plan.availableVersion ? '' : ' → ' + clean(plan.availableVersion)}\n\n${plan.steps.map((step, index) => `${index + 1}. ${clean(step)}`).join('\n')}\n\nThis checkout may serve other projects, plugins, and clients. Its shared files and generated adapter outputs will change. OpenCode may reload the plugin while the build finishes. Configuration and telemetry preferences are kept. Restart the server only after the update finishes if the updated build does not load.`,
       })
       check()
       if (!accepted) return { state: 'cancelled', text: 'Obs update cancelled before dispatch. No checkout was changed.' }

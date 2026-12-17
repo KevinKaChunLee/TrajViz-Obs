@@ -9,6 +9,7 @@ import os
 import re
 from pathlib import Path
 
+from agent_trajviz._redact import redact
 from agent_trajviz.insight import patterns
 from agent_trajviz.insight.session import MAX_STEPS
 from agent_trajviz.insight.telemetry_quality import tool_field_observed
@@ -18,6 +19,7 @@ from .issue_guidance import instruction_for, issue_title
 from .native_quality import dashboard_field_observed, project_analysis
 from .native_records import local_command_text, text_content
 from .pi import is_user_prompt
+from .text import _clip
 
 _MARKER = "auto-fix.json"
 _SCHEMA = "trajviz_obs.auto_fix.v1"
@@ -31,6 +33,10 @@ _BY_GROUP = {
     "redundant_reread": patterns.detect_redundant_re_reads,
     "repeated_search": patterns.detect_repeated_searches,
 }
+
+
+def worktrees_root() -> Path:
+    return Path.home().resolve() / ".trajviz-obs" / "worktrees"
 
 
 def _affected(category: str, steps: list[dict]) -> set[int]:
@@ -148,7 +154,12 @@ def record_baseline(run, issue: dict, fork_id: str, tree: Path) -> str:
         return REASONS["attachments"][0]
     if not baseline["complete"] or not before["affected_steps"]:
         return "This finding has no complete single-turn baseline. The comparison will be inconclusive."
-    return (f"Repeat the same prompt from turn {index + 1} in the fork. "
+    # Only the local apply response may show a hint. The marker and reports
+    # retain fingerprints, never the prompt or the excerpt.
+    prompt, _ = redact(text_content(turn[0].get("parts")))
+    excerpt = _clip("".join(c if c.isprintable() else " " for c in prompt), 80)
+    return (f"Turn {index + 1} excerpt · {excerpt}\n"
+            "Repeat the full original prompt in the fork. "
             "Obs compares the retry automatically in /obs, /obs dashboard and /obs issue_export.")
 
 
@@ -157,7 +168,10 @@ def _baseline(run) -> dict | None:
     cwd = Path.cwd()
     if "worktrees" not in cwd.parts:
         return None
-    root = Path.home().resolve() / ".codex" / "worktrees"
+    root = worktrees_root()
+    if not cwd.is_relative_to(root):
+        # Keep existing forks comparable without moving them or writing here.
+        root = Path.home().resolve() / ".codex" / "worktrees"
     if not cwd.is_relative_to(root):
         return None
     relative = cwd.relative_to(root)

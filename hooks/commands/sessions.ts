@@ -1,6 +1,6 @@
 import type { CommandRunResult, EngineInterface } from 'claude-code'
 import { runBridge } from '../lib/bridge'
-import { fmtBytes, fmtInt } from '../lib/format'
+import { fmtBytes, fmtInt, fmtTime } from '../lib/format'
 import { configDir } from '../lib/paths'
 import { resolveTranscript } from '../lib/session'
 import { ensureReady } from '../lib/snapshot'
@@ -18,20 +18,10 @@ export type SessionRow = { id: string; path: string; mtime_ms: number; size: num
 
 type SessionsDoc = { project_dir: string; sessions: SessionRow[]; cut?: number }
 
-const two = (n: number): string => String(n).padStart(2, '0')
-
-/** An ISO start time as local `YYYY-MM-DD HH:MM`; `?` when unknown. */
-export function fmtWhen(iso: string | null): string {
-  if (iso === null) return '?'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return '?'
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
-}
-
 /** The listing as a table: id, start, size, records; the current session marked; the rows cut counted. */
 export function sessionsTable(doc: SessionsDoc, currentId: string): string {
   if (doc.sessions.length === 0) return `No sessions for this project in ${doc.project_dir}.`
-  const cells = doc.sessions.map(s => [s.id, fmtWhen(s.started), fmtBytes(s.size), fmtInt(s.records)])
+  const cells = doc.sessions.map(s => [s.id, fmtTime(new Date(s.started ?? ''), true), fmtBytes(s.size), fmtInt(s.records)])
   const widths = [0, 1, 2, 3].map(i => Math.max(...cells.map(row => (row[i] as string).length)))
   const lines = doc.sessions.map((s, r) => {
     const [id, when, size, records] = cells[r] as [string, string, string, string]

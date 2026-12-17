@@ -66,16 +66,20 @@ const rasterRows = (n: number): number => Math.max(1, Math.min(256, Math.floor(n
 
 // --- health -----------------------------------------------------------------
 
+function healthValue(row: HealthRow): string {
+  if (row.status === 'unavailable') return 'unavailable'
+  return /^(?:n\/a|unknown|\?)?$/i.test(row.label.trim()) ? '—' : row.label
+}
+
 /** One chip per health row, `● metric label`, in the status colour. */
 export function HealthChips({ els, health, compact = false }: { els: Els; health: HealthRow[]; compact?: boolean }): RenderElement {
   const { Box, Text } = els
   return (
     <Box key="health" flexDirection="row" flexWrap="wrap" columnGap={compact ? 1 : 2} rowGap={0}>
       {health.map(row => {
-        const unavailable = row.status === 'unavailable'
-        const label = unavailable ? 'unavailable' : row.label
-        const unknown = unavailable || /^(?:n\/a|unknown|\?|—)$/i.test(label.trim())
-        const metric = row.metric.replace(/_/g, ' ')
+        const label = healthValue(row)
+        const unknown = row.status === 'unavailable' || label === '—'
+        const metric = row.metric.replace(/_/g, ' ').replace(/cache efficiency/i, 'Cache efficiency')
         const name = compact ? metric.replace(/cache efficiency/i, 'Cache').replace(/tool success/i, 'Tools').replace(/throughput/i, 'Speed') : metric
         const color = unknown ? undefined : statusColor(row.status)
         const status = unknown || compact || label === row.status ? '' : ` · ${row.status}`
@@ -95,7 +99,7 @@ export function DataQualityNote({ els, snap }: { els: Els; snap: Snapshot }): Re
   if (!summary) return null
   return <Box key="data-quality" flexDirection="column">
     <Text dimColor wrap="wrap">{summary}</Text>
-    <Text dimColor wrap="wrap">Unknown values use ? / — / ·. /obs view data_quality</Text>
+    <Text dimColor wrap="wrap">— means unknown. See /obs view data_quality.</Text>
   </Box>
 }
 
@@ -111,13 +115,13 @@ function kpis(snap: Snapshot, usage?: Snapshot['engine_usage']): Kpi[] {
     { label: 'Steps', value: fmtInt(counts.assistant_steps), sub: quantity(counts.prompts, 'prompt') },
     { label: 'Agents', value: fmtInt(counts.agents), sub: quantity(counts.compactions, 'compaction') },
     { label: 'Tokens', value: fmtCompact(tokens.total), sub: `${fmtCompact(tokens.input)} fresh · ${fmtCompact(tokens.cache_read)} cache · ${fmtCompact(tokens.output)} out` },
-    { label: cacheHealth ? 'Cache Efficiency' : 'Cache read', value: cacheHealth ? cacheHealth.status === 'unavailable' ? 'unavailable' : cacheHealth.label : fmtPct(cacheEfficiency(tokens)), sub: `${fmtCompact(tokens.cache_write)} written` },
+    { label: cacheHealth ? 'Cache efficiency' : 'Cache read', value: cacheHealth ? healthValue(cacheHealth) : fmtPct(cacheEfficiency(tokens)), sub: `${fmtCompact(tokens.cache_write)} written` },
     { label: 'Tools', value: fmtInt(tools.calls), sub: `${fmtPct(tools.success_rate)} ok · ${failureSummary(tools.failed, tools.unknown)}` },
-    { label: 'Wall clock', value: timing.wall_clock_fmt ?? fmtSecs(timing.wall_clock_s), sub: `avg ${fmtSecs(timing.avg_step_s)} · p95 ${fmtSecs(timing.p95_step_s)}` },
+    { label: 'Elapsed', value: fmtSecs(timing.wall_clock_s), sub: `avg ${fmtSecs(timing.avg_step_s)} · p95 ${fmtSecs(timing.p95_step_s)}` },
   ]
   if (usage?.cost) out.push({ label: 'Cost', value: `$${usage.cost.usd.toFixed(2)}` })
   const live = usage?.context?.percent
-  const fill = live !== undefined ? fmtPct(live) : context.window === null ? '?' : fmtPct(context.current_pct)
+  const fill = live !== undefined ? fmtPct(live) : context.window === null ? '—' : fmtPct(context.current_pct)
   const sub = context.window === null ? (context.window_note ?? 'window unknown') : `peak ${fmtPct(context.peak_pct)} of ${fmtCompact(context.window)}`
   out.push({ label: 'Context', value: fill, sub })
   return out
@@ -169,7 +173,7 @@ export function KpiRow({ els, snap, usage, columns, summary = false }: { els: El
       <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
         {items.map(k => (
           <Box flexDirection="row" gap={1}>
-            <Text dimColor>{k.label === 'Cache Efficiency' ? 'Cache' : k.label === 'Wall clock' ? 'Elapsed' : k.label}</Text>
+            <Text dimColor>{k.label}</Text>
             <Text weight="semibold">{k.value}</Text>
           </Box>
         ))}
@@ -212,13 +216,12 @@ export function PaneMetrics({ els, snap, usage, columns, compact = false }: {
 }): RenderElement {
   const { Box, Text } = els
   const metrics = kpis(snap, usage)
-  const cacheLabel = metrics.some(k => k.label === 'Cache Efficiency') ? 'Cache Efficiency' : 'Cache read'
-  const named = (label: string): Kpi => metrics.find(k => k.label === label) ?? { label, value: '?' }
-  const order = compact ? ['Steps', 'Tools', 'Context', 'Cost'] : ['Steps', 'Tools', 'Tokens', 'Cost', 'Context', cacheLabel, 'Agents', 'Wall clock']
+  const cacheLabel = metrics.some(k => k.label === 'Cache efficiency') ? 'Cache efficiency' : 'Cache read'
+  const named = (label: string): Kpi => metrics.find(k => k.label === label) ?? { label, value: '—' }
+  const order = compact ? ['Steps', 'Tools', 'Context', 'Cost'] : ['Steps', 'Tools', 'Tokens', 'Cost', 'Context', cacheLabel, 'Agents', 'Elapsed']
   const items = order.filter(label => label !== 'Cost' || usage?.cost).map(label => {
     const k = named(label)
-    if (label === 'Cache Efficiency') return { label: 'Cache', value: k.value }
-    return { label: label === 'Wall clock' ? 'Elapsed' : label, value: k.value }
+    return label === 'Cache efficiency' && columns < 50 ? { label: 'Cache', value: k.value } : k
   })
   const width = Math.max(1, Math.floor(columns))
   const labelWidth = Math.max(7, ...items.map(k => k.label.length))
@@ -245,7 +248,7 @@ export function PaneMetrics({ els, snap, usage, columns, compact = false }: {
         ))}
       </Box>
       {compact ? (
-        <Text dimColor wrap="wrap">{`Tokens ${named('Tokens').value} · ${cacheLabel === 'Cache read' ? cacheLabel : 'Cache'} ${named(cacheLabel).value} · Agents ${named('Agents').value} · Elapsed ${named('Wall clock').value}`}</Text>
+        <Text dimColor wrap="wrap">{`Tokens ${named('Tokens').value} · ${cacheLabel} ${named(cacheLabel).value} · Agents ${named('Agents').value} · Elapsed ${named('Elapsed').value}`}</Text>
       ) : (
         <Text dimColor wrap="wrap">{`${prompts} · ${compactions} · ${fmtPct(snap.tools.success_rate)} tool success · p95 ${fmtSecs(snap.timing.p95_step_s)}`}</Text>
       )}
@@ -270,7 +273,7 @@ export function PaneTrends({ els, snap, columns }: { els: Els; snap: Snapshot; c
   ].map(trend => {
     let max: number | null = null
     for (const v of trend.values) if (v !== null && Number.isFinite(v)) max = Math.max(max ?? 0, v)
-    return { ...trend, max, summary: max === null ? 'n/a' : `max ${trend.format(max)}` }
+    return { ...trend, max, summary: max === null ? '—' : `max ${trend.format(max)}` }
   })
   const labelWidth = Math.max(...trends.map(t => t.label.length))
   const statWidth = Math.max(...trends.map(t => t.summary.length))

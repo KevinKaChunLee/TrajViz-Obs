@@ -10,7 +10,7 @@ import type { CommandResult } from '../rpc.js'
 import { SUBCOMMANDS } from '../shared/args.js'
 import { telemetryAgentVersion } from '../shared/telemetry-version.js'
 import { commandUsageOutcome, createUsageReporter, type UsageOutcome } from '../telemetry.js'
-import { duration, failures, percent } from '../tui-model.js'
+import { duration, failures, metricName, percent } from '../tui-model.js'
 import type { Issue } from '../types.js'
 import { usageFeature } from '../usage-features.js'
 import { readHistory } from './collect.js'
@@ -18,12 +18,14 @@ import { readHistory } from './collect.js'
 const template = 'TrajViz Obs $ARGUMENTS'
 const help = [
   'TrajViz Obs · OpenCode 1 Desktop',
+  'Start here:',
   '- /obs for session health, metrics and top issues',
-  '- /obs issue_export to save issues.json and show its location',
+  '- /obs issue_export to list issue IDs and save issues.json',
   '- /obs dashboard to open the local dashboard',
   '- /obs dashboard stop to close it',
   '- /obs telemetry for queue and delivery status',
-  '- /obs enable_telemetry or /obs disable_telemetry to manage usage reporting',
+  '- /obs enable_telemetry to start usage reporting',
+  '- /obs disable_telemetry to stop usage reporting',
   'Use the OpenCode terminal for other commands.',
 ].join('\n')
 const commands = new Set(['', 'overview', 'help', 'issue_export', 'dashboard', 'dashboard stop', 'telemetry', 'enable_telemetry', 'disable_telemetry'])
@@ -100,8 +102,39 @@ function exportLocation(backend: Backend, file: string) {
   return 'Saved issues.json at `' + base + '/trajviz-obs/opencode1/' + relative + '`'
 }
 
+// This adapter sends its reply through chat. Use only fixed category names
+// and integers, never the local preview, prompt excerpts or raw export text.
+const categories = new Map([
+  ['fruitless', 'Searches without matches'], ['repeated_search', 'Repeated empty search'],
+  ['bash_read', 'Shell used to read files'], ['oversized_output', 'Oversized tool output'],
+  ['redundant_reread', 'Repeated file read'], ['blind_retry', 'Repeated failed call'],
+  ['stalled_plan', 'Stalled plan item'], ['plan_resets', 'Plan resets'],
+  ['edit_thrash', 'Repeated edits to the same file'], ['user_repeat', 'Repeated user request'],
+  ['unvalidated_writes', 'Changes without visible validation'], ['compaction_grew', 'Context grew after compaction'],
+  ['compaction_premature', 'Early context compaction'], ['compaction_thin_read', 'Limited context after compaction'],
+  ['bottleneck_idle', 'Idle or queue delay'], ['bottleneck_tool', 'Slow tool execution'],
+  ['bottleneck_context', 'Slow prompt processing'], ['bottleneck_inference', 'Slow model response'],
+  ['system_error', 'System tool error'], ['cascade', 'Failure chain'],
+  ['recovered_error', 'Error with an observed recovery'], ['tool_errors', 'Tool error'],
+])
+function exportIndex(data: unknown) {
+  const { index } = record(data)
+  if (!Array.isArray(index)) return []
+  const lines: string[] = []
+  for (const item of index) {
+    const { id, category, step, auto_fix } = record(item)
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) continue
+    const name = categories.get(typeof category === 'string' ? category : '') ?? 'Workflow issue'
+    const where = typeof step === 'number' && Number.isSafeInteger(step) && step >= 0 ? ` · step ${step}` : ''
+    lines.push(`#${id} ${name}${where}${auto_fix === true ? ' [auto-fix in OpenCode 2]' : ''}`)
+  }
+  return lines
+}
+
 function display(result: CommandResult, args: string, backend: Backend) {
-  if (args === 'issue_export') return 'TrajViz Obs · ' + (result.path ? exportLocation(backend, result.path) : 'Complete an assistant response first.')
+  if (args === 'issue_export') return 'TrajViz Obs · ' + (result.path
+    ? [exportLocation(backend, result.path), ...exportIndex(result.data)].join('\n')
+    : 'Complete an assistant response first.')
   if (args === 'dashboard stop') return 'TrajViz Obs · ' + result.text
   // deliveryStatusText only renders known states, counts and UTC timestamps.
   if (args.endsWith('telemetry')) return 'TrajViz Obs · ' + result.text.replaceAll('\n', '\n- ')
@@ -116,13 +149,13 @@ function display(result: CommandResult, args: string, backend: Backend) {
   if (!snap || snap.empty) return 'TrajViz Obs · Complete an assistant response first, then run /obs.'
   const health = (snap.health ?? [])
     .filter(row => ['Cache Efficiency', 'Tool Success', 'Throughput', 'Errors'].includes(row.metric))
-    .map(row => '- ' + row.metric + ' · ' + healthRowLabel(snap, row))
+    .map(row => '- ' + metricName(row.metric) + ' · ' + healthRowLabel(snap, row))
   const issues = snap.issues ?? []
   const count = snap.availability?.issues?.status === 'unavailable' ? 'unavailable' : snap.counts.issues ?? issues.length
   return [
     'TrajViz Obs · Session before this command', '',
     `- Steps ${snap.counts.assistant_steps} · Agents ${snap.counts.agents} · Tools ${snap.tools.calls} · ${failures(snap.tools.failed ?? null, snap.tools.unknown)}`,
-    `- Tokens ${snap.tokens.total?.toLocaleString('en-US') ?? 'unknown'} · Context ${percent(snap.context.current_pct)} · Elapsed ${duration(snap.timing.wall_clock_s)}`,
+    `- Tokens ${snap.tokens.total?.toLocaleString('en-US') ?? '—'} · Context ${percent(snap.context.current_pct)} · Elapsed ${duration(snap.timing.wall_clock_s)}`,
     '', health.length ? '**Health**' : 'Health · Unavailable', ...health,
     '', `**Issues ${count}**`,
     ...issues.slice(0, 3).map((issue, index) => `${index + 1}. ${issueLabel(issue)}`),

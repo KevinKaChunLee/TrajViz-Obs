@@ -1,3 +1,5 @@
+import { fmtSecs as duration, fmtTime, watchLabel } from './shared/display.js'
+export { duration, watchLabel }
 import type { EmptySnapshot, Snapshot } from './types.js'
 import { parseArgs, quoteArgument, tokenize } from './shared/args.js'
 
@@ -161,14 +163,11 @@ export function latestPhaseLabel(snapshot: Pick<Snapshot, 'phases'>): string | n
   return latest ? `Latest phase: ${safeText(latest.name)}` : null
 }
 
-export function duration(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return '—'
-  const s = Math.max(0, value)
-  if (s < 10) return `${s.toFixed(1)}s`
-  const rounded = Math.round(s)
-  if (rounded < 60) return `${rounded}s`
-  const m = Math.floor(rounded / 60)
-  return m < 60 ? `${m}m${String(rounded % 60).padStart(2, '0')}s` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`
+export const localTime = (stamp: string) => fmtTime(new Date(stamp))
+
+export function metricName(metric: string): string {
+  const text = safeText(metric).replaceAll('_', ' ')
+  return /^(cache efficiency|tool success)$/i.test(text) ? text[0]!.toUpperCase() + text.slice(1).toLowerCase() : text
 }
 
 /** Missing evidence cannot contribute a measured zero to a total or chart point. */
@@ -232,9 +231,9 @@ export function metrics(snap: Snapshot): { label: string; value: string; detail?
     { label: 'Tools', value: compact(snap.tools.calls), detail: toolOutcomes(snap) },
     { label: 'Tokens', value: compact(snap.tokens.total), detail: `${compact(snap.tokens.output)} output` },
     { label: 'Context', value: percent(snap.context.current_pct), detail: `peak ${percent(snap.context.peak_pct)} of ${compact(snap.context.window)}` },
-    { label: cacheHealth ? 'Cache efficiency' : 'Cache read', value: cacheHealth ? cacheHealth.status === 'unavailable' ? 'unavailable' : cacheHealth.label : cacheTotal && snap.tokens.cache_read !== null ? percent(snap.tokens.cache_read / cacheTotal * 100) : '—', detail: `${compact(snap.tokens.cache_write)} written` },
+    { label: cacheHealth ? 'Cache efficiency' : 'Cache read', value: cacheHealth ? cacheHealth.status === 'unavailable' || /^(?:unknown|n\/a|unavailable|\?)$/i.test(cacheHealth.label) ? '—' : cacheHealth.label : cacheTotal && snap.tokens.cache_read !== null ? percent(snap.tokens.cache_read / cacheTotal * 100) : '—', detail: `${compact(snap.tokens.cache_write)} written` },
     { label: 'Agents', value: compact(snap.counts.agents) },
-    { label: 'Elapsed', value: snap.timing.wall_clock_fmt ?? duration(snap.timing.wall_clock_s), detail: `p95 ${duration(snap.timing.p95_step_s)}` },
+    { label: 'Elapsed', value: duration(snap.timing.wall_clock_s), detail: `p95 ${duration(snap.timing.p95_step_s)}` },
     ...(snap.engine_usage?.cost && Number.isFinite(snap.engine_usage.cost.usd) ? [{ label: 'Cost', value: `$${snap.engine_usage.cost.usd.toFixed(2)}`, detail: 'reported by OpenCode' }] : []),
   ]
 }
@@ -356,7 +355,7 @@ export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number
       const tokenValues = snap.series.tokens.steps.map((_, i) => sumMeasured([snap.series.tokens.fresh[i], snap.series.tokens.cache_read[i], snap.series.tokens.cache_write[i], snap.series.tokens.output[i]]))
       const phase = latestPhaseLabel(snap)
       result = [
-        { title: 'Health', lines: [snap.health.map(row => `${row.metric.replaceAll('_', ' ')} ${row.status}`).join(' · ')] },
+        { title: 'Health', lines: [snap.health.map(row => `${metricName(row.metric)} ${row.status}`).join(' · ')] },
         { title: 'Top issues', lines: snap.issues.length ? [
           ...snap.issues.slice(0, 3).map((issue, index) => `${index + 1}. ${issue.title}`),
           ...((snap.counts.issues ?? snap.issues.length) > 3 ? [`${(snap.counts.issues ?? snap.issues.length) - 3} more`] : []),

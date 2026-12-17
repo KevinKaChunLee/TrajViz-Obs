@@ -370,7 +370,7 @@ def exercise_command_matrix(turn, output: Path, session_id: str) -> dict:
         (f'/obs --session "{saved}"', r'\b23 assistant steps\b'),
         ('/obs', OVERVIEW_PROVENANCE),
         ('/obs pane', r'obs pane (?:opened|is open but not drawn)'),
-        ('/obs watch off', r'watch off'), ('/obs watch on', r'watch on'),
+        ('/obs watch off', r'Watch: Off'), ('/obs watch on', r'Watch: On'),
         ('/obs statusline on', r'statusline on'), ('/obs statusline off', r'statusline off'),
         ('/obs pane close', r'obs pane closed'),
         (f'/obs schemas "{output / "schemas"}"', r'JSON Schemas of \d+ views'),

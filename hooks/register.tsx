@@ -11,6 +11,7 @@ import { onTurnComplete, resetStatusLine } from './lib/watch'
 import { readDashboards, readFlags, readLatest, readPaneTab, readSession, readSnapshotMember, resetRefreshLock, seedFlags } from './lib/state'
 import { commandFailure, dispatch } from './commands/index'
 import { cardColumns, renderCard, showsButtons } from './render/card'
+import { renderConfirmation } from './render/confirmation'
 import { paneUsage, renderPane, renderPaneFailure } from './render/pane'
 import { scheduleUpdateNotice, type UpdateNoticeTrigger } from './lib/update-notice'
 
@@ -124,7 +125,7 @@ export const register: Register = (on, options) => {
       if (e.presentation?.isColorless) colorless = true
       const parsed = parseArgs(e.args)
       void scheduleUpdateNotice($, updateNotice, { interactive: interactiveSession, personRequested, sub: parsed.sub })
-      return await dispatch($, { args: e.args, parsed, options, presentation: e.presentation, personRequested, interactiveTerminal })
+      return await dispatch($, { args: e.args, parsed, options, presentation: e.presentation, personRequested, interactiveTerminal, interactiveSession })
     } catch (error) {
       return { text: `obs: ${error instanceof Error ? error.message : String(error)}` }
     }
@@ -132,6 +133,8 @@ export const register: Register = (on, options) => {
 
   // The obs tool, answered here: the model's call never reaches a server.
   on('tool.call', { tool: 'mcp__trajviz-obs__obs' }, ($, e) => serveTool($, options, e))
+
+  on('ui.render', { component: 'Pane', requestId: /^obs-confirm-[0-9]+$/ }, ($, e) => renderConfirmation($, e))
 
   // The overview card: the text output row drawn from the snapshot its
   // provenance line names (never the latest). An error row carries no id,

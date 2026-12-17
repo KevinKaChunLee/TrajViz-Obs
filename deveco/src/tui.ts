@@ -84,14 +84,14 @@ export async function tui(api: TuiApi): Promise<void> {
   function checkDetails(result: LocalUpdateResult): string {
     const loaded = `Loaded Obs TUI version: ${manifest.version}.`
     if (result.plan) return [
-      loaded,
-      `Installed: ${result.plan.currentVersion} · ${result.plan.current}`,
-      `Available: ${result.plan.availableVersion} · ${result.plan.available}`,
+      ...(result.plan.currentVersion !== manifest.version ? [loaded] : []),
+      `Installed: ${result.plan.currentVersion} · ${result.plan.current.slice(0, 12)}`,
+      `Available: ${result.plan.availableVersion} · ${result.plan.available.slice(0, 12)}`,
       '',
       'Run /obs-update to review and apply the update.',
     ].join('\n')
     if (result.state === 'current' && result.installedVersion) return [
-      loaded,
+      ...(result.installedVersion !== manifest.version ? [loaded] : []),
       `Installed Obs version: ${result.installedVersion}.`,
       'The checkout is current.',
       ...(result.restartRequired ? ['Restart DevEco Code to load the rebuilt plugin.']

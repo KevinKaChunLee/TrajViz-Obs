@@ -442,6 +442,7 @@ test('bare interactive /obs records a pane action and explicit overview records 
 test('native pane controls record explicit actions using fixed features', async ($, on) => {
   const clock = mock.clock(on, { now: 1_700_000_000_000 })
   const world = host(on, { consent: '1', endpoint: ENDPOINT })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.panes', () => ({ value: [{ id: 'obs', title: 'obs', isShown: true, isFocused: true, isPlaced: true }] }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   await $.session.start({ cwd: '/workspace', surface: 'terminal', isInteractive: true })
@@ -462,6 +463,8 @@ test('native pane controls record explicit actions using fixed features', async 
 
     await ui.press({ key: 'watch' })
     expect((await world.call(4)).argv.slice(7, 11)).toEqual(['--feature', 'watch', '--outcome', 'success'])
+    await ui.press({ key: 'expand' })
+    expect((await world.call(5)).argv.slice(7, 11)).toEqual(['--feature', 'pane.expand', '--outcome', 'success'])
     expect(JSON.stringify(world.calls)).not.toContain(PRIVATE_VALUE)
   } finally {
     await ui.unmount()

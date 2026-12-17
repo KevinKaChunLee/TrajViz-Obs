@@ -55,6 +55,7 @@ export function validateArguments(args: string, parsed: Parsed = parseArgs(args)
     const invalidFix = autoFixError(args, flags)
     if (invalidFix) return invalidFix
   }
+  if (sub === 'help' && !passthrough.length && positional.length === 1 && positional[0] === 'label') return
   let invalid = passthrough.length > 0 || (NO_POSITIONALS.includes(sub) && positional.length > 0)
   if (sub === 'telemetry_destination') {
     const value = positional[0]

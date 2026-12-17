@@ -172,7 +172,7 @@ def _sparklines(rows: list[dict], group: str | None, fields: tuple[str, ...], *,
             present = [v for v in values if isinstance(v, int | float) and not isinstance(v, bool)]
             label = " ".join(part for part in (labels.get(name, name), "" if group and len(fields) == 1 else field)
                              if part)
-            lines.append((label, render_series(values), _num(max(present)) if present else "?"))
+            lines.append((label, render_series(values), _num(max(present, default=None))))
     page = lines[offset:offset + limit]
     width = max((len(label) for label, _, _ in page), default=0)
     steps = [row["step"] for row in rows if isinstance(row.get("step"), int)]

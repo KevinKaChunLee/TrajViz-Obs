@@ -37,6 +37,7 @@ test('native update confirmation keeps its actions visible while long server det
           await view.renderOnce();await view.flush()
           await Bun.sleep(2)
           if(!acceptLayer?.enabled()||!acceptLayer.commands.some(c=>c.bind==='y'))throw new Error('Missing Enter/y bindings')
+          if(!confirmationLayer.commands.some(c=>c.bind==='n'))throw new Error('Missing cancellation binding')
           acceptLayer.commands.find(c=>c.bind==='return').run(undefined,{eventType:'repeat',repeated:true})
           if(!confirmationLayer.enabled())throw new Error('Holding Enter triggered an update')
           const first=view.captureCharFrame(),body=view.renderer.root.getChildren()[0],scroll=body.getChildren().find(child=>child.type==='scrollbox'||typeof child.scrollTo==='function')
@@ -96,7 +97,7 @@ test('a mounted result owns navigation while its pane stays open and focused beh
       const flush=async()=>{await view.renderOnce();await view.flush()}
       await flush()
       const first=view.captureCharFrame()
-      if(!first.includes('Focused')||first.includes('tool_success')||!first.includes('tool success: 96%'))throw new Error(first)
+      if(!first.includes('Focused')||first.includes('tool_success')||!first.includes('Tool success: 96%'))throw new Error(first)
       await layers.flatMap(l=>l.commands).find(c=>c.id==='trajviz-obs.command').run('timeline --session /fixture.json')
       const modal=await testRender(renderDialog,options)
       try{

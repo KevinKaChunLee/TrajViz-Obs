@@ -1,7 +1,7 @@
 import { For, Show } from 'solid-js'
 import { DesktopCharts } from './gui-charts.js'
 import { agentFailureTone, comparisonTone, healthRowLabel, healthRowTone, metricTone } from './presentation.js'
-import { duration, failures, metrics, qualitySummary, quantity, safeText, sections } from './tui-model.js'
+import { duration, metricName, failures, metrics, qualitySummary, quantity, safeText, sections } from './tui-model.js'
 import type { EmptySnapshot, Snapshot } from './types.js'
 
 function Overview(props: { snapshot: Snapshot }) {
@@ -17,7 +17,7 @@ function Overview(props: { snapshot: Snapshot }) {
         <h3 class="obs-tone-info">Health</h3>
         <div class="obs-chips"><For each={props.snapshot.health}>{row =>
           <span class={`obs-chip obs-tone-${healthRowTone(props.snapshot, row)}`} title={safeText(row.detail)}>
-            {safeText(row.metric).replaceAll('_', ' ')}:{' '}
+            {metricName(row.metric)}:{' '}
             <Show when={healthRowTone(props.snapshot, row) !== 'neutral'}>{safeText(row.label)} · </Show>
             <span class="obs-chip-status">{healthRowLabel(props.snapshot, row)}</span>
           </span>

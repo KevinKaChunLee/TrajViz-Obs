@@ -300,7 +300,13 @@ export class LocalCheckoutUpdater {
         try { availableVersion = await this.remoteVersion(available, this.adapter, signal) } catch { /* Revision checks remain useful when version metadata is unavailable. */ }
       }
       abort(signal)
-      const header = `Local TrajViz Obs ${safe(state.version)} · ${safe(provenance.root)}\nmain → origin/main\nConfigured origin: ${safe(state.remote)}\nEffective origin: ${state.effectiveRemote}\nVersion: ${safe(state.version)} → ${safe(availableVersion)}\nInstalled: ${state.current}\nAvailable: ${available}`
+      const header = [
+        `Local TrajViz Obs · ${safe(provenance.root)}`,
+        `Configured origin: ${safe(state.remote)}`,
+        ...(state.effectiveRemote === state.remote ? [] : [`Effective origin: ${safe(state.effectiveRemote)}`]),
+        `Version: ${safe(state.version)}${state.version === availableVersion ? '' : ' → ' + safe(availableVersion)}`,
+        `main: ${state.current.slice(0, 12)}${available === state.current ? '' : ' → origin/main: ' + available.slice(0, 12)}`,
+      ].join('\n')
       if (available === state.current) {
         const receipt = this.paths(provenance).receipt
         let finishedAt: number | undefined, previousVersion: string | undefined

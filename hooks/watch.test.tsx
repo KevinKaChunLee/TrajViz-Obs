@@ -48,9 +48,9 @@ test('shouldRefresh: busy, too large, the debounce (and what is left of it), an 
 
 test('statusLine: the engine context, the tool calls and their success, the issues', () => {
   expect(statusLine(SNAPSHOT, USAGE)).toBe(LINE)
-  // Without the engine's figure, TrajViz's; one issue is singular; an unknown rate is `?`.
+  // Without the engine's figure, TrajViz's; one issue is singular; an unknown rate is `—`.
   const one = { ...SNAPSHOT, issues: SNAPSHOT.issues.slice(0, 1), tools: { ...SNAPSHOT.tools, calls: 49, success_rate: null } }
-  expect(statusLine(one, null)).toBe('ctx 71% · 49 tools ? · 1 issue')
+  expect(statusLine(one, null)).toBe('ctx 71% · 49 tools — · 1 issue')
   expect(statusLine({ ...SNAPSHOT, issues: [] }, { ...USAGE, context: { window: 1_000_000 } })).toBe('ctx 71% · 196 tools 96% · 0 issues')
   expect(statusLine({ ...SNAPSHOT, counts: { ...SNAPSHOT.counts, issues: 37 } }, USAGE)).toContain('37 issues')
 })
@@ -311,14 +311,14 @@ test('with the pane closed, watch alone runs nothing; watch off leaves an open p
   await turnEnds($, h)
   expect(h.ran).toEqual([])
   h.panes = [OBS_PANE]
-  expect(await obs($, 'watch off')).toBe('watch off')
+  expect(await obs($, 'watch off')).toBe('Watch: Off')
   await turnEnds($, h)
   expect(h.ran).toEqual([])
-  expect(await obs($, 'watch on')).toBe('watch on')
+  expect(await obs($, 'watch on')).toBe('Watch: On')
   await turnEnds($, h)
   expect(h.ran.map(r => r[3])).toEqual(['snapshot'])
   // No argument flips it; anything else is the usage line.
-  expect(await obs($, 'watch')).toBe('watch off')
+  expect(await obs($, 'watch')).toBe('Watch: Off')
   expect(await obs($, 'watch maybe')).toBe('Usage: /obs watch [on|off]')
 })
 

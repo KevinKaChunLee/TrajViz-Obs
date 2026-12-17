@@ -7,7 +7,7 @@
 import type { EngineInterface, PluginOptions, RenderElement, RenderInput, SessionUsage } from 'claude-code'
 import type { Snapshot } from '../../types'
 import { runSnapshotCommand } from '../lib/actions'
-import { fmtInt } from '../lib/format'
+import { fmtInt, fmtSecs } from '../lib/format'
 import {
   DimLine,
   Comparison,
@@ -102,7 +102,7 @@ export function renderCard($: EngineInterface, e: CardEvent, snap: Snapshot, opt
   const columns = Math.max(1, opts.columns - (surface === 'terminal' ? 6 : 0))
   const plotWidth = Math.floor((columns - 2 * SERIES_GAP) / 3)
   const series = full ? seriesOf({ els, surface, snap, columns: plotWidth, colorless }) : []
-  const bottlenecks = snap.bottlenecks.map(b => `step ${fmtInt(b.step)} ${b.duration_s.toFixed(1)}s (${b.title})`).join(' · ')
+  const bottlenecks = snap.bottlenecks.map(b => `step ${fmtInt(b.step)} ${fmtSecs(b.duration_s)} (${b.title})`).join(' · ')
   return (
     <Box flexDirection="column" gap={1}>
       <Text dimColor>{`${provenance(e.props.text)} · computed in ${fmtInt(snap.duration_ms)} ms`}</Text>

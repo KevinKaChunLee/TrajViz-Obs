@@ -4,6 +4,7 @@
 // declaration (validate follows `$` into one).
 import type { EngineInterface, ModelEffort, PluginOptions } from 'claude-code'
 import { fmtCompact, fmtInt } from './format'
+import { confirmAction } from '../render/confirmation'
 
 export type Feature = 'analyze' | 'fixes' | 'label'
 
@@ -85,8 +86,11 @@ export async function loadPrompts($: EngineInterface, plan: PromptPlan): Promise
 
 /** Whether the person lets `calls` model calls run (a dismissed ask, which rejects, is no). */
 export async function confirmCalls($: EngineInterface, calls: number): Promise<boolean> {
+  const question = `Run ${fmtInt(calls)} model calls?`
+  const answer = await confirmAction($, question, RUN)
+  if (answer !== undefined) return answer
   try {
-    return (await $.ui.ask(`Run ${fmtInt(calls)} model calls?`, [RUN, 'Cancel'])) === RUN
+    return (await $.ui.ask(question, [RUN, 'Cancel'])) === RUN
   } catch {
     return false
   }

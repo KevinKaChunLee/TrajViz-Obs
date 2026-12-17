@@ -2,8 +2,10 @@ import path from 'node:path'
 import { readFile, realpath, stat, mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { autoFix } from '../../shared/auto-fix.js'
+import { autoFix, autoFixApproval } from '../../shared/auto-fix.js'
+import { attributionText, doctorText, type AttributionDoc, type DoctorDoc } from '../../shared/diagnostics.js'
 import { autoFixArgs, parseArgs, flagValues, passArgs, valueArgv, dashboardPortValue } from '../../hooks/lib/args.js'
+import { fmtTime, watchLabel } from '../../hooks/lib/display.js'
 import { validateArguments, isDashboardPortCommand, pageArguments, parseExtras } from '../../shared/command-args.js'
 import { atomicFile } from '../../opencode/src/runtime.js'
 import { Backend } from './backend.js'
@@ -17,42 +19,90 @@ import { promptExplorerArgs } from '../../shared/prompt-capture.js'
 
 export type CommandResult = Result & Pick<UpdateResult, 'reload' | 'applyUpdate'> & { snapshot?: Snapshot | EmptySnapshot; pane?: boolean; url?: string; dashboardSessionID?: string }
 export type Actions = { watch(value?: boolean): boolean; statusline(value?: boolean): boolean; closePane(): void; progress(text: string): void; confirm?: ModelConfirmation; update?(check: boolean, signal: AbortSignal): Promise<CommandResult> }
-export const HELP = `/obs [command] [options] · TrajViz for Pi
-Diagnostics run locally. Session commands accept --session <id|prefix|path>.
+export const HELP = `TrajViz for Pi
 
-Look
-  /obs · compact live overview    pane | pane close · interactive seven-tab overlay
-  issues | health | patterns | agents | context | timeline · diagnostic views
-  view [ID] [key=value] [--limit 1–500] [--offset N] [--json] · all 37 views
-  brief    attribution [--reference-root DIR] [--agent A] [--instance I]
+Start here:
+  /obs                            Compact live overview
+  /obs pane                       Open the seven-tab overlay
+  /obs dashboard                  Open the local browser dashboard
+  /obs help label                 Show all labeling options
+
+Inspect a session
+  /obs overview                   Show the current summary
+  /obs pane close                 Close the overlay
+  /obs issues                     Findings and suggested fixes
+  /obs health                     Health indicators
+  /obs patterns                   Message hotspots
+  /obs agents                     Agent activity
+  /obs context                    Context pressure
+  /obs timeline                   Steps in order
+  /obs view [ID] [key=value]      Browse all 37 views
+  /obs brief                      Short diagnostic summary
+  /obs attribution [--reference-root DIR] [--agent A] [--instance I]
+  /obs sessions [1–500]           Saved Pi sessions in this project
+Session commands accept --session <id|prefix|path>.
+Add --session-id ID to select a session in an imported capture.
+Views accept --limit 1–500, --offset N and --json.
 
 Browser and exports
-  dashboard [--port N] [--dark] [--inline-plotly] | dashboard stop
-  dashboard --html PATH · standalone HTML
-  dashboard port [auto|default|N] · save a port during the session
-  issue_export [-o FILE.json] · dashboard findings and suggestions    auto_fix [--issue N] · preview one isolated fix
-  json [-o DIR] [--view ID] [--views-only]    bundle [-o PATH]    schemas [DIR]
-  converge [--data-root DIR] [--port N] | converge stop
-  compare <session|path>    scorecard <b> [<c>...]    labels <sidecar> [<other>]
-  converge-cli [--] <arguments>    collect pi [output-file|-] [--session ID|PATH]
-  collect <cursor|codearts> ...
+  /obs dashboard [--port N] [--dark] [--inline-plotly]
+  /obs dashboard stop
+  /obs dashboard --html PATH      Save standalone HTML
+  /obs dashboard port [auto|default|N]
+  /obs issue_export [-o FILE.json]  List issue IDs and save suggestions
+  /obs auto_fix [--issue N]       Preview one fix in a separate worktree
+  /obs auto_fix --issue N --apply TOKEN   Apply a reviewed preview
+  /obs json [-o DIR] [--view ID] [--views-only]
+  /obs bundle [-o PATH]
+  /obs schemas [DIR]
+  /obs collect pi [output-file|-] [--session ID|PATH]
+  /obs collect <cursor|codearts> ...
 
-AI · uses your selected Pi model, with a call preview
-  analyze [question]    fixes [--limit N]    label [--max-steps N] [--assistant-only]
-  label options: -o PATH --model provider/id --taxonomy PATH --max-content-chars N
-    --max-tokens N --temperature N --delay SEC --user-phase TAG --user-action TAG
-  More than four calls require confirmation. Escape cancels a running command.
+Compare
+  /obs converge [--data-root DIR] [--port N]
+  /obs converge stop
+  /obs compare <session|path> [--anchor-patch P] [--fuzzy-commands] [--reverse]
+  /obs scorecard <b> [<c>...] [--fuzzy-commands] [--labels a,b] [--no-self]
+  /obs labels <sidecar> [<other>]
+  /obs converge-cli [--] <arguments>
+
+Models
+  /obs analyze [question]
+  /obs fixes [--limit N]
+  /obs label [--max-steps N]
+More than four model calls require confirmation.
 
 Setup and preferences
-  setup [--extras all|none|charts,app] [--source S]    doctor    sessions [1–500]
-  update [--check] · update a Pi-managed Git install or review a clean local main checkout
-  watch [on|off]    statusline [on|off]    cancel
-  enable_telemetry | disable_telemetry    telemetry
-  telemetry_destination [URL [--use-launch-token] | default]
-  help
+  /obs setup [--extras all|none|charts,app] [--source S]
+  /obs doctor                     Check setup
+  /obs update --check             Check the installed revision
+  /obs update                     Update this installation
+  /obs watch [on|off]             Refresh after turns
+  /obs statusline [on|off]        Show the footer summary
+  /obs cancel                     Cancel the running command
+  /obs enable_telemetry
+  /obs disable_telemetry
+  /obs telemetry                  Check delivery
+  /obs telemetry_destination [URL [--use-launch-token] | default]
+  /obs help
 
-The overlay supports 1–7 tabs, arrows, scrolling, r refresh, d dashboard, w watch, Esc close.
-Pi subagent extensions have no universal session relationship format; nested tool evidence is retained.`
+Pane keys · 1–7 tabs, r refresh, w watch, d dashboard, f focus, x close`
+
+const LABEL_HELP = `/obs label [options]
+  --max-steps N         Limit the number of steps
+  --assistant-only      Skip user turns
+  --session ID|PATH     Select a session
+  --session-id ID       Choose a session inside an imported capture
+  -o, --out PATH        Save labels to a file
+  --model provider/id   Choose a model, or use session
+  --taxonomy PATH       Use a custom taxonomy
+  --user-phase TAG      Set the phase for user turns
+  --user-action TAG     Set the action for user turns
+  --max-content-chars N Limit characters per step
+  --max-tokens N        Limit tokens per answer
+  --temperature N       Set sampling temperature
+  --delay SEC           Pause between calls
+More than four model calls require confirmation.`
 const TABS: Record<string, string> = { issues: 'issues', health: 'health', patterns: 'hotspots', agents: 'agents', context: 'context_pressure', timeline: 'workflow' }
 const asFlag = (value: string | true | undefined) => typeof value === 'string' ? value : undefined
 const pretty = (value: unknown) => JSON.stringify(value, null, 2)
@@ -73,7 +123,7 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
   if (sub !== 'analyze') await protectNativeOutput(ctx, sub === 'collect' && output === '-' ? [] : [flags.o, flags.out, flags.html])
   const source = () => backend.source(ctx, selector, signal, captured)
   const run = (argv: string[], timeout = 600_000) => backend.runtime.run<Record<string, unknown>>(argv, signal, timeout)
-  if (sub === 'help') return { text: HELP }
+  if (sub === 'help') return { text: positional[0] === 'label' ? LABEL_HELP : HELP }
   if (sub === 'telemetry') return { text: await usage.control('status', signal) }
   if (sub === 'telemetry_destination') return { text: await usage.control('destination', signal, positional[0], flags['use-launch-token'] === true) }
   if (sub === 'enable_telemetry' || sub === 'disable_telemetry') return { text: await usage.control(sub === 'enable_telemetry' ? 'on' : 'off', signal) }
@@ -81,7 +131,7 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
   if (sub === 'report') return rejected('Use /obs dashboard, or /obs dashboard --html PATH for an offline copy.')
   if (sub === 'watch' || sub === 'statusline') {
     const value = positional[0] === undefined ? undefined : positional[0] === 'on'
-    return { text: `${sub} ${actions[sub](value) ? 'on' : 'off'}.` }
+    return { text: sub === 'watch' ? watchLabel(actions.watch(value)) : `Status line: ${actions.statusline(value) ? 'On' : 'Off'}` }
   }
   if (sub === 'cancel') return { text: 'No other obs command is running.' }
   if (sub === 'pane' && positional[0] === 'close') { actions.closePane(); return { text: 'Obs pane closed.' } }
@@ -99,7 +149,14 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
       return written(await run(['capture-sessions', '--transcript', imported.transcript, '--limit', String(count)]))
     }
     const rows = (await backend.sessions(ctx, signal)).slice(0, count)
-    return { text: rows.length ? ['Pi sessions, newest first:', ...rows.map(row => `${row.id === ctx.sessionManager.getSessionId() ? '* ' : '  '}${row.id} · ${row.name ?? row.firstMessage ?? 'Untitled'}`)].join('\n') : 'No saved Pi sessions for this project.', data: rows }
+    const lines = rows.map(row => {
+      const stamp = row.modified ? fmtTime(row.modified, true) : '—'
+      const name = (row.name || row.firstMessage || '').replace(/\s+/g, ' ').trim() || 'Untitled'
+      const title = name.length > 100 ? name.slice(0, 99) + '…' : name
+      const messages = `${row.messageCount ?? '—'} message${row.messageCount === 1 ? '' : 's'}`
+      return `${row.id === ctx.sessionManager.getSessionId() ? '* ' : '  '}${row.id} · ${title}\n    ${stamp} · ${messages}`
+    })
+    return { text: lines.length ? ['Pi sessions, newest first:', ...lines].join('\n') : 'No saved Pi sessions for this project.', data: rows }
   }
   if (sub === 'view' || TABS[sub]) {
     const page = pageArguments(flags)
@@ -115,14 +172,28 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
     return { text: `${view.view.title} · ${view.rows_total} rows\n${view.notice ?? ''}\n${view.inline.data === undefined ? view.inline.table ?? view.inline.series ?? '' : pretty(view.inline.data)}\nFull view: ${view.path}`, data: doc, path: view.path }
   }
   if (sub === 'auto_fix') {
-    if (flags.apply && (!ctx.sessionManager.getSessionFile() || !ctx.isIdle() || ctx.hasPendingMessages())) {
-      return rejected('Auto-fix needs a saved, idle Pi session.')
-    }
+    const file = ctx.sessionManager.getSessionFile()
+    const ready = () => file && file === ctx.sessionManager.getSessionFile() && ctx.isIdle() && !ctx.hasPendingMessages()
+    if (flags.apply && !ready()) return rejected('Auto-fix needs a saved, idle Pi session.')
     const selected = await source()
-    const argv = [sub, ...selected.argv, '--host', 'pi', '--current-id', selected.sessionID, ...autoFixArgs(flags)]
-    return written(await autoFix(argv,
+    const base = [sub, ...selected.argv, '--host', 'pi', '--current-id', selected.sessionID]
+    const execute = (options: typeof flags) => autoFix([...base, ...autoFixArgs(options)],
       (args, operation = signal) => backend.runtime.run<Record<string, unknown>>(args, operation, 600_000),
-      (directory, retain) => backend.forkForFix(ctx, selected, directory, retain, signal)))
+      (directory, retain) => backend.forkForFix(ctx, selected, directory, retain, signal))
+    const doc = await execute(flags)
+    const approval = !flags.apply && autoFixApproval(doc, flags.issue)
+    if (!approval) return written(doc)
+    if (!ready()) return { text: `${approval.preview}\nRun /obs auto_fix again in a saved, idle Pi session to apply this fix.` }
+    if (!ctx.hasUI || !actions.confirm) return written(doc)
+    signal.throwIfAborted()
+    const accepted = await actions.confirm('Apply fix', approval.preview, signal)
+    signal.throwIfAborted()
+    if (!accepted) return { text: 'Auto-fix cancelled. No changes made.', outcome: 'cancelled' }
+    // The immutable preview capture stays pinned until the host finishes the fork.
+    if (!ready() || selected.sessionID !== ctx.sessionManager.getSessionId() || selected.leafID !== ctx.sessionManager.getLeafId()) {
+      return rejected('The Pi session is busy or changed. Wait for it to finish and preview the fix again.')
+    }
+    return written(await execute(approval.flags))
   }
   if (sub === 'json' || sub === 'bundle' || sub === 'issue_export') {
     const selected = await source(), argv = [sub, ...selected.argv]
@@ -187,7 +258,7 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
     const selected = await source(), argv = [sub, ...selected.argv]
     for (const flag of ['reference-root', 'agent', 'instance']) if (typeof flags[flag] === 'string') argv.push(...valueArgv(flag, flags[flag]))
     const doc = await run(argv)
-    if (sub === 'attribution' && !doc.available && doc.mode !== 'trajectory_only') return { text: String(doc.reason ?? 'Attribution evidence is unavailable.'), data: doc }
+    if (sub === 'attribution') return { text: attributionText(doc as AttributionDoc), data: doc }
     const result = written(doc)
     result.text = result.text.replace(/\bdecaf(?:[-_]attribution)?\b/gi, 'attribution')
     return result
@@ -224,6 +295,9 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
     const env = await backend.runtime.setup(extras, source, signal)
     return { text: `TrajViz ready: ${env.python}\nSource: ${env.source}\nExtras: ${env.extras.join(', ')}` }
   }
-  if (sub === 'doctor') return { text: `Obs doctor\n${pretty(await run(['doctor', '--cwd', ctx.cwd]))}\nPi native extension · model mode: ${backend.options.llm ?? 'session'}` }
+  if (sub === 'doctor') {
+    const doc = await run(['doctor', '--cwd', ctx.cwd])
+    return { text: doctorText(doc as DoctorDoc, { host: 'Pi', llmMode: backend.options.llm ?? 'session' }), data: doc }
+  }
   return rejected('Unknown command. Run /obs help.')
 }

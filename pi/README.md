@@ -55,27 +55,29 @@ To remove the Git installation, run `pi remove git:github.com/rshu/TrajViz-Obs`;
 
 ## Use
 
-`/obs` shows a compact summary above the editor. `/obs pane` opens a scrollable overlay with **Overview, Tools, Issues, Patterns, Agents, Context, and Timeline**. It closes with **Esc**, leaving your conversation in place.
+`/obs` shows a compact summary above the editor. `/obs pane` opens a scrollable overlay with **Overview, Tools, Issues, Patterns, Agents, Context, and Timeline**.
 
 | Task | Command |
 | --- | --- |
 | Inspect diagnostics | `/obs issues`, `/obs agents`, `/obs context`, `/obs view` |
 | Inspect recorded workflow evidence | `/obs attribution` |
 | Open the browser dashboard | `/obs dashboard`; stop with `/obs dashboard stop` |
-| Save findings and suggestions | `/obs issue_export [-o review.json]` |
-| Preview an isolated fix | [`/obs auto_fix [--issue N]`](../README.md#review-and-fix-issues) in a saved, idle session |
+| Save findings and see numbered issues | `/obs issue_export [-o review.json]` marks eligible issues with `[auto-fix]`. |
+| Preview an isolated fix | [`/obs auto_fix [--issue N]`](../README.md#review-and-fix-issues) works even with uncommitted changes. |
 | Check the fix | Repeat the same prompt in the fork. The overview, dashboard and issue export compare the two turns automatically. |
 | Export data | `/obs json`, `/obs bundle`, `/obs collect pi session.jsonl` |
 | Save offline HTML | `/obs dashboard --html session.html` |
 | Compare sessions | `/obs compare <id-or-path>`, `/obs converge` |
 | Ask for analysis or fixes | `/obs analyze [question]`, `/obs fixes` |
-| Label steps | `/obs label --max-steps 20` |
+| Label steps | `/obs label --max-steps 20` or `/obs help label` for all options |
 | List this project's saved sessions | `/obs sessions 20` |
 | Check setup | `/obs doctor`, `/obs setup` |
 | Check or install plugin updates | `/obs update --check`, `/obs update` |
 | List every command and option | `/obs help` |
 
-The overlay supports **1–7** or **← →** to switch tabs, **↑ ↓ / Page Up / Page Down** to scroll, **r** to refresh, **d** to open the dashboard, and **w** to toggle watch. Escape cancels work while its progress panel is open; `/obs cancel` does the same through an RPC client. Once a plugin update starts applying, let it finish.
+In the pane, use **1–7** or **← →** to switch tabs, **↑ ↓** or **Page Up / Page Down** to scroll, **r** to refresh, **w** to toggle watch, **d** to open the dashboard, **f** to hide or restore the controls and **x** or **Esc** to close. During a command, **Esc** cancels work in the progress panel. RPC clients can use `/obs cancel`. Once a plugin update starts applying, let it finish.
+
+To apply a fix, start from a clean Git checkout and a saved, idle Pi session. Review the instruction in **Apply fix** and press **Enter** or **y** to approve, **Esc** or **n** to cancel. Pi forks the session and adds one instruction to `AGENTS.md` in a separate worktree under `~/.trajviz-obs/worktrees/`. Use the turn excerpt to find and repeat the full original prompt in the fork.
 
 Watch refreshes the widget and overlay after turns and tree navigation. `/obs watch off` stops automatic refreshes. `/obs statusline off` removes the footer summary. The browser dashboard loads the latest private capture when you press **Load** or reload its page; rerunning `/obs dashboard` also loads the latest capture.
 

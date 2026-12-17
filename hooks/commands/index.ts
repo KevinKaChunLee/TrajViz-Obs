@@ -22,6 +22,7 @@ export type CommandContext = {
   options: PluginOptions
   presentation?: CommandPresentation
   personRequested?: boolean
+  interactiveSession?: boolean
   /** Only the interactive terminal permits plugin-origin native reloads. */
   interactiveTerminal?: boolean
   telemetry?: OutcomeTracker
@@ -51,7 +52,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   telemetry: [], telemetry_destination: ['use-launch-token'], enable_telemetry: [], disable_telemetry: [], help: [], update: ['check'],
 }
 
-const NO_POSITIONALS = ['overview', 'help', 'doctor', 'telemetry', 'enable_telemetry', 'disable_telemetry', 'setup', 'json', 'issue_export', 'auto_fix', 'bundle', 'fixes', 'label', 'attribution', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'update']
+const NO_POSITIONALS = ['overview', 'doctor', 'telemetry', 'enable_telemetry', 'disable_telemetry', 'setup', 'json', 'issue_export', 'auto_fix', 'bundle', 'fixes', 'label', 'attribution', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'update']
 const SESSION_COMMANDS = ['overview', 'pane', 'view', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'json', 'issue_export', 'bundle', 'dashboard', 'compare', 'scorecard', 'analyze', 'fixes', 'label', 'attribution', 'sessions']
 
 export async function dispatch($: EngineInterface, ctx: CommandContext): Promise<CommandRunResult> {
@@ -87,9 +88,10 @@ function argumentError(ctx: CommandContext): string | undefined {
   }
   let invalid = passthrough.length > 0 || (NO_POSITIONALS.includes(sub) && positional.length > 0)
   if (sub === 'pane') invalid ||= positional.length > 1 || (positional.length === 1 && positional[0] !== 'close')
+  if (sub === 'help') invalid ||= positional.length > 1 || (positional.length === 1 && positional[0] !== 'label')
   if (sub === 'schemas') invalid ||= positional.length > 1
   if (sub === 'view') invalid ||= positional.slice(1).some(p => !/^[^=]+=/.test(p))
-  if (invalid) return `Unexpected arguments for /obs ${sub}. /obs help lists the supported form.`
+  if (invalid) return `Unexpected arguments for /obs ${sub}. /obs help${sub === 'label' ? ' label' : ''} lists the supported form.`
   return undefined
 }
 
@@ -117,7 +119,7 @@ async function route($: EngineInterface, ctx: CommandContext): Promise<CommandRu
   if (allowed) {
     for (const [flag, value] of Object.entries(ctx.parsed.flags)) {
       if (flag !== 'session' && flag !== 'session-id' && !allowed.includes(flag)) {
-        return { text: markOutcome(ctx.telemetry, 'rejected', `Unknown option '--${flag}' for /obs ${sub}. /obs help lists the supported options.`) }
+        return { text: markOutcome(ctx.telemetry, 'rejected', `Unknown option '--${flag}' for /obs ${sub}. /obs help${sub === 'label' ? ' label' : ''} lists the supported options.`) }
       }
       if (BOOLEAN_FLAGS.includes(flag) && value !== true) return { text: markOutcome(ctx.telemetry, 'rejected', `--${flag} does not take a value.`) }
     }

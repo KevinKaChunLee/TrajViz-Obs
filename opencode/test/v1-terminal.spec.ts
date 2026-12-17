@@ -148,9 +148,9 @@ test('terminal command handling shares the session resolver, bridge and local pr
   expect(result.sessionID).toBe('ses_first')
   expect(commandUsageOutcome(result)).toBe('empty')
   expect(runtime.mock.calls[0]![0]).toContain('128000')
-  expect((await run('watch off')).text).toBe('watch off')
-  expect((await run('watch')).text).toBe('watch on')
-  expect((await run('watch')).text).toBe('watch off')
+  expect((await run('watch off')).text).toBe('Watch: Off')
+  expect((await run('watch')).text).toBe('Watch: On')
+  expect((await run('watch')).text).toBe('Watch: Off')
   expect((await run('statusline on')).text).toBe('statusline on')
   expect((await run('statusline')).text).toBe('statusline off')
   expect((await run('statusline')).text).toBe('statusline on')
@@ -250,7 +250,7 @@ test('update checks and declined plans never apply changes, confirmation uses on
   expect(confirm).not.toHaveBeenCalled()
   expect((await run('update')).text).toContain('cancelled')
   const detail = confirm.mock.calls[0]![1]
-  for (const item of [directory, plan.effectiveRemote, plan.available, '0.6.0 → 0.6.1', 'dashboards', 'rebuild', 'Restart']) {
+  for (const item of [directory, plan.effectiveRemote, plan.available.slice(0, 12), '0.6.0 → 0.6.1', 'dashboards', 'rebuild', 'Restart']) {
     expect(detail).toContain(item)
   }
   expect(detail.split('\n').length).toBeLessThanOrEqual(7)

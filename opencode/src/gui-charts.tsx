@@ -8,7 +8,7 @@ type Geometry = { width: number; height: number; left: number; right: number; to
 const colors = { fresh: 'var(--obs-info)', cache_read: 'var(--obs-success)', cache_write: 'var(--obs-warning)', output: 'var(--obs-agent)', unknown: 'var(--obs-neutral)' }
 const channelNames = { fresh: 'Fresh input', cache_read: 'Cache read', cache_write: 'Cache written', output: 'Output' }
 const channels = ['fresh', 'cache_read', 'cache_write', 'output'] as const
-const number = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? 'unknown'
+const number = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? '—'
   : Number.isInteger(value) ? value.toLocaleString() : value.toLocaleString(undefined, { maximumSignificantDigits: 15 })
 const axisNumber = (value: number) => Math.abs(value) >= 1000 ? compact(value) : value.toLocaleString(undefined, { maximumSignificantDigits: 4 })
 const range = (bin: { start: number; end: number; step: number | null }) => `${bin.start === bin.end ? `Step ${bin.start}` : `Steps ${bin.start}–${bin.end}`}${bin.step != null && bin.start !== bin.end ? ` · sample at step ${bin.step}` : ''}`
@@ -127,11 +127,11 @@ function Tools(props: { model: Model }) {
     description="Up to eight tools ranked by call count. Each bar includes every recorded call."
     legend={[{ label: 'Calls', color: colors.fresh },
       ...(rows().some(row => row.errors) ? [{ label: 'Observed failures', color: 'var(--obs-danger)' }] : []),
-      ...(rows().some(row => row.unknown !== 0 || row.errors === null) ? [{ label: '? Unknown outcomes', color: colors.unknown }] : [])]}
+      ...(rows().some(row => row.unknown !== 0 || row.errors === null) ? [{ label: '— Unknown outcomes', color: colors.unknown }] : [])]}
     empty={!rows().length ? 'No tool calls recorded.' : undefined}>{g => <For each={rows()}>{(row, index) => {
     const left = Math.min(106, g.width * .36), right = g.width - 46, plot = right - left, top = 12 + index() * 28
     const width = () => row.calls / maximum() * plot
-    return <g><title>{safeText(row.name)} · {number(row.calls)} {row.calls === 1 ? 'call' : 'calls'} · {number(row.errors)} observed {row.errors === 1 ? 'failure' : 'failures'} · {number(row.unknown)} unknown {row.unknown === 1 ? 'outcome' : 'outcomes'}</title><text x={left - 7} y={top + 11} text-anchor="end">{shorten(row.name, Math.max(6, Math.floor((left - 10) / 9)))}</text><rect x={left} y={top} width={width()} height={14} rx={2} fill={colors.fresh} /><Show when={row.errors !== null && row.errors > 0}><rect x={left} y={top} width={Math.min(row.calls, row.errors ?? 0) / maximum() * plot} height={14} rx={2} fill="var(--obs-danger)" /></Show><text x={right + 7} y={top + 11}>{compact(row.calls)}{row.unknown === null || row.unknown > 0 || row.errors === null ? ' ?' : ''}</text></g>
+    return <g><title>{safeText(row.name)} · {number(row.calls)} {row.calls === 1 ? 'call' : 'calls'} · {number(row.errors)} observed {row.errors === 1 ? 'failure' : 'failures'} · {number(row.unknown)} unknown {row.unknown === 1 ? 'outcome' : 'outcomes'}</title><text x={left - 7} y={top + 11} text-anchor="end">{shorten(row.name, Math.max(6, Math.floor((left - 10) / 9)))}</text><rect x={left} y={top} width={width()} height={14} rx={2} fill={colors.fresh} /><Show when={row.errors !== null && row.errors > 0}><rect x={left} y={top} width={Math.min(row.calls, row.errors ?? 0) / maximum() * plot} height={14} rx={2} fill="var(--obs-danger)" /></Show><text x={right + 7} y={top + 11}>{compact(row.calls)}{row.unknown === null || row.unknown > 0 || row.errors === null ? ' —' : ''}</text></g>
   }}</For>}</Frame>
 }
 

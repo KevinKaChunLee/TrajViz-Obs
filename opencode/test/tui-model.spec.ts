@@ -154,14 +154,15 @@ describe('native pane data', () => {
     expect(sections(snap, 1, 40, 'terminal')[0]?.lines).toEqual(['No calls'])
   })
 
-  test('elapsed uses TrajViz formatting and falls back for older snapshots', () => {
+  test('elapsed consistently formats seconds regardless of upstream labels', () => {
     const elapsed = (wall_clock_s: number | null, wall_clock_fmt?: string | null) =>
       metrics({ ...SNAPSHOT, timing: { ...SNAPSHOT.timing, wall_clock_s, wall_clock_fmt } }).find(row => row.label === 'Elapsed')
-    expect(elapsed(1_225_440, '14d 4h')).toEqual({ label: 'Elapsed', value: '14d 4h', detail: 'p95 31s' })
-    expect(elapsed(104.714, '1m 45s')?.value).toBe('1m 45s')
+    expect(elapsed(1_225_440, '14d 4h')).toEqual({ label: 'Elapsed', value: '14d04h', detail: 'p95 31s' })
+    expect(elapsed(104.714, '1m 45s')?.value).toBe('1m45s')
     expect(elapsed(104.714)?.value).toBe('1m45s')
     expect(elapsed(null, null)?.value).toBe('—')
-    expect(elapsed(0, '0s')?.value).toBe('0s')
+    expect(elapsed(0, '0s')?.value).toBe('0.0s')
+    expect(elapsed(245, '4m 5s')?.value).toBe('4m05s')
   })
 
   test('partial evidence keeps unknown tool outcomes separate from zero observed failures in every view', () => {
@@ -176,7 +177,7 @@ describe('native pane data', () => {
       expect(text).not.toMatch(/\b(?:null|undefined|NaN)\b/)
     }
     const overview = sections(PARTIAL_SNAPSHOT, 0, 80)
-    expect(overview.find(section => section.title === 'Health')?.lines.join('\n')).toContain('Tool Success unavailable')
+    expect(overview.find(section => section.title === 'Health')?.lines.join('\n')).toContain('Tool success unavailable')
     expect(overview.find(section => section.title === 'Data quality')?.lines.join('\n')).toContain('/obs view data_quality')
     expect(overview.find(section => section.title.startsWith('Trends'))?.lines[0]).toBe('Tokens/step ·▁·')
     expect(sections(PARTIAL_SNAPSHOT, 3, 32).some(section => section.lines.some(line => line.startsWith('Unavailable:')))).toBe(true)

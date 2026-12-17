@@ -110,7 +110,7 @@ test('disabled model tools preserve slash commands and initialize configured UI 
   expect(flags).toContainEqual({ watch: false, statusline: true, isInteractive: true, envReady: false })
   expect(dashboards).toContainEqual({ insight: null, converge: null })
   const result = await $.command.run({ command: 'obs', args: 'help', origin: { kind: 'composer' }, presentation: { columns: 80, isFullscreen: false } })
-  expect(result.text).toContain('Start here: /obs')
+  expect(result.text).toContain('Start here:\n  /obs ')
 })
 
 test('registered MCP output uses native strings for data, brief, view and validation errors', async ($, on) => {

@@ -135,6 +135,11 @@ test('cards and panes use the health cache efficiency rather than a differently 
   expect(await unknown.findAll({ type: 'Text', text: /^unavailable$/ })).toHaveLength(2)
   expect(await unknown.find({ type: 'Text', text: /^95%$/ })).toBeUndefined()
   await unknown.unmount()
+  health = [{ metric: 'Cache Efficiency', status: 'unknown', label: '?', detail: '' }]
+  const missing = await $.ui.mount({ ...pane(100), surface: 'terminal' })
+  expect(await missing.find({ type: 'Text', text: /^○ Cache efficiency —$/ })).toBeDefined()
+  expect(await missing.findAll({ type: 'Text', text: /^—$/ })).toHaveLength(2)
+  await missing.unmount()
   health = []
   const fallback = await $.ui.mount({ ...pane(100), surface: 'terminal' })
   expect(await fallback.findAll({ type: 'Text', text: /^Cache read$/ })).toHaveLength(2)
@@ -163,7 +168,7 @@ test('pane metrics keep fixed columns across pane widths and preserve every prim
   }
 })
 
-test('summary and pane show TrajViz wall-clock formatting alongside per-step timing', async ($, on) => {
+test('summary and pane show compact elapsed time alongside per-step timing', async ($, on) => {
   const snap = { ...SNAPSHOT, timing: { ...SNAPSHOT.timing, wall_clock_s: 1_225_440, wall_clock_fmt: '14d 4h' } }
   on('ui.render', { component: 'Pane', requestId: 'widgets-probe' }, ($, e) => {
     const els = $.ui.resolve(e)
@@ -174,7 +179,7 @@ test('summary and pane show TrajViz wall-clock formatting alongside per-step tim
     </Box>
   })
   const ui = await $.ui.mount({ ...pane(80), surface: 'terminal' })
-  expect(await ui.findAll({ type: 'Text', text: /^14d 4h$/ })).toHaveLength(2)
+  expect(await ui.findAll({ type: 'Text', text: /^14d04h$/ })).toHaveLength(2)
   expect(await ui.findAll({ type: 'Text', text: /p95 31s/ })).toHaveLength(2)
   await ui.unmount()
 })
@@ -217,9 +222,9 @@ test('pane trends align sparklines with explicit units at narrow and wide widths
   for (const surface of SURFACES) for (const columns of [40, 56, 80, 100]) {
     const ui = await $.ui.mount({ ...pane(columns), surface })
     const lines = await Promise.all(['tokens', 'durations', 'context'].map(key => ui.find({ key: `trend:${key}` }).then(treeText)))
-    expect(lines[0]).toMatch(/^Tokens\/step +[▁▂▃▄▅▆▇█·]+ +max 70$/)
-    expect(lines[1]).toMatch(/^Step time +[▁▂▃▄▅▆▇█·]+ +max 1m05s$/)
-    expect(lines[2]).toMatch(/^Context est\. +[▁▂▃▄▅▆▇█·]+ +max 50%$/)
+    expect(lines[0]).toMatch(/^Tokens\/step +[▁▂▃▄▅▆▇█—]+ +max 70$/)
+    expect(lines[1]).toMatch(/^Step time +[▁▂▃▄▅▆▇█—]+ +max 1m05s$/)
+    expect(lines[2]).toMatch(/^Context est\. +[▁▂▃▄▅▆▇█—]+ +max 50%$/)
     expect(new Set(lines.map(line => line.length)).size).toBe(1)
     for (const line of lines) expect(line.length).toBeLessThanOrEqual(columns)
     expect(await ui.find({ type: 'Text', text: 'Trends · earlier → later' })).toBeDefined()
@@ -238,7 +243,7 @@ test('pane trends distinguish unavailable samples from zero and unknown context 
   on('ui.render', { component: 'Pane', requestId: 'widgets-probe' }, ($, e) =>
     PaneTrends({ els: $.ui.resolve(e), snap, columns: e.props.bodyColumns }))
   let ui = await $.ui.mount({ ...pane(40), surface: 'terminal' })
-  for (const key of ['tokens', 'durations', 'context']) expect(treeText(await ui.find({ key: `trend:${key}` }))).toMatch(/n\/a$/)
+  for (const key of ['tokens', 'durations', 'context']) expect(treeText(await ui.find({ key: `trend:${key}` }))).toMatch(/—$/)
   expect(await ui.find({ type: 'Text', text: /max 0/ })).toBeUndefined()
   await ui.unmount()
   snap = { ...snap, series: { ...snap.series, tokens: { steps: [1], fresh: [0], cache_read: [0], cache_write: [0], output: [0] }, context: { turns: [1], occupancy: [500], compactions: [] } } }
@@ -249,10 +254,10 @@ test('pane trends distinguish unavailable samples from zero and unknown context 
 })
 
 test('missing measurements stay unknown while observed zeros remain visible', async ($, on) => {
-  expect(fmtInt(null)).toBe('?')
-  expect(fmtCompact(null)).toBe('?')
-  expect(fmtSecs(null)).toBe('?')
-  expect(fmtPct(null)).toBe('?')
+  expect(fmtInt(null)).toBe('—')
+  expect(fmtCompact(null)).toBe('—')
+  expect(fmtSecs(null)).toBe('—')
+  expect(fmtPct(null)).toBe('—')
   expect(fmtInt(0)).toBe('0')
   expect(sumMeasured([7, null, 0])).toBe(null)
   expect(sumMeasured([0, 0, 0])).toBe(0)
@@ -349,7 +354,7 @@ test('the widgets draw on every surface; Rasters only on the terminal', async ($
       expect(await ui.find({ key: 'tokens' })).toBeUndefined()
       expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
       // The same series as block-glyph text instead.
-      expect((await ui.findAll({ type: 'Text', text: /[▁▂▃▄▅▆▇█·]{20,}/ })).length).toBeGreaterThanOrEqual(2)
+      expect((await ui.findAll({ type: 'Text', text: /[▁▂▃▄▅▆▇█—]{20,}/ })).length).toBeGreaterThanOrEqual(2)
       expect(await ui.find({ type: 'Text', text: /^main\s+█/ })).toBeDefined()
     }
     // The stacked block's legend names each segment.
@@ -417,7 +422,7 @@ test('seriesOf draws the three series the card and the pane share, in order', as
       // A total line gets no per-segment legend.
       expect(await ui.find({ type: 'Text', text: /^■/ })).toBeUndefined()
       expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
-      const glyphs = await ui.findAll({ type: 'Text', text: /^[▁▂▃▄▅▆▇█·]{20,}$/ })
+      const glyphs = await ui.findAll({ type: 'Text', text: /^[▁▂▃▄▅▆▇█—]{20,}$/ })
       expect(glyphs).toHaveLength(3)
       expect(glyphs.map(g => g.props['color'])).toEqual(['success', 'warning', 'permission'])
     }
@@ -491,7 +496,7 @@ test('narrow diagnostic records use readable numeric units and preserve every fi
 
 test('the KPI tiles and the phase ribbon fit their columns at every breakpoint', async ($, on) => {
   on('ui.render', { component: 'Pane', requestId: 'widgets-probe' }, ($, e) => probe($.ui.resolve(e), e.surface, e.props.bodyColumns))
-  const labels = ['Steps', 'Agents', 'Tokens', 'Cache read', 'Tools', 'Wall clock', 'Cost', 'Context']
+  const labels = ['Steps', 'Agents', 'Tokens', 'Cache read', 'Tools', 'Elapsed', 'Cost', 'Context']
   for (const columns of [72, 80, 99, 100, 132, 200]) {
     const ui = await $.ui.mount({ ...pane(columns), surface: 'terminal' })
     const kpis = await ui.find({ key: 'kpis' })

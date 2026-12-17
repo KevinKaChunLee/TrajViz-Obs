@@ -46,6 +46,18 @@ async function fixture(initial: unknown, result: LocalUpdateResult = { state: 'a
     dialog: () => modal, confirmations: () => confirmations, calls: () => calls, status: (value: unknown) => { status = value }, applied }
 }
 
+test('the version check displays short revisions and preserves the full plan for approval', async () => {
+  const h = await fixture({})
+  h.run('obs-update-check')
+  await until(() => Boolean(h.dialog()))
+  const message = h.dialog()!.message
+  expect(message).toContain(plan.current.slice(0, 12))
+  expect(message).toContain(plan.available.slice(0, 12))
+  expect(message).not.toContain(plan.current)
+  expect(message).not.toContain(plan.available)
+  expect(h.applied).not.toHaveBeenCalled()
+})
+
 test('native updates fail closed for malformed primitive and array idle responses', async () => {
   for (const status of [undefined, null, true, false, 123, 0, 'idle', [], ['idle']]) {
     const h = await fixture(status)

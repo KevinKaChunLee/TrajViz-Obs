@@ -257,7 +257,7 @@ test('the pane draws the latest snapshot with its tabs, on terminal and desktop'
     expect((await ui.find({ key: 'tab:3' }))?.props['dimColor']).toBe(true)
     // The action row.
     expect((await ui.find({ key: 'refresh' }))?.props).toMatchObject({ hotkey: 'r' })
-    expect((await ui.find({ key: 'watch' }))?.props).toMatchObject({ hotkey: 'w', label: 'Watch on' })
+    expect((await ui.find({ key: 'watch' }))?.props).toMatchObject({ hotkey: 'w', label: 'Watch: On' })
     expect((await ui.find({ key: 'dashboard' }))?.props).toMatchObject({ hotkey: 'd' })
     // The overview uses aligned metrics and compact trends at every dock width.
     expect((await ui.find({ type: 'Text', text: /^● tool success 96% · ok$/ }))?.props['color']).toBe('success')
@@ -270,7 +270,7 @@ test('the pane draws the latest snapshot with its tabs, on terminal and desktop'
     for (const key of ['tokens', 'durations', 'context']) expect(await ui.find({ key: `trend:${key}` })).toBeDefined()
     expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
     // The footer exposes freshness and watch state without repeating the metrics above.
-    expect(await ui.find({ type: 'Text', text: /Updated .* · 311 steps · watch on/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /Updated .* · 311 steps · Watch: On/ })).toBeDefined()
     await ui.unmount()
   }
 })
@@ -343,7 +343,7 @@ test('partial captured evidence remains explicit across compact pane tabs', asyn
     await ui.unmount()
     ui = await openTab($, 7, columns)
     expect(await ui.find({ type: 'Text', text: /1 tool \(1 unknown\)/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /\? tok/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /— tok/ })).toBeDefined()
     await ui.unmount()
   }
   expect(JSON.stringify(PARTIAL_SNAPSHOT)).toBe(original)
@@ -380,7 +380,7 @@ test('the hotkeys switch tabs, and each tab draws its own rows', async ($, on) =
   expect(await ui.find({ type: 'Text', text: /Edit: hooks\/lib\/state\.ts/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /same file was edited 6 times/ })).toBeDefined()
   expect((await ui.find({ type: 'Text', text: /2. claude plugin validate failed/ }))?.props['color']).toBe('error')
-  expect(await ui.find({ type: 'Text', text: /step 231 184\.2s/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /step 231 3m04s/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^311$/ })).toBeUndefined()
   expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
   await ui.unmount()
@@ -441,7 +441,7 @@ test('unavailable health metrics remain unavailable rather than becoming good', 
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
   const ui = await $.ui.mount(pane('terminal', 80))
-  expect(await ui.find({ type: 'Text', text: '○ throughput N/A' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '○ throughput —' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '● throughput good' })).toBeUndefined()
   await ui.unmount()
 })
@@ -551,12 +551,12 @@ test('the action keys refresh, toggle watch, and run dashboard', async ($, on) =
   await ui.press({ key: 'watch' })
   await ui.unmount()
   ui = await $.ui.mount(pane('terminal', 80))
-  expect((await ui.find({ key: 'watch' }))?.props['label']).toBe('Watch off')
-  expect(await ui.find({ type: 'Text', text: /Updated .* · 350 steps · watch off$/ })).toBeDefined()
+  expect((await ui.find({ key: 'watch' }))?.props['label']).toBe('Watch: Off')
+  expect(await ui.find({ type: 'Text', text: /Updated .* · 350 steps · Watch: Off$/ })).toBeDefined()
   await ui.press({ key: 'watch' })
   await ui.unmount()
   ui = await $.ui.mount(pane('terminal', 80))
-  expect((await ui.find({ key: 'watch' }))?.props['label']).toBe('Watch on')
+  expect((await ui.find({ key: 'watch' }))?.props['label']).toBe('Watch: On')
   // `d` opens the full interactive dashboard.
   await ui.press({ key: 'dashboard' })
   expect(h.runs).toEqual(['dashboard'])
@@ -566,6 +566,26 @@ test('the action keys refresh, toggle watch, and run dashboard', async ($, on) =
   await ui.unmount()
   // The refresh's snapshot took id 2: the next `/obs` is 3.
   expect(await obs($, 'overview')).toMatch(/^obs snapshot 3 · /)
+})
+
+test('f expands and restores the focused live pane without taking a new snapshot', async ($, on) => {
+  const h = host(on, [SNAPSHOT])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($, 'pane', WIDE)
+  const event = pane('terminal', 56)
+  const dock = await $.ui.mount(event)
+  await dock.press({ key: 'tab:7' })
+  expect((await dock.find({ key: 'expand' }))?.props).toMatchObject({ hotkey: 'f', label: 'Expand' })
+  await dock.press({ key: 'expand' })
+  await dock.unmount()
+  const full = await $.ui.mount({ ...event, props: { ...event.props, placement: 'full', bodyColumns: 140 } })
+  expect((await full.find({ key: 'expand' }))?.props).toMatchObject({ hotkey: 'f', label: 'Restore' })
+  expect((await full.find({ key: 'tab:7' }))?.props['variant']).toBe('primary')
+  await full.press({ key: 'expand' })
+  await full.unmount()
+  expect(h.opens[1]).toEqual({ id: 'obs', title: 'obs', focus: true, placement: 'full' })
+  expect(h.opens[2]).toEqual(h.opens[0])
+  expect(h.snapshots).toBe(1)
 })
 
 test('a running dashboard is named beside its key', async ($, on) => {

@@ -1,5 +1,6 @@
 import type { Theme, ThemeColor } from '@earendil-works/pi-coding-agent'
 import { Key, isKeyRelease, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component } from '@earendil-works/pi-tui'
+import { fmtSecs as duration, fmtTime, watchLabel } from '../../hooks/lib/display.js'
 import type { EmptySnapshot, Snapshot } from './types.js'
 
 export const TABS = ['Overview', 'Tools', 'Issues', 'Patterns', 'Agents', 'Context', 'Timeline'] as const
@@ -67,7 +68,7 @@ export class FramedComponent implements Component {
 }
 
 /** Never let transcript content inject terminal control sequences into Pi. */
-const text = (value: unknown): string => stripTerminalSequences(String(value ?? '')
+export const safeText = (value: unknown): string => stripTerminalSequences(String(value ?? '')
   .replace(/(?:\u001b[PX^_]|[\u0090\u0098\u009e\u009f])[\s\S]*?(?:\u001b\\|\u009c|$)/g, ''))
   .replace(/\r\n?/g, '\n').replace(/\t/g, '  ')
   .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, '')
@@ -83,17 +84,9 @@ const compact = (value: number | null | undefined): string => {
   return `${v.toFixed(Math.abs(v) < 9.95 ? 1 : 0).replace(/\.0$/, '')}${units[unit]}`
 }
 const pct = (value: number | null | undefined): string => number(value) ? `${value.toFixed(value > 0 && value < 10 ? 1 : 0)}%` : '—'
-const duration = (value: number | null | undefined): string => {
-  if (!number(value)) return '—'
-  const seconds = Math.max(0, value)
-  if (seconds < 10) return `${seconds.toFixed(1)}s`
-  const rounded = Math.round(seconds)
-  if (rounded < 60) return `${rounded}s`
-  const minutes = Math.floor(rounded / 60)
-  return minutes < 60 ? `${minutes}m${String(rounded % 60).padStart(2, '0')}s` : `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, '0')}m`
-}
+export const quantity = (value: number | null, unit: string, plural = unit + 's') => `${compact(value)} ${value === 1 ? unit : plural}`
 const failures = (failed: number | null, unknown = 0): string => unknown > 0
-  ? `${compact(failed)} observed failures · ${compact(unknown)} unknown outcomes`
+  ? `${quantity(failed, 'observed failure')} · ${quantity(unknown, 'unknown outcome')}`
   : failed === null ? 'failures unknown' : `${compact(failed)} failed`
 const unavailable = (snap: Snapshot, key: string): boolean => snap.availability?.[key]?.status === 'unavailable'
 const color = (theme: Theme, name: ThemeColor, value: string): string => theme.fg(name, value)
@@ -112,17 +105,17 @@ export function sparkline(values: readonly (number | null | undefined)[], column
   const maximum = Math.max(0, ...bins.filter(number))
   const ascii = process.env.TERM === 'dumb'
   const blocks = ascii ? '_.,:;oO#' : '▁▂▃▄▅▆▇█'
-  return bins.map(value => value === null ? '?' : blocks[maximum ? Math.min(7, Math.floor(value / maximum * 7)) : 0]).join('')
+  return bins.map(value => value === null ? '—' : blocks[maximum ? Math.min(7, Math.floor(value / maximum * 7)) : 0]).join('')
 }
 
 class Lines {
   readonly lines: string[] = []
   constructor(readonly width: number, readonly theme: Theme) {}
   add(value: unknown, name: ThemeColor = 'text'): void {
-    for (const line of wrapTextWithAnsi(text(value), this.width)) this.lines.push(color(this.theme, name, truncateToWidth(line, this.width, '…')))
+    for (const line of wrapTextWithAnsi(safeText(value), this.width)) this.lines.push(color(this.theme, name, truncateToWidth(line, this.width, '…')))
   }
   clip(value: unknown, name: ThemeColor = 'text'): void {
-    this.lines.push(color(this.theme, name, truncateToWidth(text(value).replace(/\n/g, ' '), this.width, '…')))
+    this.lines.push(color(this.theme, name, truncateToWidth(safeText(value).replace(/\n/g, ' '), this.width, '…')))
   }
   heading(value: string): void {
     if (this.lines.length && this.lines[this.lines.length - 1] !== '') this.lines.push('')
@@ -133,7 +126,7 @@ class Lines {
 function metrics(snap: Snapshot, out: Lines, compactMode = false): void {
   const pairs = [
     ['Steps', compact(snap.counts.assistant_steps)], ['Tools', compact(snap.tools.calls)],
-    ['Tokens', compact(snap.tokens.total)], ['Elapsed', snap.timing.wall_clock_fmt ?? duration(snap.timing.wall_clock_s)],
+    ['Tokens', compact(snap.tokens.total)], ['Elapsed', duration(snap.timing.wall_clock_s)],
     ['Agents', compact(snap.counts.agents)], ['Context', pct(snap.context.current_pct)],
   ]
   if (number(snap.engine_usage?.cost?.usd)) pairs.push(['Cost', `${snap.engine_usage.cost.source === 'estimate' ? '~' : ''}$${snap.engine_usage.cost.usd.toFixed(2)}`])
@@ -146,23 +139,23 @@ function metrics(snap: Snapshot, out: Lines, compactMode = false): void {
     }).join('  ')
     out.lines.push(row.trimEnd())
   }
-  const detail = `${compact(snap.counts.prompts)} prompts · ${compact(snap.counts.compactions)} compactions · ${pct(snap.tools.success_rate)} tool success · p95 ${duration(snap.timing.p95_step_s)}`
+  const detail = `${quantity(snap.counts.prompts, 'prompt')} · ${quantity(snap.counts.compactions, 'compaction')} · ${pct(snap.tools.success_rate)} tool success · p95 ${duration(snap.timing.p95_step_s)}`
   if (compactMode) out.clip(detail, 'muted'); else out.add(detail, 'muted')
 }
 
 function quality(snap: Snapshot, out: Lines, compactMode = false): void {
   const notes: string[] = []
   if (Object.values(snap.tokens).some(value => value === null)) notes.push('usage incomplete')
-  if (snap.tools.unknown) notes.push(`${compact(snap.tools.unknown)} unknown tool outcomes`)
+  if (snap.tools.unknown) notes.push(quantity(snap.tools.unknown, 'unknown tool outcome'))
   else if (snap.tools.failed === null || snap.tools.calls > 0 && snap.tools.success_rate === null) notes.push('tool outcomes incomplete')
   const fields = Object.values(snap.data_quality?.fields ?? {})
   for (const status of ['unavailable', 'unknown', 'partial']) {
     const count = fields.filter(field => field.status === status).length
-    if (count) notes.push(`${count} fields ${status}`)
+    if (count) notes.push(`${quantity(count, 'field')} ${status}`)
   }
   if (notes.length) {
-    const line = `Data quality: ${notes.join(' · ')}. Unknown values use — / ?.`
-    if (compactMode) out.clip(line, 'warning'); else out.add(line, 'warning')
+    const line = `Data quality: ${notes.join(' · ')}`
+    if (compactMode) out.clip(line, 'warning'); else out.add(line + '. Unknown values use —.', 'warning')
   }
 }
 
@@ -194,14 +187,18 @@ function overview(snap: Snapshot, out: Lines, compactMode: boolean): void {
   quality(snap, out, compactMode)
   if (!compactMode && snap.health.length) {
     out.heading('Health')
-    for (const row of snap.health) out.add(`${row.metric.replaceAll('_', ' ')}: ${row.label} · ${row.detail}`, tone(row.status))
+    for (const row of snap.health) {
+      const metric = row.metric.replaceAll('_', ' ').toLowerCase()
+      const label = metric.charAt(0).toUpperCase() + metric.slice(1)
+      out.add(`${label}: ${row.label === '?' ? '—' : row.label} · ${row.detail}`, tone(row.status))
+    }
   }
   out.heading('Top issues')
   if (!snap.issues.length) out.add(unavailable(snap, 'issues') ? 'Issues unavailable: required evidence was not recorded.' : 'No observed issues.', 'muted')
   for (const [i, issue] of snap.issues.slice(0, compactMode ? 1 : 3).entries()) out.clip(`${i + 1}. ${issue.title}`, 'warning')
   const total = snap.counts.issues ?? snap.issues.length
   if (total) {
-    const line = `${compact(total)} issue${total === 1 ? '' : 's'} · ${compactMode ? '/obs pane' : 'press 3'} for evidence.`
+    const line = `${quantity(total, 'issue')} · ${compactMode ? '/obs pane' : 'press 3'} for evidence.`
     if (compactMode) out.clip(line, 'muted'); else out.add(line, 'muted')
   }
   if (!compactMode) {
@@ -221,10 +218,10 @@ export function renderOverview(snapshot: Snapshot | EmptySnapshot | undefined, w
     return out.lines
   }
   if (width < 30) {
-    out.clip(`${compact(snapshot.counts.assistant_steps)} steps · ${compact(snapshot.tools.calls)} tools`)
-    out.clip(`${compact(snapshot.tokens.total)} tokens · ctx ${pct(snapshot.context.current_pct)}`)
-    out.clip(`Elapsed ${snapshot.timing.wall_clock_fmt ?? duration(snapshot.timing.wall_clock_s)}`, 'muted')
-    out.clip(`${compact(snapshot.counts.issues ?? snapshot.issues.length)} issues · /obs pane`, snapshot.issues.length ? 'warning' : 'muted')
+    out.clip(`${quantity(snapshot.counts.assistant_steps, 'step')} · ${quantity(snapshot.tools.calls, 'tool')}`)
+    out.clip(`${quantity(snapshot.tokens.total, 'token')} · ctx ${pct(snapshot.context.current_pct)}`)
+    out.clip(`Elapsed ${duration(snapshot.timing.wall_clock_s)}`, 'muted')
+    out.clip(`${quantity(snapshot.counts.issues ?? snapshot.issues.length, 'issue')} · /obs pane`, snapshot.issues.length ? 'warning' : 'muted')
     return out.lines
   }
   overview(snapshot, out, true)
@@ -233,11 +230,11 @@ export function renderOverview(snapshot: Snapshot | EmptySnapshot | undefined, w
 
 function tools(snap: Snapshot, out: Lines): void {
   out.heading('Tool calls')
-  out.add(`${measured(snap.tools.calls)} calls · ${pct(snap.tools.success_rate)} success · ${failures(snap.tools.failed, snap.tools.unknown)}`)
+  out.add(`${quantity(snap.tools.calls, 'call')} · ${pct(snap.tools.success_rate)} success · ${failures(snap.tools.failed, snap.tools.unknown)}`)
   const maximum = Math.max(1, ...snap.tools.by_tool.map(row => row.calls))
   const barWidth = Math.max(1, Math.min(24, Math.floor(out.width / 3)))
   for (const row of snap.tools.by_tool) {
-    out.add(`${row.tool} · ${measured(row.calls)} calls${row.errors || row.errors === null || row.unknown ? ` · ${failures(row.errors, row.unknown)}` : ''}`)
+    out.add(`${row.tool} · ${quantity(row.calls, 'call')}${row.errors || row.errors === null || row.unknown ? ` · ${failures(row.errors, row.unknown)}` : ''}`)
     out.clip((process.env.TERM === 'dumb' ? '#' : '━').repeat(Math.max(row.calls > 0 ? 1 : 0, Math.round(row.calls / maximum * barWidth))), row.errors ? 'warning' : 'success')
   }
   if (!snap.tools.by_tool.length) out.add('No tool calls recorded.', 'muted')
@@ -245,11 +242,11 @@ function tools(snap: Snapshot, out: Lines): void {
   if (unavailable(snap, 'file_interactions')) out.add('Unavailable: tool inputs were not recorded.', 'muted')
   else {
     if (snap.availability?.file_interactions?.status === 'partial') out.add('Partial evidence: counts reflect recorded activity.', 'warning')
-    out.add(`${compact(snap.files.unique)} files · ${compact(snap.files.reads)} reads · ${compact(snap.files.writes)} writes · ${compact(snap.files.searches)} searches`)
-    for (const file of snap.files.top) out.add(`${file.file}: ${file.reads} reads · ${file.writes} writes`, 'muted')
+    out.add(`${quantity(snap.files.unique, 'file')} · ${quantity(snap.files.reads, 'read')} · ${quantity(snap.files.writes, 'write')} · ${quantity(snap.files.searches, 'search', 'searches')}`)
+    for (const file of snap.files.top) out.add(`${file.file}: ${quantity(file.reads, 'read')} · ${quantity(file.writes, 'write')}`, 'muted')
   }
   out.heading('Skills')
-  for (const skill of snap.skills) out.add(`${skill.skill} · ${measured(skill.calls)} calls`)
+  for (const skill of snap.skills) out.add(`${skill.skill} · ${quantity(skill.calls, 'call')}`)
   if (!snap.skills.length) out.add(unavailable(snap, 'skill_calls') ? 'Unavailable: tool inputs were not recorded.' : 'No skill calls recorded.', 'muted')
 }
 
@@ -264,7 +261,7 @@ function issues(snap: Snapshot, out: Lines): void {
     if (issue.why) out.add(`Suggestion: ${issue.why}`, 'success')
   }
   const omitted = (snap.counts.issues ?? snap.issues.length) - snap.issues.length
-  if (omitted > 0) out.add(`${omitted} more issues · open Dashboard for the complete list.`, 'muted')
+  if (omitted > 0) out.add(`${quantity(omitted, 'more issue')} · open Dashboard for the complete list.`, 'muted')
   out.heading('Bottlenecks')
   if (!snap.bottlenecks.length) out.add(unavailable(snap, 'bottlenecks') ? 'Unavailable: timing evidence is incomplete.' : 'No bottlenecks detected.', 'muted')
   for (const row of snap.bottlenecks) {
@@ -301,7 +298,7 @@ function agents(snap: Snapshot, out: Lines): void {
   if (!snap.agents.length) out.add('No agent activity recorded.', 'muted')
   for (const agent of snap.agents) {
     out.heading(`${agent.label}${agent.type ? ` (${agent.type})` : ''}`)
-    out.add(`${compact(agent.steps)} steps · ${compact(agent.tokens)} tokens · ${compact(agent.tool_calls)} tools · ${duration(agent.duration_s)}`)
+    out.add(`${quantity(agent.steps, 'step')} · ${quantity(agent.tokens, 'token')} · ${quantity(agent.tool_calls, 'tool')} · ${duration(agent.duration_s)}`)
     out.add(failures(agent.unknown_outcomes ? agent.observed_errors ?? agent.errors : agent.errors, agent.unknown_outcomes), agent.errors ? 'warning' : 'muted')
     if (number(agent.spawned_by_step)) out.add(`Spawned at step #${agent.spawned_by_step}`, 'accent')
     if (agent.description) out.add(agent.description, 'muted')
@@ -325,7 +322,7 @@ function context(snap: Snapshot, out: Lines): void {
   out.add(`${measured(snap.context.current_occupancy)} of ${measured(snap.context.window)} tokens`)
   out.add(`Window source: ${snap.context.window_source}`, 'muted')
   if (snap.context.window_note) out.add(snap.context.window_note, 'muted')
-  out.add(`${compact(snap.context.compaction_count)} compactions · largest drop ${compact(snap.context.largest_drop)}`)
+  out.add(`${quantity(snap.context.compaction_count, 'compaction')} · largest drop ${compact(snap.context.largest_drop)}`)
   out.clip(sparkline(snap.series.context.occupancy, out.width), 'accent')
   if (snap.series.context.compactions.length) out.add(`Compactions at turns: ${snap.series.context.compactions.join(', ')}`, 'warning')
   out.heading('Token use')
@@ -339,7 +336,7 @@ function timeline(snap: Snapshot, out: Lines): void {
   if (!snap.timeline.length) out.add('No timeline steps yet.', 'muted')
   for (const row of snap.timeline) {
     out.heading(`#${row.step} · ${row.role} · ${row.category}${row.agent ? ` · ${row.agent}` : ''}`)
-    out.add(`${compact(row.tool_calls)} tools · ${failures(row.errors, row.unknown_outcomes)} · ${duration(row.duration_s)} · ${compact(row.tokens)} tokens`, 'muted')
+    out.add(`${quantity(row.tool_calls, 'tool')} · ${failures(row.errors, row.unknown_outcomes)} · ${duration(row.duration_s)} · ${quantity(row.tokens, 'token')}`, 'muted')
     if (row.preview) out.add(row.preview)
   }
 }
@@ -351,6 +348,7 @@ export class ObsPane implements Component {
   private maxOffset = 0
   private localTab: number | undefined
   private lastTab = -1
+  private focused = false
 
   constructor(
     private readonly state: () => PaneState,
@@ -376,7 +374,8 @@ export class ObsPane implements Component {
   handleInput(data: string): void {
     if (isKeyRelease(data)) return
     for (const [i, key] of TAB_KEYS.entries()) if (matchesKey(data, key)) { this.select(i); return }
-    if (matchesKey(data, Key.escape) || matchesKey(data, 'q')) { this.actions.close(); return }
+    if (matchesKey(data, Key.escape) || matchesKey(data, 'x') || matchesKey(data, 'q')) { this.actions.close(); return }
+    if (matchesKey(data, 'f')) { this.focused = !this.focused; this.actions.changed(); return }
     if (matchesKey(data, Key.left) || matchesKey(data, Key.shift('tab'))) { this.select((this.tab() + TABS.length - 1) % TABS.length); return }
     if (matchesKey(data, Key.right) || matchesKey(data, Key.tab)) { this.select((this.tab() + 1) % TABS.length); return }
     if (matchesKey(data, 'r')) { if (!this.state().busy) this.actions.refresh(); return }
@@ -401,13 +400,16 @@ export class ObsPane implements Component {
     if (tab !== this.lastTab) { this.offset = 0; this.lastTab = tab }
     const header = new Lines(width, this.theme)
     header.clip(`TrajViz · ${TABS[tab]}${state.busy ? ' · refreshing…' : ''}`, 'accent')
-    if (width >= 48) {
-      const tabs = TABS.map((name, i) => color(this.theme, i === tab ? 'accent' : 'muted', `${i + 1} ${name}${i === tab ? ' ‹' : ''}`)).join('  ')
+    const watch = state.watch && state.watchPaused ? 'Watch: Paused' : watchLabel(state.watch)
+    if (this.focused) {
+      header.clip('f Show controls · x Close', 'muted')
+    } else if (width >= 48) {
+      const tabs = TABS.map((name, i) => color(this.theme, i === tab ? 'accent' : 'muted', `${i === tab ? '▸ ' : ''}${i + 1} ${name}`)).join('  ')
       header.lines.push(...wrapTextWithAnsi(tabs, width))
-      header.add(`r Refresh · d Dashboard · w Watch ${state.watch ? state.watchPaused ? 'paused (saved session)' : 'on' : 'off'} · Esc Close`, 'muted')
+      header.add(`r Refresh · w ${watch}${state.watch && state.watchPaused ? ' (saved session)' : ''} · d Dashboard · f Focus · x/Esc Close`, 'muted')
     } else {
-      header.clip('1–7 tabs · ←/→ · Esc close', 'muted')
-      header.clip(`r refresh · d dashboard · w ${state.watch ? state.watchPaused ? 'paused' : 'on' : 'off'}`, 'muted')
+      header.clip('1–7 Tabs · f Focus · x Close', 'muted')
+      header.clip(`w ${watch} · r Refresh · d Dashboard`, 'muted')
     }
     if (state.dashboardUrl) header.add(`Dashboard: ${state.dashboardUrl}`, 'accent')
     header.clip((process.env.TERM === 'dumb' ? '-' : '─').repeat(width), 'borderMuted')
@@ -441,7 +443,7 @@ export class ObsPane implements Component {
     this.maxOffset = Math.max(0, body.lines.length - this.bodyRows)
     this.offset = Math.max(0, Math.min(this.maxOffset, this.offset))
     const page = body.lines.slice(this.offset, this.offset + this.bodyRows)
-    const stamp = snap && !snap.empty && !Number.isNaN(Date.parse(snap.generated_at)) ? new Date(snap.generated_at).toLocaleTimeString([], { hour12: false }) : ''
+    const stamp = snap && !snap.empty ? fmtTime(new Date(snap.generated_at)) : ''
     const footer = this.maxOffset ? `↑/↓ scroll · ${this.offset + 1}–${Math.min(body.lines.length, this.offset + this.bodyRows)}/${body.lines.length} · Esc close` : `${stamp ? `Updated ${stamp} · ` : ''}Esc close`
     return [...header.lines, ...page, color(this.theme, 'muted', truncateToWidth(footer, width, '…'))].map(line => truncateToWidth(line, width, '…'))
   }

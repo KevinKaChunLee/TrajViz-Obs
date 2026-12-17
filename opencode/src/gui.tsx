@@ -8,7 +8,7 @@ import { Obs } from './rpc.js'
 import { parseArgs } from './shared/args.js'
 import { validateArguments } from './command-args.js'
 import { usageFeature } from './usage-features.js'
-import { errorMessage as errorText, resultNavigation, type PageRequest, safeText, TABS, statusText } from './tui-model.js'
+import { errorMessage as errorText, resultNavigation, localTime, watchLabel, type PageRequest, safeText, TABS, statusText } from './tui-model.js'
 import { resultFragments } from './presentation.js'
 
 const PANEL = 'main'
@@ -50,11 +50,6 @@ const css = `
 @media(max-width:480px){.obs-header,.obs-scroll{padding:12px}.obs-command{flex-wrap:wrap}}
 @media(max-height:610px){.obs-pane,.obs-result{overflow-y:auto}.obs-pane .obs-scroll,.obs-result .obs-scroll{min-height:120px}}
 `
-const stamp = (value: string) => {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '—' : date.toTimeString().slice(0, 8)
-}
-
 /** Native Desktop commands do not submit prompts or alter the conversation. */
 export function setup(ctx: GuiContext): () => void {
   const confirmationOwner = getOwner()
@@ -69,8 +64,42 @@ export function setup(ctx: GuiContext): () => void {
       const abort = () => finish(false)
       onCleanup(() => { signal.removeEventListener('abort', abort); if (!settled) { settled = true; resolve(false) } })
       signal.addEventListener('abort', abort, { once: true })
-      try { void ctx.dialogs.confirm({ title: safeText(plan.title), description: safeText(plan.message), confirm: plan.title === 'Update TrajViz Obs?' ? 'Update' : 'Run', cancel: 'Cancel' }).then(finish, () => finish(false)) }
-      catch { finish(false) }
+      const title = safeText(plan.title), description = safeText(plan.message)
+      const action = title === 'Apply fix?' ? 'Apply fix' : title === 'Update TrajViz Obs?' ? 'Update' : 'Run'
+      try {
+        if (typeof document === 'undefined') {
+          void ctx.dialogs.confirm({ title, description, confirm: action, cancel: 'Cancel' }).then(finish, abort)
+          return
+        }
+        // Keep shortcuts local to the review. Never listen on the composer or
+        // accept a repeated Enter from the command that opened this dialog.
+        const Review = () => {
+          let body: HTMLDivElement | undefined
+          onMount(() => body?.focus())
+          onCleanup(() => { if (!settled) abort() })
+          const key = (event: KeyboardEvent) => {
+            if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return
+            if (!['Enter', 'Escape', 'y', 'n'].includes(event.key)) return
+            const button = (event.target as HTMLElement)?.closest('button')
+            if (button && event.key === 'Enter' && !event.repeat) return
+            event.stopPropagation()
+            event.preventDefault()
+            if (!event.repeat) finish(event.key === 'Enter' || event.key === 'y')
+          }
+          return <ctx.ui.Dialog title={title} size="large">
+            <div class="obs-ui obs-result" ref={body} tabIndex={-1} onKeyDown={key} aria-keyshortcuts="Enter y Escape n">
+              <div class="obs-scroll"><div class="obs-line">{description}</div></div>
+              <footer class="obs-footer obs-row">
+                <button class="obs-button obs-tone-info" onClick={() => finish(true)}>{action}</button>
+                <button class="obs-button" onClick={abort}>Cancel</button>
+                <span class="obs-small obs-muted">Enter/y confirm · Esc/n cancel</span>
+              </footer>
+            </div>
+          </ctx.ui.Dialog>
+        }
+        const dialog = ctx.dialogs.open(() => <Review />)
+        onCleanup(() => dialog.close())
+      } catch { abort() }
     }))
   })
   const [revision, setRevision] = createSignal(0)
@@ -82,7 +111,7 @@ export function setup(ctx: GuiContext): () => void {
     confirm,
   }, ctx.signal)
   const key = `${ctx.id}:${PANEL}`
-  const origin = (session: SessionRef): GuiOrigin => ({ key: session.key, id: session.id, client: () => session.server.client, connected: () => session.server.connected, location: () => session.location, server: session.server.name })
+  const origin = (session: SessionRef): GuiOrigin => ({ key: session.key, id: session.id, client: () => session.server.client, connected: () => session.server.connected, current: () => ctx.sessions.current()?.key === session.key, location: () => session.location, server: session.server.name })
   const read = <T,>(get: () => T): T => { revision(); return get() }
   const active = () => ctx.sessions.current()
   const currentOrigin = async (): Promise<GuiOrigin> => {
@@ -137,7 +166,7 @@ export function setup(ctx: GuiContext): () => void {
         let outcome: 'success' | 'error' = 'error'
         try { ctx.stores.settings.set({ ...ctx.stores.settings.value, [parsed.sub]: enabled }); outcome = 'success' }
         finally { controller.interaction(source, parsed.sub, outcome, started) }
-        notice(`${parsed.sub} ${enabled ? 'on' : 'off'}`)
+        notice(parsed.sub === 'watch' ? watchLabel(enabled) : `${parsed.sub} ${enabled ? 'on' : 'off'}`)
         if (enabled && source.id !== 'home' && !controller.refreshing(source)) void controller.refresh(source)
         return
       }
@@ -224,7 +253,7 @@ export function setup(ctx: GuiContext): () => void {
     const error = () => read(() => controller.error(source()))
     const refreshing = () => read(() => controller.refreshing(source()))
     const job = () => read(() => { const id = controller.view(source()).running; return id ? controller.jobs.get(id) : undefined })
-    const updated = () => { const snap = snapshot(); return snap && !snap.empty ? `Updated ${stamp(snap.generated_at)}` : 'Waiting for session data' }
+    const updated = () => { const snap = snapshot(); return snap && !snap.empty ? `Updated ${localTime(snap.generated_at)}` : 'Waiting for session data' }
     const [input, setInput] = createSignal('')
     let scroll: HTMLDivElement | undefined
     onMount(() => { if (props.expanded) scroll?.focus() })
@@ -266,11 +295,11 @@ export function setup(ctx: GuiContext): () => void {
       }
       event.stopPropagation()
     }
-    return <div class="obs-ui obs-pane" onKeyDown={selectKey} aria-keyshortcuts="r w d f x">
+    return <div class="obs-ui obs-pane" onKeyDown={selectKey} aria-keyshortcuts="1 2 3 4 5 6 7 r w d f x">
       <header class="obs-header"><h2 class="obs-heading">TrajViz Obs</h2><div class="obs-muted obs-small">{targetLabel()}{title() && title() !== targetLabel() ? ' · ' + title() : ''}</div>
         <div class="obs-row obs-actions">
           <ctx.ui.Button disabled={refreshing()} onClick={refresh}>{refreshing() ? 'Refreshing…' : 'Refresh'}</ctx.ui.Button>
-          <button class="obs-button" aria-pressed={settings().watch} onClick={toggleWatch}>Watch: {settings().watch ? 'On' : 'Off'}</button>
+          <button class="obs-button" aria-pressed={settings().watch} onClick={toggleWatch}>{watchLabel(settings().watch)}</button>
           <ctx.ui.Button disabled={!!job()} onClick={dashboard}>Dashboard</ctx.ui.Button>
           <Show when={!props.expanded}><ctx.ui.Button onClick={expand}>Expand</ctx.ui.Button></Show>
           <ctx.ui.Button onClick={close}>{props.expanded ? 'Collapse' : 'Close'}</ctx.ui.Button>

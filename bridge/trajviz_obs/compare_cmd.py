@@ -22,7 +22,6 @@ from typing import Any
 
 import agent_trajviz as tv
 from agent_trajviz import Trajectory
-from agent_trajviz.insight.metrics import format_duration_seconds
 
 from . import paths
 from .cli import register
@@ -36,7 +35,7 @@ from .compat import (
 )
 from .errors import BridgeError
 from .outputs import protect_inputs, session_files
-from .text import LINE_CHARS, _cell, _clip, _duration, _num
+from .text import LINE_CHARS, UNKNOWN, _cell, _clip, _duration, _num
 from .views_cmd import _artifacts, _load, _session_args, _write_json
 
 #: Notes of a comparison shown in its text, and step numbers listed per divergence type.
@@ -44,7 +43,7 @@ TOP_NOTES, DIVERGENCE_STEPS = 3, 5
 
 #: Scorecard columns drawn in the text: ``(row key, header)``.
 _SCORE_COLUMNS = (("label", "run"), ("finished", "finished"), ("steps", "steps"), ("tokens", "tokens"),
-                  ("wall_clock_fmt", "wall clock"), ("tool_calls", "tool calls"), ("tool_success_pct", "tool ok %"),
+                  ("wall_clock_s", "Elapsed"), ("tool_calls", "tool calls"), ("tool_success_pct", "tool ok %"),
                   ("peak_pct", "peak %"), ("compactions", "compactions"))
 
 
@@ -54,7 +53,7 @@ def _md_table(headers: list[str], rows: list[list[str]]) -> str:
 
 
 def _yes_no(value: Any) -> str:
-    return "?" if value is None else "yes" if value else "no"
+    return UNKNOWN if value is None else "yes" if value else "no"
 
 
 def _views_file(path: Path, views: dict[str, tv.View], **extra: Any) -> str:
@@ -70,12 +69,9 @@ def _outcome_table(outcome: dict) -> str:
         return [render(outcome.get(f"{side}_{key}") if outcome.get(f"{side}_{key}_observed") is not False else None)
                 for side in ("reference", "compared")]
 
-    def clock(value):
-        return format_duration_seconds(value) if value is not None else "?"
-
     return _md_table(["", "reference", "compared"], [
         ["finished", *pair("success", _yes_no)], ["steps", *pair("steps", _num)], ["tokens", *pair("tokens", _num)],
-        ["wall clock", *pair("duration_s", clock)], ["tool calls", *pair("tool_calls", _num)],
+        ["Elapsed", *pair("duration_s", _duration)], ["tool calls", *pair("tool_calls", _num)],
     ])
 
 
@@ -91,10 +87,7 @@ def _alignment(summary: dict) -> str:
 def _milestones(data: dict | None) -> str:
     ref, cmp_ = (data or {}).get("reference") or {}, (data or {}).get("compared") or {}
 
-    def step(value: Any) -> str:
-        return "–" if value is None else _num(value)
-
-    parts = [f"{name.replace('_', ' ')} {step(ref.get(name))} → {step(cmp_.get(name))}"
+    parts = [f"{name.replace('_', ' ')} {_num(ref.get(name))} → {_num(cmp_.get(name))}"
              for name in dict.fromkeys([*ref, *cmp_])]
     return "Milestones (step, reference → compared): " + (" · ".join(parts) if parts else "none")
 
@@ -221,13 +214,16 @@ def _require_scorecard_transcript(run: Trajectory) -> None:
 
 
 def _scorecard_text(views: dict[str, tv.View]) -> str:
+    def cell(key: str, value: Any) -> str:
+        if key == "finished":
+            return _yes_no(value)
+        if key == "wall_clock_s":
+            return _duration(value)
+        return _num(value) if isinstance(value, int | float) else _cell(value)
+
     rows, behavior = views["run_scorecard"].data, views["run_behavior"].data
     columns = [*_SCORE_COLUMNS, *((("error", "error"),) if any(r.get("error") for r in rows) else ())]
-    table = _md_table([header for _, header in columns], [
-        [_yes_no(r.get(key)) if key == "finished" else
-         _num(r.get(key)) if r.get(key) is None or isinstance(r.get(key), int | float) else _cell(r.get(key))
-         for key, _ in columns]
-        for r in rows])
+    table = _md_table([header for _, header in columns], [[cell(k, r.get(k)) for k, _ in columns] for r in rows])
     labels = behavior.get("labels") or {}
     baseline = behavior.get("baseline_run_id")
     similar = (behavior.get("similarity") or {}).get(baseline) or {}

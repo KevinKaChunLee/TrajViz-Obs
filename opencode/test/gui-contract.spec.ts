@@ -63,6 +63,47 @@ async function fastPolling(run: (elapsed: () => number) => Promise<void>) {
 }
 
 describe('Desktop command coordination', () => {
+  test('a reviewed fix rechecks the session and dispatches exactly one distinct apply phase', async () => {
+    const h = connection(), { ui, hooks } = controller(), token = 'a'.repeat(24)
+    h.rpc.run.mockResolvedValueOnce({ sessionID: h.origin.id, text: 'Manual fallback ' + token,
+      data: { issue: 3, token, preview: 'Append one line to AGENTS.md' } })
+      .mockResolvedValueOnce({ text: 'Repeat turn 1 in the fork.' })
+    try {
+      const job = ui.start(h.origin, 'auto_fix --issue 3')
+      await job.done
+      expect(hooks.confirm).toHaveBeenCalledTimes(1)
+      expect(hooks.confirm.mock.calls[0]?.[0]).toEqual({ id: job.id, title: 'Apply fix?', message: 'Append one line to AGENTS.md' })
+      expect(h.rpc.sync).toHaveBeenCalledTimes(2)
+      expect(h.rpc.run.mock.calls.map(([input]) => [input.runID, input.args, input.confirmationID])).toEqual([
+        [job.id, 'auto_fix --issue 3', undefined], [job.id, 'auto_fix --issue 3 --apply ' + token, 'apply'],
+      ])
+      expect(h.rpc.events.on.mock.calls.map(([name]) => name)).toEqual(['fork'])
+      expect(ui.jobs.get(job.id)?.text).toContain('Repeat turn 1')
+      expect(ui.jobs.get(job.id)?.args).not.toContain(token)
+    } finally { ui.dispose() }
+  })
+
+  test('decline, session switch and reconnect revoke an open fix without arming a fork', async () => {
+    for (const action of ['decline', 'switch', 'reconnect']) {
+      const h = connection(), { ui, hooks } = controller(), entered = Promise.withResolvers<void>(), answer = Promise.withResolvers<boolean>()
+      h.rpc.run.mockResolvedValueOnce({ sessionID: h.origin.id, text: 'Preview',
+        data: { issue: 2, preview: 'One change', token: 'b'.repeat(24) } })
+      hooks.confirm.mockImplementation(async () => { entered.resolve(); return answer.promise })
+      try {
+        const job = ui.start(h.origin, 'auto_fix')
+        await entered.promise
+        if (action === 'decline') answer.resolve(false)
+        else if (action === 'switch') { h.origin.current = () => false; ui.cancelStaleUpdates() }
+        else ui.cancelStaleUpdates(h.client as unknown as OpenCodeClient)
+        await job.done
+        answer.resolve(true); await tick()
+        expect(ui.jobs.get(job.id)?.text).toMatch(/cancelled/i)
+        expect(h.rpc.run).toHaveBeenCalledTimes(1)
+        expect(h.rpc.events.on).not.toHaveBeenCalled()
+      } finally { ui.dispose() }
+    }
+  })
+
   test('connection changes abort an open native update confirmation without calling either server updater', async () => {
     for (const disconnect of [false, true]) {
       const h = connection(), other = connection('new'), { ui, hooks } = controller(), entered = Promise.withResolvers<void>(), answer = Promise.withResolvers<boolean>()

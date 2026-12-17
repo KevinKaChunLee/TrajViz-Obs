@@ -12,7 +12,7 @@ import { checkFileUpdateNotice } from '../shared/update-notice-store.js'
 import { formatUpdateNotice, newerRelease, updateNoticesEnabled } from '../shared/update-notice.js'
 import { commandUsageOutcome, createUsageReporter, usageOutcome, type UsageOutcome } from '../telemetry.js'
 import { usageFeature } from '../usage-features.js'
-import { errorMessage } from '../tui-model.js'
+import { errorMessage, watchLabel } from '../tui-model.js'
 import manifest from '../../package.json' with { type: 'json' }
 
 // The controller is constructed lazily, possibly after another host rebuilt the checkout.
@@ -58,13 +58,14 @@ export class TerminalController {
   private async update(check: boolean, signal: AbortSignal): Promise<CommandResult> {
     const status = await this.updater.check(signal)
     signal.throwIfAborted()
-    const header = 'TrajViz Obs ' + manifest.version + ' · OpenCode ' + this.backend.ctx.app.version + '\n'
+    const expected = status.installedVersion ?? status.plan?.currentVersion
+    const header = manifest.version === expected ? '' : `Loaded plugin: ${manifest.version}\n`
     const plan = status.plan
     if (check || !plan) return { text: header + status.text }
     // Keep the decision and its effects together even on a narrow terminal.
     const detail = [
       plan.root, 'From ' + plan.effectiveRemote,
-      `main · ${plan.currentVersion} → ${plan.availableVersion}`, plan.available,
+      `main · ${plan.currentVersion}${plan.currentVersion === plan.availableVersion ? '' : ' → ' + plan.availableVersion}`, plan.available.slice(0, 12),
       'Close this terminal’s dashboards, fast-forward the shared checkout and rebuild with locked dependencies.',
       'Restart the terminal and Desktop after updating.',
     ].join('\n')
@@ -99,7 +100,7 @@ export class TerminalController {
       if (sub === 'update') return this.update(flags.check === true, signal)
       if (sub === 'watch' || sub === 'statusline') {
         const value = this.actions.preference(sub, positional.length ? positional[0] === 'on' : !this.actions.preference(sub))
-        return { text: sub + (value ? ' on' : ' off') }
+        return { text: sub === 'watch' ? watchLabel(value) : sub + (value ? ' on' : ' off') }
       }
       if (sub === 'pane' && positional[0] === 'close') {
         this.actions.closePane()

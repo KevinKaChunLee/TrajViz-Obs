@@ -62,6 +62,8 @@ async function harness(execute?: Run) {
       run: async (argv: string[], abort?: AbortSignal) => {
         abort?.throwIfAborted(); calls.push(argv)
         if (execute) return execute(argv, abort)
+        if (argv[0] === 'doctor') return { python, trajviz: { version: '0.7.1', path: bridge }, plugins: { loaded: [], error: null },
+          extras: { charts: true, app: true }, attribution: { available: true }, reference_root: null, llm_env: { ready: true } }
         if (argv[0] === 'llm-prompt') return { hash: 'controlled-hash', plan: { calls: planCalls, approx_input_tokens: 123 },
           prompts: Array.from({ length: planCalls }, (_, index) => ({ index, system: 'Controlled system', prompt: 'Controlled prompt', max_tokens: 20, timeout_s: 2 })), path: path.join(dir, 'plan.json') }
         if (argv[0] === 'llm-apply') {
@@ -74,7 +76,8 @@ async function harness(execute?: Run) {
       } },
     source: async (_ctx: unknown, selector?: string) => { sources.push(selector); return source },
     snapshot: async () => structuredClone(SNAPSHOT),
-    sessions: async () => [{ id: 'pi-controlled', name: 'Coding task' }, { id: 'pi-other', firstMessage: 'Another task' }],
+    sessions: async () => [{ id: 'pi-controlled', name: 'Coding task', modified: new Date(2026, 11, 3, 0, 1, 2), messageCount: 1 },
+      { id: 'pi-other', firstMessage: 'Another\ntask', modified: new Date(2026, 10, 3, 15, 4, 2), messageCount: 12 }],
     stop: async (key?: string) => { stopped.push(key); return true },
     serve: async (...args: unknown[]) => { served.push(args); return { url: 'http://127.0.0.1:7891/' } },
   } as unknown as Backend
@@ -158,10 +161,25 @@ describe('Pi obs commands', () => {
     expect(h.state().closed).toBe(1)
     expect(h.calls).toEqual([]); expect(h.served).toEqual([]); expect(h.state().streams).toBe(0)
     expect((await h.run('help')).text).toContain('all 37 views')
-    expect((await h.run('watch off')).text).toBe('watch off.')
-    expect((await h.run('statusline off')).text).toBe('statusline off.')
-    expect((await h.run('watch')).text).toBe('watch off.')
+    expect((await h.run('watch off')).text).toBe('Watch: Off')
+    expect((await h.run('statusline off')).text).toBe('Status line: Off')
+    expect((await h.run('watch')).text).toBe('Watch: Off')
     expect((await h.run('cancel')).text).toContain('No other')
+  })
+
+  test('help has one command per line and keeps advanced labeling flags separate', async () => {
+    const h = await harness()
+    const help = await h.run('help'), labels = await h.run('help label')
+    expect(help.text).toContain('Start here:')
+    expect(help.text).toContain('/obs help label')
+    expect(help.text).not.toContain('--taxonomy')
+    for (const line of [...help.text.split('\n'), ...labels.text.split('\n')]) {
+      expect(line.length).toBeLessThanOrEqual(80)
+      expect(line.match(/\/obs\b/g)?.length ?? 0).toBeLessThanOrEqual(1)
+    }
+    for (const flag of ['--max-content-chars', '--max-tokens', '--taxonomy', '--temperature', '--session-id', '--user-action']) expect(labels.text).toContain(flag)
+    for (const args of ['help extra', 'help label extra', 'help label --model foo']) expect((await h.run(args)).outcome).toBe('rejected')
+    expect(h.calls).toEqual([])
   })
 
   test('all diagnostic shortcuts show evidence with pagination and explicit source selection', async () => {
@@ -182,7 +200,10 @@ describe('Pi obs commands', () => {
     const h = await harness()
     const list = await h.run('sessions 1')
     expect(list.text).toContain('* pi-controlled · Coding task')
+    expect(list.text).toContain('2026-12-03 00:01:02 · 1 message')
+    expect(list.text).not.toContain('1 messages')
     expect(list.text).not.toContain('pi-other')
+    expect((await h.run('sessions 2')).text).toContain('pi-other · Another task\n    2026-11-03 15:04:02 · 12 messages')
     await h.run('sessions 2 --session imported.json')
     expect(h.calls.at(-1)?.[0]).toBe('capture-sessions')
     expect(h.calls.at(-1)).toContain('--limit')
@@ -427,6 +448,7 @@ describe('Pi commands through the real shared bridge', () => {
     for (const input of ['issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'brief', 'doctor', 'attribution']) {
       const result = await h.run(input)
       expect(result.text).not.toBeEmpty(); expect(result.outcome).not.toBe('error')
+      if (input === 'doctor') expect(result.text).toMatch(/obs doctor\n\s+python\s+\S+/)
     }
     const exported = await h.run(`json -o ${path.join(h.dir, 'export')}`)
     const doc = exported.data as { path?: string; files?: Record<string, string> }
@@ -443,6 +465,25 @@ describe('Pi commands through the real shared bridge', () => {
     await expect(h.run(`dashboard --html ${h.source.transcript}`)).rejects.toThrow()
     expect(await readFile(h.source.transcript)).toEqual(before)
   }, 30000)
+})
+
+test('auto_fix offers the exact manual command only for eligible previews without an interactive prompt', async () => {
+  const token = '0123456789abcdef01234567'
+  const preview = 'Preview · #2'
+  const text = `${preview}\n/obs auto_fix --issue 2 --apply ${token}`
+  let doc: Record<string, unknown> = { preview, issue: 2, token, text }
+  const h = await harness(async () => doc)
+  expect((await h.run('auto_fix')).text).toBe(`${preview}\nRun /obs auto_fix again in a saved, idle Pi session to apply this fix.`)
+  h.context.sessionManager.getSessionFile = () => 'saved.jsonl'
+  h.context.isIdle = () => true
+  h.context.hasPendingMessages = () => false
+  expect((await h.run('auto_fix')).text).toBe(text)
+  h.actions.confirm = async () => { throw new Error('Unexpected prompt') }
+  doc = { dirty: true, text: 'Read-only preview.' }
+  expect((await h.run('auto_fix')).text).toBe('Read-only preview.')
+  doc = { issue: 2, token: 'invalid', preview, text: 'No approval available.' }
+  expect((await h.run('auto_fix')).text).toBe('No approval available.')
+  expect(h.calls.every(args => !args.includes('--apply'))).toBe(true)
 })
 
 test('auto_fix cleans up an unused worktree even after the command is cancelled', async () => {

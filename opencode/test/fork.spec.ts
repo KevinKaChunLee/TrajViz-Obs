@@ -5,7 +5,20 @@ import path from 'node:path'
 import type { OpenCodeClient } from '@opencode/client'
 import type { Plugin } from '@opencode/plugin'
 import { Backend } from '../src/backend.js'
-import { listenForFork } from '../src/fork.js'
+import { fixReview, listenForFork } from '../src/fork.js'
+
+test('interactive approval requires a clean, structured preview for this issue and session', () => {
+  const input = { sessionID: 'ses_local', runID: 'request', args: 'auto_fix --issue 2' }
+  const data = { issue: 2, preview: 'One change', token: 'abcdef'.repeat(4) }
+  const result = { sessionID: input.sessionID, text: 'Do not parse this text', data }
+  expect(fixReview(input, result)?.apply.args).toBe('auto_fix --issue 2 --apply ' + data.token)
+  for (const invalid of [{ dirty: true }, { issue: 3 }, { token: '0'.repeat(23) }, { token: data.token + ' --issue 1' }, { preview: '' }]) {
+    expect(fixReview(input, { ...result, data: { ...data, ...invalid } })).toBeUndefined()
+  }
+  expect(fixReview(input, { ...result, sessionID: 'other' })).toBeUndefined()
+  expect(fixReview({ ...input, args: 'auto_fix --apply ' + data.token }, result)).toBeUndefined()
+  expect(fixReview({ ...input, args: 'issue_export' }, result)).toBeUndefined()
+})
 
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => { for (const dispose of cleanup.splice(0)) await dispose() })

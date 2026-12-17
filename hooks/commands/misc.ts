@@ -2,7 +2,7 @@ import type { CommandRunResult, EngineInterface, PluginOptions } from 'claude-co
 import { attributionText, doctorText as renderDoctor, doctorRow as row, type AttributionDoc, type DoctorDoc } from '../../shared/diagnostics'
 import { passArgs } from '../lib/args'
 import { BridgeError, NO_ENV_TEXT, runBridge } from '../lib/bridge'
-import { clip } from '../lib/format'
+import { clip, fmtTime } from '../lib/format'
 import { ensureEnv, forgetRuntimeCheck, needsSetup, readEnvState, trajvizSource, type EnvState, type Extra } from '../lib/python'
 import { BUSY_STALE_MS, BUSY_TEXT, FIRST_RUN_TOAST, ensureReady, sessionArgv } from '../lib/snapshot'
 import { claimRefresh, releaseRefresh } from '../lib/state'
@@ -11,7 +11,6 @@ import { markOutcome } from '../lib/telemetry'
 import { restoreStatusLine } from '../lib/watch'
 import type { CommandContext } from './index'
 import { EMPTY_TEXT, observedError, captureSessionSpec, sessionSpec } from './overview'
-import { fmtWhen } from './sessions'
 
 export { attributionText, type AttributionDoc, type DoctorDoc }
 
@@ -115,7 +114,7 @@ async function setup($: EngineInterface, ctx: CommandContext): Promise<string> {
 
 /** The environment's rows: the interpreter, and what it was built from and when. */
 function environment(state: EnvState): string {
-  return `${state.python} (built from ${state.source} on ${fmtWhen(new Date(state.createdAt).toISOString())})`
+  return `${state.python} (built from ${state.source} on ${fmtTime(new Date(state.createdAt), true)})`
 }
 
 /** How LLM features run, from the options (the manifest's defaults when unset). */

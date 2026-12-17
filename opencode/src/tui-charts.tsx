@@ -115,16 +115,17 @@ export function TerminalCharts(props: { snapshot: Snapshot; width: number; palet
   // One line per component keeps even a small output visible beside a large
   // cache hit. All four values come from the same selected step in each bin.
   const keys = [['fresh','Fresh'],['cache_read','Cache read'],['cache_write','Cache write'],['output','Output']] as const
+  const missing = () => props.palette.ascii ? '-' : '—'
   const Marks = (input: { cells: string[]; description?: string; tone?: Tone; zero: boolean }) => {
     const legend = () => [
       input.cells.includes('!') || input.cells.includes('C') ? input.description : '',
-      input.cells.includes('?') ? '? incomplete' : '',
+      input.cells.includes(missing()) ? missing() + ' incomplete' : '',
       input.cells.includes('*') ? `* ${input.description?.slice(2)} + incomplete` : '',
       input.zero ? '_ zero' : '',
     ].filter(Boolean).join(' · ')
     return <>
       <Show when={input.cells.some(cell => cell !== ' ')}>
-        <Row label="Flags" cells={input.cells.map(mark => ({text:mark, color:props.palette.tone(mark==='?'?'warning':input.tone)}))} />
+        <Row label="Flags" cells={input.cells.map(mark => ({text:mark, color:props.palette.tone(mark===missing()?'warning':input.tone)}))} />
       </Show>
       <Show when={legend()}>{value => text(value())}</Show>
     </>
@@ -136,21 +137,21 @@ export function TerminalCharts(props: { snapshot: Snapshot; width: number; palet
       return <Row label={margin() < 12 ? label.replace('Cache ', 'C. ') : label} peak={peak() < 0 ? '—' : compact(peak())}
         cells={model().tokens.bins.map(bin => ({text:level(bin[key], peak(), props.palette.ascii), color:props.palette.category(index())}))} />
     }}</For>
-    <Marks cells={model().tokens.bins.map(bin => bin.unknown ? '?' : ' ')}
+    <Marks cells={model().tokens.bins.map(bin => bin.unknown ? missing() : ' ')}
       zero={model().tokens.bins.some(bin => keys.some(([key]) => bin[key] === 0))} />
   </box>
   const Durations = () => <box flexDirection="column" flexShrink={0}>
     {text(`Step time · peak ${duration(model().durations.max)}`, 'info')}
     <Row label="Seconds" cells={model().durations.bins.map(bin=>({text:level(bin.seconds,model().durations.max,props.palette.ascii),color:props.palette.tone(bin.outlier?'warning':'info')}))} />
-    <Marks cells={model().durations.bins.map(bin=>bin.outlier?bin.unknown?'*':'!':bin.unknown?'?':' ')}
+    <Marks cells={model().durations.bins.map(bin=>bin.outlier?bin.unknown?'*':'!':bin.unknown?missing():' ')}
       description="! outlier" tone="warning" zero={model().durations.bins.some(bin => bin.seconds === 0)} />
     <Show when={props.snapshot.counts.agents > 1}>{text('Excludes recorded subagent waits. See Timeline for full duration.')}</Show>
     <Show when={model().durations.bins.some(bin=>bin.outlier)}>{text(`Outlier steps: ${model().durations.bins.flatMap(bin=>bin.outliers).join(', ')}`)}</Show>
   </box>
   const Context = () => <box flexDirection="column" flexShrink={0}>
-    {text(`Context occupancy · peak per bin ${model().context.max===null?'unknown':percent(model().context.max)}`, 'info')}
+    {text(`Context occupancy · peak per bin ${percent(model().context.max)}`, 'info')}
     <Row label="% window" cells={model().context.bins.map(bin=>({text:level(bin.max,model().context.max,props.palette.ascii),color:props.palette.tone('info')}))} />
-    <Marks cells={model().context.bins.map(bin=>bin.compactions.length?bin.unknown?'*':'C':bin.unknown?'?':' ')}
+    <Marks cells={model().context.bins.map(bin=>bin.compactions.length?bin.unknown?'*':'C':bin.unknown?missing():' ')}
       description="C compaction" tone="agent" zero={model().context.bins.some(bin => bin.max === 0)} />
     {text(`Window: ${compact(model().context.window)} · ${safeText(model().context.windowSource)}`)}
     <Show when={model().context.windowNote}>{text(safeText(model().context.windowNote!))}</Show>
@@ -166,7 +167,7 @@ export function TerminalCharts(props: { snapshot: Snapshot; width: number; palet
         if(index>=count)return {text:' '}
         const position=(index+0.5)/Math.max(1,count)*tool.calls
         const state=position<=success?'success':position<=success+failures?'danger':'neutral'
-        return {text:state==='neutral'?'?':props.palette.ascii?state==='danger'?'x':'#':'█',color:props.palette.tone(state)}
+        return {text:state==='neutral'?missing():props.palette.ascii?state==='danger'?'x':'#':'█',color:props.palette.tone(state)}
       })
       return <box flexDirection="column" flexShrink={0}><Row label={tool.name} cells={cells}/><TerminalText palette={props.palette} fragments={[
         {text:`${quantity(tool.calls, 'call')} · `},

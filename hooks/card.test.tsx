@@ -145,7 +145,7 @@ test('card draws from its own snapshot id, not latest', async ($, on) => {
     expect(await ui.find({ key: 'phases' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /Edit loop on hooks\/lib\/state\.ts/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /Compaction at 62%/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /step 231 184\.2s/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /step 231 3m04s/ })).toBeDefined()
     expect((await ui.find({ type: 'Text', text: /skipped sub-agent log/ }))?.props['color']).toBe('warning')
     // The series: Rasters on the terminal only, the markers named on their labels.
     expect(await ui.find({ type: 'Text', text: /outliers at steps 97, 233/ })).toBeDefined()

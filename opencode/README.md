@@ -71,7 +71,7 @@ In `~/.config/opencode/opencode.json` or your existing `opencode.jsonc`, add thi
 **Desktop 1.x uses chat.** Each command adds a turn and may incur model charges. Obs computes results locally and sends a short response through your selected model. Later snapshots include these turns.
 
 - `/obs` shows health, tool failures and up to three issue categories with affected steps.
-- `/obs issue_export` saves `issues.json` locally and shows its location under `~/.cache` or `$XDG_CACHE_HOME`. The export contents stay on your machine.
+- `/obs issue_export` lists issue numbers, categories and steps in chat. It saves the detailed `issues.json` locally and shows its location under `~/.cache` or `$XDG_CACHE_HOME`.
 - `/obs telemetry` shows the current setting, queued events and delivery status. Use `/obs disable_telemetry` or `/obs enable_telemetry` to change the setting.
 
 Run `/obs help` for all Desktop commands. Use the terminal for model-free diagnostics, custom export paths, the live sidebar and updates. The first diagnostic prepares the private runtime and requires network access.
@@ -144,7 +144,7 @@ In either interface, `/obs help` lists commands and `/obs doctor` checks setup. 
 
 **OpenCode 2** supports packages and local checkouts. When you use `/obs`, the terminal and Desktop can show a notice for a newer Obs release. Local checkouts share a daily check on the connected server and show each new release once. OpenCode handles packages configured to update automatically. Set `TRAJVIZ_OBS_UPDATE_NOTICES=0` in the server’s launch environment to turn off Obs notices.
 
-Run `/obs update --check` in the terminal or Desktop to inspect the connected server's Obs installation. `/obs update` applies an available host-managed package update after confirmation. Click **Update** in Desktop or press **Enter**, **y** or **u** in the terminal. Press **x** or **Esc** to cancel. It targets only Obs, keeps configuration and telemetry preferences, and lets OpenCode reload the affected plugin instances. Exact version and commit pins stay pinned. On a shared or remote server, the update affects its installation for all clients; the confirmation names the server and project.
+Run `/obs update --check` in the terminal or Desktop to inspect the connected server's Obs installation. Run `/obs update` to review an available update. Choose **Update** or press **Enter** or **y** to approve. Press **Esc** or **n** to cancel. Package updates preserve your settings, preferences and exact pins. On shared servers, the update affects all clients. Check the server and project in the confirmation.
 
 For the local-checkout installation above, `/obs update --check` shows the installed and available versions and Git revisions. `/obs update` reviews the exact revision, asks for confirmation, fast-forwards the checkout, installs locked dependencies, and builds both interfaces automatically. Finish all tasks on that server first. Automatic local updates require a clean official checkout on `main` tracking `origin/main`; local changes, custom branches, linked worktrees, or incomplete builds require manual attention. Git transport rewrites are shown in the confirmation.
 
@@ -164,18 +164,18 @@ After an assistant response, run `/obs` or `/obs overview` for a summary. Open t
 
 The [browser dashboard guide](https://github.com/rshu/TrajViz-Obs#browser-dashboard) covers per-step charts, Workflow, the execution timeline, and Deep Dive. For a saved session, use the stop command shown in the launch result. It includes the session selector and any capture session ID.
 
-Use `/obs issue_export [-o review.json]` to export the dashboard’s findings and bilingual suggestions. **OpenCode 2** also supports `/obs auto_fix [--issue N]` in the terminal and Desktop. [Preview and approve one project instruction](../README.md#review-and-fix-issues) in a fork on the connected server. OpenCode 1.19.6 keeps forks in the original directory, so automatic edits are unavailable there.
+Use `/obs issue_export [-o review.json]` to list issue numbers and save bilingual suggestions. In **OpenCode 2** terminal and Desktop, use `/obs auto_fix --issue N` for a finding marked `[auto-fix]`. You can preview with uncommitted changes. [Apply fix](../README.md#review-and-fix-issues) requires a clean checkout and creates an isolated fork on the connected server. OpenCode 1.19.6 keeps forks in the original directory, so automatic edits are unavailable there.
 
-In the OpenCode 2 fork, repeat the same prompt. The next overview refresh, dashboard load or issue export compares the retry with the original turn automatically.
+Use the turn excerpt to find and repeat the full prompt in the fork. The next overview refresh, dashboard load or issue export compares the two turns.
 
 Use `/obs dashboard --html session.html` to save an offline copy. Add `--dark` for dark charts, or `--inline-plotly` to a live dashboard command to make its browser HTML exports work offline.
 
-The 1.x terminal summary and 2.x panel have seven tabs. Use **1–7** to switch between Overview, Tools, Issues, Patterns, Agents, Context, and Timeline. `/obs pane close` hides the sidebar or panel, `/obs watch off` pauses refresh, and `/obs statusline on` adds a compact summary. `/obs cancel` requests cancellation.
+In the 1.x terminal summary or focused 2.x terminal panel, use **1–7** for tabs, **r** to refresh, **w** to toggle watch, **d** for the dashboard, **f** to expand or restore, and **x** to close. In the 1.x sidebar, choose **Open tabs** first. Use `/obs pane close` to hide the sidebar or panel, `/obs statusline on` for a compact summary, and `/obs cancel` to cancel a command.
 
 - **1.x terminal** uses text and sparklines. Use `/obs overview --session <id>` to inspect another session without changing which one the sidebar follows.
 - **2.x** [charts](https://github.com/rshu/TrajViz-Obs#demo) show tokens, context and step time excluding recorded subagent waits. Tools ranks calls and outcomes. Agents shows activity by step. Use **Expand** in Desktop or **f** in the terminal. In paginated terminal results, use **n** for the next page and **b** for the previous page. Set `NO_COLOR=1` for monochrome terminal charts.
 
-Use `/obs help` for all commands. Diagnostics, exports, comparisons, analysis, fixes, step labeling, and attribution follow the [shared usage guide](https://github.com/rshu/TrajViz-Obs#use). `/obs sessions` lists this project's saved sessions; session commands accept `--session <id|prefix|path>`.
+Use `/obs help` for commands and `/obs help label` for labeling options. `/obs sessions` lists project sessions with local timestamps and available token and file counts. Select one with `--session <id|prefix|path>`. See the [shared usage guide](../README.md#use) for more examples.
 
 For a saved OTLP capture, use `/obs sessions --session /path/to/capture`, then `/obs overview --session /path/to/capture --session-id <id>`. Each selected session has separate artifacts and model history. Refresh imported sessions manually after their inputs change. The default TrajViz **0.7.1** runtime provides **37 single-run views**, including `/obs view data_quality` and `/obs view prompt_construction request_id=<id>`. Its built-in **Prompt Evolution** tab shows native evidence or explicitly estimated transcript candidates from the loaded trajectory.
 

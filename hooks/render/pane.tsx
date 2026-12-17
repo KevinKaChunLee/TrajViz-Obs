@@ -1,7 +1,7 @@
 // The live pane: `$.ui.open({ id: 'obs' })`, drawn by the `Pane` render hook
 // in register.tsx from the latest snapshot. A tab bar of plain Buttons with
 // hotkeys `1`–`7` (writing `paneTab`), an action row (`r` refresh, `w`
-// watch, `d` dashboard), the open tab's body sized to
+// watch, `d` dashboard, `f` expand, `x` close), the open tab's body sized to
 // `e.props.bodyColumns`, and a footer naming the snapshot. `placePane` and
 // `renderPane` are function declarations taking `$` (validate follows `$`
 // across an import only into one); state is reached through state.ts.
@@ -10,7 +10,7 @@ import type { Dashboards, EmptySnapshot, Flags, Snapshot } from '../../types'
 import { EMPTY_TEXT } from '../commands/overview'
 import { refreshPane } from '../commands/pane'
 import { runSelectedCommand, runSnapshotCommand } from '../lib/actions'
-import { clip, displayText, failureSummary, fmtCompact, fmtInt, fmtPct, fmtSecs, qualitySummary, quantity, unavailableView } from '../lib/format'
+import { clip, displayText, failureSummary, fmtCompact, fmtInt, fmtPct, fmtSecs, fmtTime, qualitySummary, quantity, unavailableView, watchLabel } from '../lib/format'
 import { isEmpty } from '../lib/snapshot'
 import { toggleWatch, writePaneTab } from '../lib/state'
 import { reportTelemetry, telemetryConsentAtStart, type OutcomeTracker } from '../lib/telemetry'
@@ -91,6 +91,22 @@ export async function placePane($: EngineInterface, opts: { focus?: boolean; inl
   return $.ui.open(args)
 }
 
+/** Re-seat the same pane. Its selected session, tab, and snapshot stay intact. */
+async function resizePane($: EngineInterface, options: PluginOptions, expanded: boolean, inline: boolean): Promise<void> {
+  const started = Date.now()
+  const consentAtStart = telemetryConsentAtStart($)
+  let outcome: 'success' | 'error' = 'error'
+  try {
+    const result = expanded
+      ? await placePane($, { focus: true, inline })
+      : await $.ui.open({ id: PANE_ID, title: PANE_TITLE, focus: true, placement: 'full' })
+    if (result.isPlaced) outcome = 'success'
+    else $.ui.toast(result.reason)
+  } finally {
+    void reportTelemetry($, options, 'pane.expand', outcome, Date.now() - started, consentAtStart)
+  }
+}
+
 /** Live usage, with a Context breakdown; the captured figures keep a delayed host usable. */
 export async function paneUsage($: EngineInterface, tab: number, fallback: PaneUsage | null = null): Promise<PaneUsage | null> {
   let timer: Timer | undefined
@@ -121,15 +137,6 @@ export function renderPaneFailure($: EngineInterface, e: PaneEvent, error: HookF
       </Box>
     </Box>
   )
-}
-
-const two = (n: number): string => String(n).padStart(2, '0')
-
-/** `HH:MM:SS` of an ISO stamp in local time; `?` when it does not parse. */
-function timeOf(iso: string): string {
-  const at = new Date(iso)
-  if (Number.isNaN(at.getTime())) return '?'
-  return `${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}`
 }
 
 // --- tab bodies -------------------------------------------------------------
@@ -211,7 +218,7 @@ function issuesBody({ els, snap }: Body): RenderElement {
         <Box flexDirection="column">
           <Text weight="semibold">Bottlenecks</Text>
           {snap.bottlenecks.map(b => (
-            <Text>{`step ${fmtInt(b.step)} ${b.duration_s.toFixed(1)}s (${b.title}) · ${b.cause} · ${b.detail}`}</Text>
+            <Text>{`step ${fmtInt(b.step)} ${fmtSecs(b.duration_s)} (${b.title}) · ${b.cause} · ${b.detail}`}</Text>
           ))}
         </Box>
       ) : null}
@@ -259,9 +266,9 @@ function agentsBody({ els, e, snap, columns, colorless }: Body): RenderElement {
 function contextBody({ els, e, snap, columns, usage, colorless }: Body): RenderElement {
   const { Box, Text } = els
   const c = snap.context
-  const window = c.window === null ? `window ? (${c.window_note ?? c.window_source})` : `window ${fmtCompact(c.window)} (${c.window_source})`
-  const now = c.current_occupancy === null ? 'now ?' : `now ${fmtPct(c.current_pct)} (${fmtCompact(c.current_occupancy)})`
-  const peak = c.peak_occupancy === null ? 'peak ?' : `peak ${fmtPct(c.peak_pct)} (${fmtCompact(c.peak_occupancy)})`
+  const window = c.window === null ? `window — (${c.window_note ?? c.window_source})` : `window ${fmtCompact(c.window)} (${c.window_source})`
+  const now = c.current_occupancy === null ? 'now —' : `now ${fmtPct(c.current_pct)} (${fmtCompact(c.current_occupancy)})`
+  const peak = c.peak_occupancy === null ? 'peak —' : `peak ${fmtPct(c.peak_pct)} (${fmtCompact(c.peak_occupancy)})`
   const drop = c.largest_drop === null ? '' : ` · largest drop ${fmtCompact(c.largest_drop)}`
   const rows = usage?.context?.breakdown?.categories ?? []
   const width = Math.max(0, ...rows.map(r => r.name.length))
@@ -378,7 +385,7 @@ async function toggleWatchFromPane($: EngineInterface, options: PluginOptions): 
   const consentAtStart = telemetryConsentAtStart($)
   let outcome: 'success' | 'error' = 'error'
   try {
-    $.ui.toast(`Watch ${(await toggleWatch($)) ? 'on' : 'off'}`)
+    $.ui.toast(watchLabel(await toggleWatch($)))
     outcome = 'success'
   } finally {
     void reportTelemetry($, options, 'watch', outcome, Date.now() - started, consentAtStart)
@@ -402,6 +409,9 @@ export function renderPane(
   const els = $.ui.resolve(e)
   const { Box, Button, Text } = els
   const columns = Math.max(1, Math.floor(e.props.bodyColumns))
+  // Outside fullscreen the terminal reports even its tallest seat as inline.
+  const inline = e.props.placement === 'inline'
+  const expanded = e.props.placement === 'full' || (inline && e.props.scroll.bodyRows > INLINE_ROWS)
   const body =
     snap === null ? (
       <Text dimColor>{NO_SNAPSHOT_TEXT}</Text>
@@ -413,7 +423,7 @@ export function renderPane(
   const footer =
     snap === null || isEmpty(snap)
       ? null
-      : `Updated ${timeOf(snap.generated_at)} · ${quantity(snap.counts.assistant_steps, 'step')} · watch ${flags.watch ? 'on' : 'off'}${tab === 1 && e.props.scroll.bodyRows < 12 && qualitySummary(snap) ? ' · quality: /obs view data_quality' : ''}`
+      : `Updated ${fmtTime(new Date(snap.generated_at))} · ${quantity(snap.counts.assistant_steps, 'step')} · ${watchLabel(flags.watch)}${tab === 1 && e.props.scroll.bodyRows < 12 && qualitySummary(snap) ? ' · quality: /obs view data_quality' : ''}`
   return (
     <Box flexDirection="column" gap={e.props.scroll.bodyRows < 24 ? 0 : 1}>
       <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
@@ -423,10 +433,11 @@ export function renderPane(
           return <Button key={`tab:${n}`} label={n === tab ? `▸ ${label}` : label} hotkey={String(n)} plain {...style} onPress={() => selectTab($, n, extras.options)} />
         })}
       </Box>
-      <Box flexDirection="row" flexWrap="wrap" columnGap={2} rowGap={0}>
+      <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
         <Button key="dashboard" label="Dashboard" hotkey="d" variant="primary" plain onPress={() => snap !== null ? runSnapshotCommand($, snap, 'dashboard', extras) : runSelectedCommand($, 'dashboard', extras)} />
         <Button key="refresh" label="Refresh" hotkey="r" plain onPress={() => refreshFromPane($, extras.options)} />
-        <Button key="watch" label={`Watch ${flags.watch ? 'on' : 'off'}`} hotkey="w" plain onPress={() => toggleWatchFromPane($, extras.options)} />
+        <Button key="watch" label={watchLabel(flags.watch)} hotkey="w" plain onPress={() => toggleWatchFromPane($, extras.options)} />
+        <Button key="expand" label={expanded ? 'Restore' : 'Expand'} hotkey="f" plain onPress={() => resizePane($, extras.options, expanded, inline)} />
         <Button key="close" label="Close" hotkey="x" plain onPress={() => closeFromPane($, extras.options)} />
       </Box>
       {dashboards.insight ? <Text dimColor wrap="wrap">{`Dashboard: ${dashboards.insight.url}`}</Text> : null}

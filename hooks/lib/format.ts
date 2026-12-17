@@ -1,10 +1,10 @@
 // Number and text formatting for cards, tables and the status line.
 import type { RenderElement } from 'claude-code'
 import type { Snapshot } from '../../types'
+import { UNKNOWN } from './display'
+export { fmtTime, fmtSecs, watchLabel } from './display'
 
-const UNKNOWN = '?'
-
-/** An integer with thousands separators: `1,234,567`; `?` when not finite. */
+/** An integer with thousands separators: `1,234,567`; `—` when not finite. */
 export function fmtInt(n: number | null | undefined): string {
   if (typeof n !== 'number' || !Number.isFinite(n)) return UNKNOWN
   return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
@@ -22,7 +22,7 @@ export function stepsText(steps: (number | null)[]): string {
   return `${steps.length === 1 ? 'step' : 'steps'} ${shown}${more > 0 ? ` +${more}` : ''}`
 }
 
-/** A count in at most four characters: `999`, `1.2k`, `12k`, `3.4M`, `2.5G`; `?` when not finite. */
+/** A count in at most four characters: `999`, `1.2k`, `12k`, `3.4M`, `2.5G`; `—` when not finite. */
 export function fmtCompact(n: number | null | undefined): string {
   if (typeof n !== 'number' || !Number.isFinite(n)) return UNKNOWN
   const sign = n < 0 ? '-' : ''
@@ -38,7 +38,7 @@ export function fmtCompact(n: number | null | undefined): string {
   return `${sign}${s}${units[unit]}`
 }
 
-/** A file size: `512 B`, `1.0 KB`, `20 KB`, `1.2 MB`, `5.0 GB` (1024-based, one decimal under 10); `?` when not finite. */
+/** A file size: `512 B`, `1.0 KB`, `20 KB`, `1.2 MB`, `5.0 GB` (1024-based, one decimal under 10); `—` when not finite. */
 export function fmtBytes(n: number): string {
   if (!Number.isFinite(n)) return UNKNOWN
   let v = Math.max(0, n)
@@ -53,21 +53,7 @@ export function fmtBytes(n: number): string {
   return `${v < 9.95 ? v.toFixed(1) : String(Math.round(v))} ${units[unit]}`
 }
 
-/** A duration: `3.1s`, `46s`, `4m05s`, `1h02m`; `?` for null or not finite. */
-export function fmtSecs(s: number | null | undefined): string {
-  if (typeof s !== 'number' || !Number.isFinite(s)) return UNKNOWN
-  const v = Math.max(0, s)
-  if (v < 9.95) return `${v.toFixed(1)}s`
-  // Round the whole duration first so 59.5 carries into `1m00s`, never `0m60s`.
-  const t = Math.round(v)
-  if (t < 60) return `${t}s`
-  const minutes = Math.floor(t / 60)
-  if (minutes < 60) return `${minutes}m${String(t - minutes * 60).padStart(2, '0')}s`
-  const hours = Math.floor(minutes / 60)
-  return `${hours}h${String(minutes - hours * 60).padStart(2, '0')}m`
-}
-
-/** A percentage already in 0–100: `12%`, or `12.3%` with `digits`; `?` for null or not finite. */
+/** A percentage already in 0–100: `12%`, or `12.3%` with `digits`; `—` for null or not finite. */
 export function fmtPct(p: number | null | undefined, digits = 0): string {
   if (typeof p !== 'number' || !Number.isFinite(p)) return UNKNOWN
   if (digits === 0 && p > 0 && p < 1) return p < 0.05 ? '<0.1%' : `${p.toFixed(1)}%`

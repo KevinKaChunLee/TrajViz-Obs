@@ -156,10 +156,10 @@ test('Desktop consumes both SDK pages in order and shows triage without raw diag
   expect(parts[0]?.text).toBe('/obs')
   expect(parts[1]?.synthetic).toBe(true)
   expect(parts[1]?.text).toContain('Steps 12')
-  expect(parts[1]?.text).toContain('Tokens unknown')
+  expect(parts[1]?.text).toContain('Tokens —')
   expect(parts[1]?.text).toContain('Issues 7')
   expect(parts[1]?.text).toContain('2 failed')
-  expect(parts[1]?.text).toContain('Tool Success · Needs attention')
+  expect(parts[1]?.text).toContain('Tool success · Needs attention')
   expect(parts[1]?.text).toContain('Throughput · Unavailable')
   expect(parts[1]?.text).toContain('Oversized tool outputs · step 0')
   expect(parts[1]?.text).toContain('Tool bottleneck · step 2')
@@ -241,11 +241,14 @@ test('Desktop shows the issue export location relative to the cache, without exp
   const digest = (value: string) => createHash('sha256').update(value).digest('hex')
   const location = `trajviz-obs/opencode1/sessions/${digest(dir).slice(0, 24)}/${digest(sessionID).slice(0, 32)}`
   const folder = path.join(dir, location)
-  const run = spyOn(Runtime.prototype, 'run').mockResolvedValue({ path: path.join(folder, 'issues.json'), text: 'private findings' })
+  const run = spyOn(Runtime.prototype, 'run').mockResolvedValue({ path: path.join(folder, 'issues.json'), text: 'private findings',
+    index: [{ id: 3, category: 'oversized_output', step: 0, auto_fix: true }, { id: 5, category: 'private findings', step: 'private findings' }] })
   const parts = await command('issue_export')
   const argv = run.mock.calls[0]![0]
   expect(argv[argv.indexOf('--artifacts') + 1]).toBe(folder)
   expect(parts[1]?.text).toContain(`${location}/issues.json`)
+  expect(parts[1]?.text).toContain('#3 Oversized tool output · step 0 [auto-fix in OpenCode 2]')
+  expect(parts[1]?.text).toContain('#5 Workflow issue')
   expect(parts[1]?.text).toContain('XDG_CACHE_HOME')
   expect(JSON.stringify(parts)).not.toContain(dir)
   expect(parts[1]?.text).not.toContain(sessionID)

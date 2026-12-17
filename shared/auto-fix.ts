@@ -1,3 +1,13 @@
+/** Build the approval command from typed preview fields, never from display text. */
+export function autoFixApproval(doc: Record<string, unknown>, requestedIssue?: string | true) {
+  const { token, issue, preview } = doc
+  if (doc.dirty || typeof token !== 'string' || !/^[a-f0-9]{24}$/.test(token)
+    || typeof issue !== 'number' || !Number.isSafeInteger(issue) || issue < 1 || issue > 9_999_999
+    || (requestedIssue !== undefined && String(issue) !== requestedIssue)
+    || typeof preview !== 'string' || !preview.trim()) return
+  return { preview, flags: { issue: String(issue), apply: token } }
+}
+
 /** The bridge creates a clean detached copy, then waits for a native session fork
  * before it writes the reviewed instruction. Release only copies the host never used. */
 export async function autoFix(

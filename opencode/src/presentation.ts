@@ -1,6 +1,6 @@
 /** Presentation-only facts shared by the terminal and Desktop renderers. */
 import type { Agent, EmptySnapshot, HealthRow, Snapshot } from './types.js'
-import { safeText } from './tui-model.js'
+import { metricName, safeText } from './tui-model.js'
 
 export type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'agent'
 export function comparisonTone(status: string | undefined): Tone {
@@ -120,7 +120,10 @@ export function resultFragments(input: string, snapshot?: Snapshot | EmptySnapsh
       if (line === 'Issues:') inIssues = true
       else if (['Health:', 'Context:', 'Bottlenecks:', 'Hints:', 'Warnings:'].some(key => line.startsWith(key))) inIssues = false
       for (const key of ['Health:', 'Context:', 'Issues:', 'Bottlenecks:']) if (line.startsWith(key)) mark(key, 'info', 'key')
-      if (line.startsWith('Health:')) for (const row of facts.health) mark(`${safeText(row.metric)} ${row.status}`, healthRowTone(facts, row), 'value')
+      if (line.startsWith('Health:')) for (const row of facts.health) {
+        const label = metricName(row.metric)
+        mark(`${line.includes(label) ? label : safeText(row.metric)} ${row.status}`, healthRowTone(facts, row), 'value')
+      }
       if (line.startsWith(`${facts.counts.assistant_steps.toLocaleString('en-US')} assistant step`)) mark(line, 'info', 'value')
       if (line.startsWith('Context:')) {
         const occupancy = line.slice('Context:'.length).match(/^\s*(\S+)/)?.[1]

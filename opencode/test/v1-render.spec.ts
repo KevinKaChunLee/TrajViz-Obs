@@ -31,7 +31,7 @@ function render(code: string, plain = true) {
       line.spans.filter(span => span.text.trim()).map(span => span.fg.toInts().join(',')))).size
     await plugin.tui({
       app:{version:'1.19.6'}, state:{path:{directory:process.cwd()}}, route:{current:route},
-      lifecycle:{signal:life.signal,onDispose:fn=>dispose=fn}, kv:{get:(_,v)=>v},
+      lifecycle:{signal:life.signal,onDispose:fn=>dispose=fn}, kv:{get:(_,v)=>v,set:noop},
       theme:{current:{text:'white',textMuted:'gray',primary:'blue',accent:'magenta',warning:'yellow',success:'green',error:'red'}},
       keymap:{dispatchCommand:noop,registerLayer:layer=>{
         if (layer.mode === 'base') submit=layer.bindings[0].cmd
@@ -76,6 +76,28 @@ test('1.x uses the available dialog width and marks active tabs without colors',
   expect(narrow).not.toContain('━'.repeat(14))
 })
 
+test('1.x refresh preserves the active tab, expanded view and watch preference', () => {
+  const { updated, calls, closed } = render(`
+    let calls = 0
+    Backend.prototype.snapshot = async () => { calls++; return SNAPSHOT }
+    await run('overview')
+    await mount(dialog,112,40)
+    await frame()
+    for (const key of ['2','f','w','r']) view.mockInput.pressKey(key)
+    await Bun.sleep(30)
+    await mount(dialog,112,40)
+    const updated = await frame()
+    view.mockInput.pressKey('x')
+    await frame()
+    console.log(JSON.stringify({updated,calls,closed:!dialog}))
+  `)
+  expect(updated).toContain('▸2 Tools')
+  expect(updated).toContain('Watch: Off')
+  expect(updated).toContain('f Restore')
+  expect(calls).toBe(2)
+  expect(closed).toBe(true)
+})
+
 test('1.x uses host theme colors and keeps unavailable health distinct from successful results', () => {
   const { summary, colorCount } = render(`
     Backend.prototype.snapshot = async () => ({
@@ -87,7 +109,7 @@ test('1.x uses host theme colors and keeps unavailable health distinct from succ
     console.log(JSON.stringify({summary:await frame(),colorCount:colors()}))
   `, false)
   expect(colorCount).toBeGreaterThan(3)
-  expect(summary).toContain('tool success Unavailable')
+  expect(summary).toContain('Tool success Unavailable')
   expect(summary).not.toContain('N/A · Good')
 })
 
