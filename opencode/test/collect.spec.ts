@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { OpenCode } from '@opencode/client'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { captureSession, validateSource } from '../src/collect.js'
@@ -49,8 +50,29 @@ describe('native OpenCode history collection', () => {
     const source = await captureSession(reader,'ses_root')
     expect(source.messages.map(m=>m.id)).toEqual(['before_compaction','compact','spawn'])
     expect(source.children.map(c=>c.session.id)).toEqual(['ses_child'])
+    expect(source.messages[2]!.content).toMatchObject([
+      { state: { metadata: { sessionID: 'ses_child' } } },
+      { state: { metadata: { sessionId: 'ses_fork' } } },
+      { state: { metadata: { sessionID: 'ses_wrong' } } },
+    ])
+    expect(source.messages[2]).not.toHaveProperty('content.1.state.metadata.sessionID')
     expect(requests[1]).toEqual({sessionID:'ses_root',limit:200,cursor:'opaque+/next='})
     expect(validateSource(source)).toBe(source)
+  })
+
+  test('rejects a subagent tree beyond the bridge depth limit, including externally synced captures', async () => {
+    let last = 32
+    const reader = {
+      session: { get: async ({ sessionID }: { sessionID: string }) => session(sessionID, String(Number(sessionID) - 1)) },
+      message: { list: async ({ sessionID }: { sessionID: string }) => ({ cursor: {}, data: Number(sessionID) === last ? [] : [
+        { type: 'assistant', content: [{ type: 'tool', name: 'agent', state: { metadata: { sessionID: String(Number(sessionID) + 1) } } }] },
+      ] }) },
+    } as unknown as Reader
+    const source = await captureSession(reader, '0')
+    expect(validateSource(source)).toBe(source)
+    expect(() => validateSource({ ...source, session: session('outer'), children: [source] })).toThrow('depth')
+    last++
+    await expect(captureSession(reader, '0')).rejects.toThrow('depth')
   })
 
   test('rejects repeated cursors rather than returning silently truncated history', async () => {
@@ -58,7 +80,88 @@ describe('native OpenCode history collection', () => {
     await expect(captureSession(reader,'ses_root')).rejects.toThrow('repeated a message cursor')
   })
 
-  test('missing child history is an explicit collection failure', async () => {
+  test('deleted children do not drop surviving agents or publish a partial history', async () => {
+    const requests: string[] = []
+    const spawn = (name: string, sessionID: string) => ({ type: 'tool', name, state: { metadata: { sessionID } } })
+    const history = (content: object[], next?: string) => Response.json({ data: [{ type: 'assistant', content }], cursor: { next } })
+    // The 2.x SDK throws a tagged error for a declared 404 without a status property.
+    const client = OpenCode.make({ baseUrl: 'http://fixture.invalid', fetch: (async url => {
+      const { pathname, searchParams } = new URL(String(url))
+      const [, , , id, message] = pathname.split('/')
+      requests.push(pathname)
+      const missing = () => Response.json({ _tag: 'SessionNotFoundError', sessionID: id, message: 'Deleted' }, { status: 404 })
+      if (id === 'gone') return missing()
+      if (!message) return Response.json({ data: session(id!, id === 'root' ? undefined : 'root') })
+      if (id === 'root') return history([spawn('task', 'gone'), spawn('subagent', 'partial'), spawn('agent', 'kept'), spawn('Agent', 'another')])
+      if (id === 'partial') return searchParams.has('cursor') ? missing() : history([], 'next')
+      return history([])
+    }) as typeof fetch })
+    const source = await captureSession(client, 'root')
+    expect(source.children.map(child => child.session.id)).toEqual(['kept', 'another'])
+    expect(source.messages[0]!.content).toHaveLength(4)
+    expect(source.messages[0]).toHaveProperty('content.0.state.metadata.sessionID', 'gone')
+    expect(requests.filter(path => path === '/api/session/kept')).toHaveLength(1)
+    expect(requests.filter(path => path === '/api/session/partial/message')).toHaveLength(2)
+    await expect(captureSession(client, 'gone')).rejects.toThrow('Deleted')
+  })
+
+  test('only child 404 responses are optional, and missing references count toward the family limit', async () => {
+    const refs = ['missing']
+    let error: unknown = { status: 404 }
+    const reader = {
+      session: { get: async ({ sessionID }: { sessionID: string }) => {
+        if (sessionID !== 'root') throw error
+        return session(sessionID)
+      } },
+      message: { list: async () => ({ data: [{ type: 'assistant', content: refs.map(sessionID =>
+        ({ type: 'tool', name: 'agent', state: { metadata: { sessionID } } })) }], cursor: {} }) },
+    } as unknown as Reader
+    expect((await captureSession(reader, 'root')).children).toEqual([])
+    for (error of [{ status: 403 }, { response: { status: 503 } }, { _tag: 'SessionNotFoundError', sessionID: 'root' }]) {
+      await expect(captureSession(reader, 'root')).rejects.toEqual(error)
+    }
+    error = { response: { status: 404 } }
+    refs.push(...Array.from({ length: 63 }, (_, i) => 'deleted' + i))
+    await expect(captureSession(reader, 'root')).rejects.toThrow('64 sessions')
+  })
+
+  test('a nested agent is only attached to its confirmed parent even if another session referenced it first', async () => {
+    const requests: string[] = []
+    const reader = {
+      session: { get: async ({ sessionID }: { sessionID: string }) => {
+        requests.push(sessionID)
+        return session(sessionID, sessionID === 'agent' ? 'parent' : 'root')
+      } },
+      message: { list: async ({ sessionID }: { sessionID: string }) => {
+        const ids = sessionID === 'root' ? ['agent', 'parent'] : ['agent']
+        const content = ids.map(sessionID => ({ type: 'tool', name: 'agent', state: { metadata: { sessionID } } }))
+        return { data: [{ type: 'assistant', content }], cursor: {} }
+      } },
+    } as unknown as Reader
+    const source = await captureSession(reader, 'root')
+    expect(source.children.map(child => child.session.id)).toEqual(['parent'])
+    expect(source.children[0]?.children.map(child => child.session.id)).toEqual(['agent'])
+    expect(source.messages[0]).not.toHaveProperty('content.0.state.metadata.sessionID')
+    expect(source.children[0]?.messages[0]).toHaveProperty('content.0.state.metadata.sessionID', 'agent')
+    expect(requests).toEqual(['root', 'agent', 'parent'])
+  })
+
+  test('cancellation takes precedence over a missing child response', async () => {
+    const controller = new AbortController()
+    const reader = {
+      session: { get: async ({ sessionID }: { sessionID: string }) => {
+        if (sessionID === 'root') return session('root')
+        controller.abort(new Error('capture interrupted'))
+        throw { status: 404 }
+      } },
+      message: { list: async () => ({ data: [{ type: 'assistant', content: [
+        { type: 'tool', name: 'agent', state: { metadata: { sessionID: 'gone' } } },
+      ] }], cursor: {} }) },
+    } as unknown as Reader
+    await expect(captureSession(reader, 'root', controller.signal)).rejects.toThrow('capture interrupted')
+  })
+
+  test('an unexpected child history error remains an explicit collection failure', async () => {
     const reader = {session:{get:async({sessionID}:{sessionID:string})=>{if(sessionID!=='ses_root')throw new Error('child inaccessible');return session(sessionID)}},message:{list:async()=>({data:[{type:'assistant',content:[{type:'tool',name:'subagent',state:{metadata:{sessionID:'ses_child'}}}]}],cursor:{}})}} as unknown as Reader
     await expect(captureSession(reader,'ses_root')).rejects.toThrow('child inaccessible')
   })

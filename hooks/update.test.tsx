@@ -87,6 +87,7 @@ test('update --check reads the running installation and remote catalog without m
   const result = await updatePlugin(h.$, context('update --check', false))
   expect(result.text).toContain('Installed: 1.0.0 · user · trajviz-obs@fixture')
   expect(result.text).toContain('Available: 1.1.0 · remote catalog (HEAD)')
+  expect(result.text).toContain('Run /obs update')
   expect(result.text).toContain('No installation was changed.')
   expect(h.urls).toEqual(['https://raw.githubusercontent.com/owner/repo/HEAD/.claude-plugin/marketplace.json'])
   expect(h.ran.map(call => call.argv)).toEqual([['claude', 'plugin', 'list', '--json']])
@@ -97,12 +98,54 @@ test('version checks preserve pinned refs and identify offline cached evidence w
   const metadata = { fixture: { source: { source: 'github', repo: 'owner/repo', ref: 'release/v1' }, installLocation: MARKET } }
   const pinned = host({ metadata })
   expect((await updatePlugin(pinned.$, context('update --check'))).text).toContain('remote catalog (release/v1)')
-  expect(pinned.urls[0]).toContain('/release%2Fv1/')
+  expect(pinned.urls[0]).toContain('/release/v1/')
   const offline = host({ metadata, fetch: async () => { throw new Error('Offline') }, cached: catalog('1.0.0') })
   const result = await updatePlugin(offline.$, context('update --check'))
   expect(result.text).toContain('Available: 1.0.0 · cached catalog; latest remote version unknown')
   expect(result.text).not.toContain('up to date')
+  expect(result.text).not.toContain('Run /obs update')
   expect(offline.urls).toHaveLength(1)
+})
+
+test('version checks encode ref components separately and reject path traversal', async () => {
+  for (const ref of ['release/v1#beta', '../other', 'release/../other', 'release//other']) {
+    const h = host({ metadata: { fixture: { source: { source: 'github', repo: 'owner/repo', ref } } } })
+    await updatePlugin(h.$, context('update --check'))
+    expect(h.urls).toEqual(ref.includes('#') ? ['https://raw.githubusercontent.com/owner/repo/release/v1%23beta/.claude-plugin/marketplace.json'] : [])
+  }
+})
+
+test('only a newer remote release recommends an update', async () => {
+  for (const [version, current, guidance] of [
+    ['1.0.0', '1.0.0', 'up to date'],
+    ['1.0.0', '0.9.0', '/reload-plugins'],
+    ['0.9.0', '1.0.0', 'Available: 0.9.0'],
+  ] as const) {
+    const h = host({ remote: catalog(version), manifest: { name: 'trajviz-obs', version: current } })
+    const result = await updatePlugin(h.$, context('update --check'))
+    expect(result.text).toContain(guidance)
+    expect(result.text).not.toContain('Run /obs update')
+    expect(h.ran).toHaveLength(1)
+  }
+})
+
+test('explicit checks order prereleases by SemVer precedence and ignore build metadata', async () => {
+  for (const [version, available, upgrade] of [
+    ['1.0.0-rc.1', '1.0.0', true],
+    ['1.0.0-rc.2', '1.0.0-rc.10+build.3', true],
+    ['1.0.0-alpha', '1.0.0-alpha.1', true],
+    ['1.0.0-1', '1.0.0-beta', true],
+    ['1.0.0', '1.1.0-beta.1', true],
+    ['1.0.0', '1.0.0-rc.2', false],
+    ['1.0.0-rc.10', '1.0.0-rc.2', false],
+    ['1.0.0-rc.1+old', '1.0.0-rc.1+new', false],
+    ['1.0.0-rc.1', '1.0.0-rc.02', false],
+  ] as const) {
+    const h = host({ rows: [row({ version })], remote: catalog(available), cached: null })
+    const result = await updatePlugin(h.$, context('update --check'))
+    expect(result.text?.includes('Run /obs update')).toBe(upgrade)
+    expect(h.ran).toHaveLength(1)
+  }
 })
 
 test('invalid, ambiguous, wrong-marketplace and missing catalog versions stay unknown', async () => {
@@ -132,6 +175,32 @@ test('native apply refreshes only this marketplace and updates the exact user sc
   expect(h.timers).toEqual([])
   expect(h.commands).toEqual([])
   expect(h.statuses.at(-1)).toBe(undefined)
+})
+
+test('native refresh and update accept pretty JSON with or without progress and still verify the inventory', async () => {
+  for (const progress of ['', 'Refreshing…\r\n', '{"progress":"installing"}\n']) {
+    let version = '1.0.0'
+    const h = host({ run: async argv => {
+      if (argv[2] === 'list') return ok([row({ version })])
+      if (argv[2] === 'update') version = '1.1.0'
+      const doc = argv[2] === 'marketplace' ? JSON.stringify({ outcome: 'ok' }, null, 2)
+        : '{"details":{"message":"done }"}\n, "outcome":"ok", "newVersion":"1.1.0"\n}'
+      return { ...ok(null), stdout: progress + doc + '\r\n' }
+    } })
+    const result = await updatePlugin(h.$, context())
+    expect(result.text).toContain('Verified installed: 1.1.0')
+    expect(h.ran.at(-1)?.argv[2]).toBe('list')
+  }
+})
+
+test('native refresh rejects trailing garbage, incomplete output and truncated pretty JSON', async () => {
+  const stdout = JSON.stringify({ outcome: 'ok' }, null, 2)
+  for (const failure of [{ stdout: stdout + '\nmore' }, { stdout: stdout.slice(0, -1) }, { stdout, isStdoutTruncated: true }]) {
+    const h = host({ run: async argv => argv[2] === 'list' ? ok([row()]) : { ...ok(null), ...failure } })
+    const result = await updatePlugin(h.$, context())
+    expect(result.exitCode).toBe(1)
+    expect(h.ran).toHaveLength(2)
+  }
 })
 
 test('a verified interactive update schedules the native reload after its command returns', async () => {

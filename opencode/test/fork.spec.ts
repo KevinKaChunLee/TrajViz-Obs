@@ -5,7 +5,20 @@ import path from 'node:path'
 import type { OpenCodeClient } from '@opencode/client'
 import type { Plugin } from '@opencode/plugin'
 import { Backend } from '../src/backend.js'
-import { listenForFork } from '../src/fork.js'
+import { fixReview, listenForFork } from '../src/fork.js'
+
+test('interactive approval requires a clean, structured preview for this issue and session', () => {
+  const input = { sessionID: 'ses_local', runID: 'request', args: 'auto_fix --issue 2' }
+  const data = { issue: 2, preview: 'One change', token: 'abcdef'.repeat(4) }
+  const result = { sessionID: input.sessionID, text: 'Do not parse this text', data }
+  expect(fixReview(input, result)?.apply.args).toBe('auto_fix --issue 2 --apply ' + data.token)
+  for (const invalid of [{ dirty: true }, { issue: 3 }, { token: '0'.repeat(23) }, { token: data.token + ' --issue 1' }, { preview: '' }]) {
+    expect(fixReview(input, { ...result, data: { ...data, ...invalid } })).toBeUndefined()
+  }
+  expect(fixReview(input, { ...result, sessionID: 'other' })).toBeUndefined()
+  expect(fixReview({ ...input, args: 'auto_fix --apply ' + data.token }, result)).toBeUndefined()
+  expect(fixReview({ ...input, args: 'issue_export' }, result)).toBeUndefined()
+})
 
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => { for (const dispose of cleanup.splice(0)) await dispose() })
@@ -37,8 +50,9 @@ async function fixture() {
   const stop = listenForFork(client, parent.id, 'run', { location: parent.location, signal: controller.signal }, () => true)
   backend.requestFork = async data => { emit({ data }) }
   cleanup.push(async () => { stop(); await backend.close(); await rm(root, { recursive: true }) })
-  const apply = () => backend.forkForFix(parent.id, target, controller.signal, 'run')
-  return { apply, backend, controller, child, parent, directory, target, fork, move, emit }
+  const retain = mock(() => {})
+  const apply = () => backend.forkForFix(parent.id, target, controller.signal, 'run', retain)
+  return { apply, backend, controller, child, parent, directory, target, fork, move, emit, retain }
 }
 
 test('only the applying window forks once, and a queued move must reach the worktree', async () => {
@@ -80,6 +94,20 @@ test('reject the source, a pre-existing fork, or an unrelated child even with a 
   child.fork.sessionID = 'ses_other'
   await expect(apply()).rejects.toThrow('verify')
   expect(move).not.toHaveBeenCalled()
+})
+
+test('a fork failure allows cleanup of the unused worktree', async () => {
+  const { apply, fork, retain } = await fixture()
+  fork.mockRejectedValueOnce(new Error('fork rejected'))
+  await expect(apply()).rejects.toThrow('could not fork')
+  expect(retain).not.toHaveBeenCalled()
+})
+
+test('an uncertain move protects the worktree even if the reply fails', async () => {
+  const { apply, move, retain } = await fixture()
+  move.mockRejectedValueOnce(new Error('lost reply'))
+  await expect(apply()).rejects.toThrow('lost reply')
+  expect(retain).toHaveBeenCalledTimes(1)
 })
 
 test('a failed or misdirected move never authorizes editing', async () => {

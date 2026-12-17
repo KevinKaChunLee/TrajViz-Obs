@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { lstat, mkdir, readFile, realpath, rmdir, unlink } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import path from 'node:path'
-import { captureSession, record, validateSource, type NativeSource } from './collect.js'
+import { captureSession, HistoryFormatError, record, validateSource, type NativeSource } from './collect.js'
 import { Runtime, atomicFile, exists, stopChild, type Options } from './runtime.js'
 import { Revisions } from './revisions.js'
 import type { EmptySnapshot, Snapshot } from './types.js'
@@ -15,7 +15,8 @@ import { argvValue, valueArgv } from './shared/args.js'
 import { dashboardUsageArgs } from './telemetry.js'
 
 export type SourceRef = { sessionID: string; transcript: string; artifacts: string; argv: string[]; native?: NativeSource; captureSessionID?: string; promptLiveSource?: string }
-type Server = { child: ChildProcessWithoutNullStreams; url: string; signature: string; preloaded?: boolean }
+type DashboardInfo = { url: string; preloaded?: boolean; labels_preloaded?: boolean }
+type Server = DashboardInfo & { child: ChildProcessWithoutNullStreams; signature: string }
 type PromptSource = {
   sessionID: string; file: string; owners: Set<symbol>; writes: Promise<void>; digest?: string; idleSince: number
   latest?: { text: string; digest: string }; writing?: boolean
@@ -25,6 +26,15 @@ type CaptureRequest = { sessionID: string; claimed?: boolean; resolve(source: Na
 const hash = (text: string | Uint8Array) => createHash('sha256').update(text).digest('hex')
 const sourceIdentity = (file: string, captureSessionID?: string): string => {
   return captureSessionID === undefined ? file : JSON.stringify([file, captureSessionID])
+}
+
+// A newer host UI may be able to decode history that the bundled SDK cannot.
+// Keep permissions, missing roots and capture limits as explicit errors.
+function canRetryViaUI(error: unknown): boolean {
+  const e = record(error)
+  return error instanceof HistoryFormatError ||
+    ['SchemaError', 'ParseError', 'DecodeError', 'ZodError'].includes(String(e._tag ?? e.name)) ||
+    ['Transport', 'MalformedResponse', 'UnsupportedContentType', 'Decode'].includes(String(e.reason))
 }
 
 /** The 1.x host owns the SDK connection. It must never discover a separate 2.x service. */
@@ -48,11 +58,10 @@ export class Backend {
   private readonly pinned = new AsyncLocalStorage<ReadonlyMap<string, NativeSource>>()
   private readonly targets = new Map<string, string>()
   private readonly servers = new Map<string, Server>()
-  private readonly starting = new Map<string, { promise: Promise<{ url: string; preloaded?: boolean }>; controller: AbortController }>()
+  private readonly starting = new Map<string, { promise: Promise<DashboardInfo>; controller: AbortController }>()
   private readonly promptSources = new Map<string, PromptSource>()
   private closing = false
   private closed?: Promise<void>
-  private client?: OpenCodeClient
   private readonly captureRequests = new Map<string, CaptureRequest>()
   requestCapture?: (request: { requestID: string; sessionID: string }) => Promise<void>
   private readonly pendingForks = new Map<string, (forkID?: string) => void>()
@@ -111,7 +120,7 @@ export class Backend {
     })
   }
   /** Fork only on the connected host. Never move, prompt or edit the original session. */
-  async forkForFix(sessionID: string, directory: string, signal: AbortSignal, runID: string): Promise<string> {
+  async forkForFix(sessionID: string, directory: string, signal: AbortSignal, runID: string, retain?: () => void): Promise<string> {
     // In 1.19.6 a fork inherits its source directory even when the caller
     // supplies a different directory, and there is no session.move API.
     if ('capture' in this.ctx) throw new Error('OpenCode 1 cannot move a session fork into a worktree. Use /obs issue_export.')
@@ -142,6 +151,8 @@ export class Backend {
     const current = await host.get(child, options)
     if (!valid(current) || busy(current) || current.location.directory !== local.location.directory) throw new Error('The connected host could not verify the session fork.')
     options.signal.throwIfAborted()
+    // A lost reply does not tell us whether the host has already queued the move.
+    retain?.()
     await host.move({ ...child, directory: target }, options)
     // A move is queued. Wait for the host to report the new location before
     // allowing the caller to use the fork, even when move() has resolved.
@@ -194,9 +205,10 @@ export class Backend {
     if (found.length !== 1) throw new Error(found.length ? `Ambiguous session prefix: ${found.join(', ')}` : `No session matching '${selector}'. Run /obs sessions.`)
     return { sessionID: found[0]! }
   }
-  private async connection(sessionID: string): Promise<OpenCodeClient | undefined> {
+  private async connection(sessionID: string, signal?: AbortSignal): Promise<OpenCodeClient | undefined> {
     if ('capture' in this.ctx) return
-    if (this.client) return this.client
+    // Re-discover and verify each uncached capture. Servers can restart on a
+    // different port or rotate credentials while this plugin stays loaded.
     const { Service } = await import('@opencode/client/service')
     const { OpenCode } = await import('@opencode/client')
     const discovered = await Service.discover({ version: this.ctx.app.version })
@@ -208,12 +220,25 @@ export class Backend {
     const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
     // A standalone/remote plugin must never borrow an unrelated registered service.
     try {
-      const session = await client.session.get({ sessionID }, { signal: AbortSignal.timeout(5000) })
-      const local = record(await this.ctx.session.get({ sessionID } as Parameters<Plugin.Context['session']['get']>[0]))
-      if (session.id !== local.id || session.location.directory !== record(local.location).directory) return undefined
-    } catch { return undefined }
-    this.client = client
+      const timeout = AbortSignal.timeout(5000)
+      const options = { signal: signal ? AbortSignal.any([signal, timeout]) : timeout }
+      const session = await client.session.get({ sessionID }, options)
+      const local = record(await this.ctx.session.get({ sessionID }, options))
+      if (session.id !== sessionID || session.id !== local.id || session.location.directory !== record(local.location).directory) return undefined
+    } catch { signal?.throwIfAborted(); return undefined }
     return client
+  }
+  private async readHistory(sessionID: string, signal?: AbortSignal): Promise<NativeSource> {
+    signal?.throwIfAborted()
+    if ('capture' in this.ctx) return this.ctx.capture(sessionID, signal)
+    try {
+      const client = await this.connection(sessionID, signal)
+      if (client) return validateSource(await captureSession(client, sessionID, signal))
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (!this.requestCapture || !canRetryViaUI(error)) throw error
+    }
+    return this.captureFromUI(sessionID, signal)
   }
   private async capture(sessionID: string, signal?: AbortSignal): Promise<NativeSource> {
     const fixed = this.pinned.getStore()?.get(sessionID)
@@ -223,9 +248,8 @@ export class Backend {
     const pending = this.captures.get(sessionID)
     if (pending) return pending
     const next = (async () => {
-      const client = await this.connection(sessionID)
-      const source = 'capture' in this.ctx ? await this.ctx.capture(sessionID, signal)
-        : client ? validateSource(await captureSession(client, sessionID, signal)) : await this.captureFromUI(sessionID, signal)
+      const source = await this.readHistory(sessionID, signal)
+      signal?.throwIfAborted()
       this.remember(source)
       return source
     })()
@@ -431,8 +455,8 @@ export class Backend {
     const source = await this.session(sessionID, selector, signal, captureSessionID)
     return this.runtime.run<Snapshot | EmptySnapshot>(['snapshot', ...source.argv], signal)
   }
-  async serve(kind: 'dashboard' | 'converge', argv: string[], signal?: AbortSignal, ownerID?: string): Promise<{ url: string; preloaded?: boolean }> {
-    const at = argv.indexOf('--transcript'), labelsAt = argv.indexOf('--labels')
+  async serve(kind: 'dashboard' | 'converge', argv: string[], signal?: AbortSignal, ownerID?: string): Promise<DashboardInfo> {
+    const at = argv.indexOf('--transcript'), labelsAt = argv.indexOf('--cached-labels')
     const identity = at >= 0 ? argv[at + 1]! : argv[argv.indexOf('--data-root') + 1]!
     const captureSessionID = argvValue(argv, 'session-id')
     const canonical = captureSessionID !== undefined ? sourceIdentity(identity, captureSessionID) : /^source-[a-f0-9]{64}\.json$/.test(path.basename(identity)) ? path.dirname(identity) : identity
@@ -441,7 +465,9 @@ export class Backend {
     // Parent-file metadata cannot prove a directory/manifest/JSONL family's
     // children unchanged. An explicit reopen must reload those companions.
     const revision = inspected ? inspected.compound ? randomUUID() : hash(inspected.bytes!) : ''
-    const labelRevision = labelsAt >= 0 ? hash(await readFile(argv[labelsAt + 1]!, 'utf8')) : ''
+    const labelRevision = labelsAt >= 0
+      ? await lstat(argv[labelsAt + 1]!).then(file => [file.size, file.mtimeMs, file.ctimeMs], () => randomUUID())
+      : undefined
     const usageArgs = dashboardUsageArgs(this.ctx.app?.version)
     const signature = JSON.stringify([argv, revision, labelRevision, usageArgs])
     const live = this.servers.get(key)
@@ -455,11 +481,11 @@ export class Backend {
       const launch = await this.runtime.argv([...argv, '--exit-on-stdin', ...usageArgs], startupSignal, ['app'])
       startupSignal.throwIfAborted()
       const child = this.runtime.spawn(launch)
-      return new Promise<{ url: string; preloaded?: boolean }>((resolve, reject) => {
+      return new Promise<DashboardInfo>((resolve, reject) => {
         let buffer = '', stderr = '', settled = false
         let release = () => {}
         child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8')
-        const finish = (error?: Error, result?: {url:string;preloaded?:boolean}) => {
+        const finish = (error?: Error, result?: DashboardInfo) => {
           if (settled) return
           settled = true; clearTimeout(timer); startupSignal.removeEventListener('abort', abort)
           if (error) { stopChild(child); reject(error) }

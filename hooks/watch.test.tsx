@@ -14,7 +14,7 @@ const STATE_JSON = JSON.stringify(runtimeState(VENV_PY))
 const DERIVED = `${HOME}/.claude/projects/-Users-me-p/abc.jsonl`
 const USAGE = { startedAt: 0, context: { window: 1_000_000, percent: 24 }, rateLimits: [] }
 const NOW = 1_761_150_000_000
-const LINE = 'obs · ctx 24% · 196 tools 96% · 3 issues'
+const LINE = 'ctx 24% · 196 tools 96% · 3 issues'
 
 /** A second snapshot, told from the fixture by its step count. */
 const SECOND = { ...SNAPSHOT, counts: { ...SNAPSHOT.counts, assistant_steps: 350 } }
@@ -48,10 +48,10 @@ test('shouldRefresh: busy, too large, the debounce (and what is left of it), an 
 
 test('statusLine: the engine context, the tool calls and their success, the issues', () => {
   expect(statusLine(SNAPSHOT, USAGE)).toBe(LINE)
-  // Without the engine's figure, TrajViz's; one issue is singular; an unknown rate is `?`.
+  // Without the engine's figure, TrajViz's; one issue is singular; an unknown rate is `—`.
   const one = { ...SNAPSHOT, issues: SNAPSHOT.issues.slice(0, 1), tools: { ...SNAPSHOT.tools, calls: 49, success_rate: null } }
-  expect(statusLine(one, null)).toBe('obs · ctx 71% · 49 tools ? · 1 issue')
-  expect(statusLine({ ...SNAPSHOT, issues: [] }, { ...USAGE, context: { window: 1_000_000 } })).toBe('obs · ctx 71% · 196 tools 96% · 0 issues')
+  expect(statusLine(one, null)).toBe('ctx 71% · 49 tools — · 1 issue')
+  expect(statusLine({ ...SNAPSHOT, issues: [] }, { ...USAGE, context: { window: 1_000_000 } })).toBe('ctx 71% · 196 tools 96% · 0 issues')
   expect(statusLine({ ...SNAPSHOT, counts: { ...SNAPSHOT.counts, issues: 37 } }, USAGE)).toContain('37 issues')
 })
 
@@ -286,13 +286,13 @@ test('the trailing refresh is decided afresh when it fires: watch off by then ru
   h.stat = { size: 2_000, mtimeMs: NOW + 1_000 }
   await h.clock.advance(1_000)
   await turnEnds($, h)
-  expect(await obs($, 'statusline off')).toBe('obs: statusline off')
+  expect(await obs($, 'statusline off')).toBe('statusline off')
   await h.clock.advance(2_000)
   expect(h.ran).toHaveLength(1)
   expect(h.statuses).toEqual([LINE, undefined])
 
   // On again, a turn inside the next window, and the trailing refresh runs and draws the line.
-  expect(await obs($, 'statusline on')).toBe('obs: statusline on')
+  expect(await obs($, 'statusline on')).toBe('statusline on')
   await h.clock.advance(3_000)
   await turnEnds($, h)
   expect(h.ran).toHaveLength(2)
@@ -311,14 +311,14 @@ test('with the pane closed, watch alone runs nothing; watch off leaves an open p
   await turnEnds($, h)
   expect(h.ran).toEqual([])
   h.panes = [OBS_PANE]
-  expect(await obs($, 'watch off')).toBe('obs: watch off')
+  expect(await obs($, 'watch off')).toBe('Watch: Off')
   await turnEnds($, h)
   expect(h.ran).toEqual([])
-  expect(await obs($, 'watch on')).toBe('obs: watch on')
+  expect(await obs($, 'watch on')).toBe('Watch: On')
   await turnEnds($, h)
   expect(h.ran.map(r => r[3])).toEqual(['snapshot'])
   // No argument flips it; anything else is the usage line.
-  expect(await obs($, 'watch')).toBe('obs: watch off')
+  expect(await obs($, 'watch')).toBe('Watch: Off')
   expect(await obs($, 'watch maybe')).toBe('Usage: /obs watch [on|off]')
 })
 
@@ -329,9 +329,9 @@ test('statusline on runs the snapshot after a turn and pins the summary line', {
   expect(h.ran.map(r => r[3])).toEqual(['snapshot'])
   expect(h.statuses).toEqual([LINE])
   // Off clears the line; on draws it again from the latest snapshot without a run.
-  expect(await obs($, 'statusline off')).toBe('obs: statusline off')
+  expect(await obs($, 'statusline off')).toBe('statusline off')
   expect(h.statuses).toEqual([LINE, undefined])
-  expect(await obs($, 'statusline on')).toBe('obs: statusline on')
+  expect(await obs($, 'statusline on')).toBe('statusline on')
   expect(h.statuses).toHaveLength(3)
   expect(h.statuses[2]).toBe(LINE)
   expect(h.ran).toHaveLength(1)
@@ -387,7 +387,7 @@ test('setup finishes while restoring live usage is blocked, and a later off togg
   await gate.started
   try {
     expect(await setup).toContain('is set up')
-    expect(await obs($, 'statusline off')).toBe('obs: statusline off')
+    expect(await obs($, 'statusline off')).toBe('statusline off')
   } finally {
     gate.release()
     await h.clock.settle()
@@ -483,7 +483,7 @@ test('turning the status line off while its usage read is blocked keeps it clear
   const drawing = obs($, 'statusline on')
   await gate.started
   try {
-    expect(await obs($, 'statusline off')).toBe('obs: statusline off')
+    expect(await obs($, 'statusline off')).toBe('statusline off')
     expect(h.statuses).toEqual([undefined])
   } finally {
     gate.release()
@@ -524,12 +524,12 @@ test('statusline off while a run is in flight: the finished run leaves the line 
   expect(h.ran).toEqual([])
   await h.clock.advance(5_000)
   expect(h.ran.map(r => r[3])).toEqual(['snapshot'])
-  expect(await obs($, 'statusline off')).toBe('obs: statusline off')
+  expect(await obs($, 'statusline off')).toBe('statusline off')
   expect(h.statuses).toEqual([undefined])
   await h.clock.advance(5_000)
   // The run finished and stored its snapshot (`statusline on` draws it without a run), but drew no line.
   expect(h.statuses).toEqual([undefined])
-  expect(await obs($, 'statusline on')).toBe('obs: statusline on')
+  expect(await obs($, 'statusline on')).toBe('statusline on')
   expect(h.statuses).toEqual([undefined, LINE])
   expect(h.ran).toHaveLength(1)
 })
@@ -555,7 +555,7 @@ test('statusline off while the stat of a too-large session is in flight: the lar
   h.stat = { size: TOO_LARGE_BYTES + 1, mtimeMs: NOW }
   h.delayMs = 5_000
   await turnEnds($, h)
-  expect(await obs($, 'statusline off')).toBe('obs: statusline off')
+  expect(await obs($, 'statusline off')).toBe('statusline off')
   await h.clock.advance(5_000)
   expect(h.statuses).toEqual([undefined])
   // The toast is still said, once.

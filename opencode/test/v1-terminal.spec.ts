@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test'
 import type { TuiPluginApi } from '@opencode-ai/plugin/tui'
+import { execFileSync } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Backend, type V1Host } from '../src/backend.js'
 import { commandUsageOutcome } from '../src/telemetry.js'
 import { registerCommands, terminalHost } from '../src/v1/host.js'
@@ -78,13 +80,21 @@ test('folded and multiline Obs commands cannot run unseen or fall through to a p
   expect(enter(fold, prompt, () => ' /obs update\nignored\nlines')).toBe(true)
   expect(enter('/obs ' + fold, prompt, () => '/obs update')).toBe(true)
   expect(enter('/obs help\nignored')).toBe(true)
-  expect(enter('/OBS update')).toBe(true)
   expect(enter(fold, prompt, () => { throw new Error('Unavailable') })).toBe(true)
   expect(enter(fold)).toBe(true)
   expect(calls).toEqual([])
   expect(clear).not.toHaveBeenCalled()
-  expect(toast).toHaveBeenCalledTimes(7)
+  expect(toast).toHaveBeenCalledTimes(6)
   expect(toast.mock.calls[0]![0].message).toContain('/obs')
+  dispose()
+})
+
+test('mixed-case commands keep the draft and explain how to correct the spelling', () => {
+  const { enter, calls, toast, clear, dispose } = terminalPrompt()
+  for (const command of ['/OBS update', '/Obs', '  /oBS help']) expect(enter(command)).toBe(true)
+  expect(calls).toEqual([])
+  expect(clear).not.toHaveBeenCalled()
+  expect(toast.mock.calls.map(([notice]) => notice.message)).toEqual(Array(3).fill('Draft kept. Use lowercase /obs to run this command.'))
   dispose()
 })
 
@@ -138,10 +148,14 @@ test('terminal command handling shares the session resolver, bridge and local pr
   expect(result.sessionID).toBe('ses_first')
   expect(commandUsageOutcome(result)).toBe('empty')
   expect(runtime.mock.calls[0]![0]).toContain('128000')
-  expect((await run('watch off')).text).toBe('watch off')
-  expect((await run('watch')).text).toBe('watch off')
+  expect((await run('watch off')).text).toBe('Watch: Off')
+  expect((await run('watch')).text).toBe('Watch: On')
+  expect((await run('watch')).text).toBe('Watch: Off')
   expect((await run('statusline on')).text).toBe('statusline on')
+  expect((await run('statusline')).text).toBe('statusline off')
+  expect((await run('statusline')).text).toBe('statusline on')
   expect(commandUsageOutcome(await run('pane close more'))).toBe('rejected')
+  expect((await controller.run('home', 'pane --session ses_first')).text).toContain('Open a session')
   expect(closePane).not.toHaveBeenCalled()
   await run('pane close')
   expect(closePane).toHaveBeenCalledTimes(1)
@@ -161,6 +175,55 @@ test('cancel interrupts work, prevents overlapping commands and releases the ter
   expect((await run('help')).text).toContain('OpenCode 1')
 })
 
+test('a paused status line loads on session switches and stays paused on idle', () => {
+  // Keep the real OpenTUI JSX transform isolated from logic-only tests.
+  const code = `
+    import { testRender } from '@opentui/solid'
+    import { createSignal } from 'solid-js'
+    import { SNAPSHOT } from '../hooks/testdata/snapshot.ts'
+    import { Backend } from './src/backend.ts'
+    import plugin from './src/v1/tui.tsx'
+    const noop = () => {}, events = {}, calls = [], life = new AbortController()
+    const [id, setID] = createSignal('ses_first')
+    let slot, dispose
+    Backend.prototype.snapshot = async session => {
+      calls.push(session)
+      return { ...SNAPSHOT, counts: { ...SNAPSHOT.counts, assistant_steps: session === 'ses_first' ? 11 : 22 } }
+    }
+    await plugin.tui({
+      app: { version: '1.19.6' }, state: { path: { directory: process.cwd() } },
+      lifecycle: { signal: life.signal, onDispose: fn => dispose = fn },
+      route: { get current() { return { name: 'session', params: { sessionID: id() } } } },
+      kv: { get: (key, fallback) => fallback }, theme: { current: { primary: '#ff0000' } },
+      keymap: { registerLayer: () => noop }, tuiConfig: { keybinds: { get: () => [{}] } },
+      event: { on: (name, fn) => { events[name] = fn; return noop } },
+      slots: { register: ({ slots }) => slot = slots.session_prompt_right },
+      ui: { toast: ({ message }) => { throw new Error(message) } },
+    }, { watch: false, statusline: true })
+    const view = await testRender(() => slot(null, { get session_id() { return id() } }),
+      { width: 80, height: 4, consoleMode: 'disabled' })
+    const frames = []
+    try {
+      for (const sessionID of ['ses_first', 'ses_next']) {
+        setID(sessionID)
+        for (let i = 0; i < 80 && calls.at(-1) !== sessionID; i++) await Bun.sleep(20)
+        await view.renderOnce(); await view.flush()
+        frames.push(view.captureCharFrame())
+      }
+      events['session.idle']({ properties: { sessionID: id() } })
+      await Bun.sleep(650)
+    } finally { life.abort(); await dispose(); await view.dispose() }
+    console.log(JSON.stringify({ calls, frames }))
+  `
+  const rendered = execFileSync(process.execPath, ['--preload', '@opentui/solid/preload', '--eval', code], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', timeout: 12_000,
+  })
+  const { calls, frames } = JSON.parse(rendered)
+  expect(calls).toEqual(['ses_first', 'ses_next'])
+  expect(frames[0]).toContain('obs: 11 steps')
+  expect(frames[1]).toContain('obs: 22 steps')
+}, 15_000)
+
 function availableUpdate() {
   const plan: LocalUpdatePlan = {
     token: 'reviewed', root: directory, branch: 'main', remote: 'https://github.com/rshu/TrajViz-Obs.git',
@@ -171,6 +234,15 @@ function availableUpdate() {
   return plan
 }
 
+test('lazy terminal controllers keep the module load time for update restart checks', () => {
+  const loadedAt = controller['updater']['loadedAt']
+  const later = Date.now() + 60_000
+  spyOn(Date, 'now').mockReturnValue(later)
+  const reopened = new TerminalController(backend, controller['actions'], new AbortController().signal)
+  expect(loadedAt).toBeGreaterThan(0)
+  expect(reopened['updater']['loadedAt']).toBe(loadedAt)
+})
+
 test('update checks and declined plans never apply changes, confirmation uses only the reviewed token', async () => {
   const plan = availableUpdate()
   const apply = spyOn(LocalCheckoutUpdater.prototype, 'apply').mockResolvedValue({ state: 'updated', text: 'Updated to 0.6.1. Restart the OpenCode 1 terminal.' })
@@ -178,7 +250,7 @@ test('update checks and declined plans never apply changes, confirmation uses on
   expect(confirm).not.toHaveBeenCalled()
   expect((await run('update')).text).toContain('cancelled')
   const detail = confirm.mock.calls[0]![1]
-  for (const item of [directory, plan.effectiveRemote, plan.available, '0.6.0 → 0.6.1', 'dashboards', 'rebuild', 'Restart']) {
+  for (const item of [directory, plan.effectiveRemote, plan.available.slice(0, 12), '0.6.0 → 0.6.1', 'dashboards', 'rebuild', 'Restart']) {
     expect(detail).toContain(item)
   }
   expect(detail.split('\n').length).toBeLessThanOrEqual(7)

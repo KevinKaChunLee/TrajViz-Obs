@@ -195,7 +195,7 @@ export type DataQuality = {
 
 /** The bridge's `snapshot` document: mirrors the contract exactly. */
 export type Snapshot = {
-  auto_fix_comparison?: { summary: string }
+  auto_fix_comparison?: { summary: string; status?: 'pending' | 'improved' | 'unchanged' | 'regressed' | 'inconclusive' }
   schema_version: 1
   empty?: false
   generated_at: string

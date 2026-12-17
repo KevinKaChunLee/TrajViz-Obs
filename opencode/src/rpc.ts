@@ -12,6 +12,7 @@ export type CommandResult = {
   data?: unknown
   url?: string
   preloaded?: boolean
+  labelsPreloaded?: boolean
   path?: string
   sessionID?: string
   tab?: string
@@ -32,7 +33,8 @@ const sessionID = z.string().min(1).max(256)
 const snapshot = z.custom<Snapshot | EmptySnapshot>(v => typeof v === 'object' && v !== null)
 const result = z.object({
   text: z.string(), snapshot: snapshot.optional(), data: z.unknown().optional(),
-  url: z.string().optional(), preloaded: z.boolean().optional(), path: z.string().optional(), sessionID: sessionID.optional(), tab: z.string().optional(),
+  url: z.string().optional(), preloaded: z.boolean().optional(), labelsPreloaded: z.boolean().optional(),
+  path: z.string().optional(), sessionID: sessionID.optional(), tab: z.string().optional(),
   confirmation: z.object({ id: z.string(), title: z.string(), message: z.string() }).optional(),
 })
 const runInput = z.object({ sessionID, args: z.string().max(32768), runID: z.string().min(1).max(256), useSynced: z.boolean().optional(), paneSnapshot: z.literal(true).optional(), confirmationID: z.string().optional(), model: z.object({ providerID: z.string(), id: z.string(), variant: z.string().optional() }).optional() })

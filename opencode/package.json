@@ -12,6 +12,8 @@
   "exports": {
     ".": "./src/server.ts",
     "./tui": "./dist/tui.js",
+    "./tui-v1": "./dist/tui-v1.js",
+    "./desktop-v1": "./dist/desktop-v1.js",
     "./gui-experimental": "./dist/gui-experimental.cjs",
     "./rpc": "./src/rpc.ts"
   },

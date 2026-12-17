@@ -31,10 +31,10 @@ function harness() {
 describe('OpenCode plugin updates', () => {
   test('a current checkout verifies both loaded generations and clears a prebuild restart receipt after a versioned update', async () => {
     const h = harness(); h.info.source = { type: 'local', path: '/server/TrajViz-Obs/opencode' }; h.options.check = true
-    h.local.localUpdateCheck.mockResolvedValue({ state: 'current', text: 'The checkout is current.', installedVersion: manifest.version, previousVersion: '0.0.1', finishedAt: 2000, restartRequired: true })
+    h.local.localUpdateCheck.mockResolvedValue({ state: 'current', text: `Version: ${manifest.version}\nThe checkout is current.`, installedVersion: manifest.version, previousVersion: '0.0.1', finishedAt: 2000, restartRequired: true })
     h.local.localUpdateStatus.mockResolvedValue({ version: manifest.version, loadedAt: 1000 })
     const result = await h.run()
-    expect(result.text).toContain(`Loaded server version: ${manifest.version}`)
+    expect(result.text.split(manifest.version)).toHaveLength(2)
     expect(result.text).toContain('loaded UI and server match')
     expect(result.restartRequired).toBeUndefined()
     expect(h.local.localUpdateStart).not.toHaveBeenCalled(); expect(h.plugin.update).not.toHaveBeenCalled()
@@ -102,7 +102,7 @@ describe('OpenCode plugin updates', () => {
     h.options.check = true
     const result = await h.run()
     expect(result.state).toBe('available')
-    expect(result.text).toContain(`Loaded UI version: ${manifest.version}`)
+    expect(result.text).toContain(`Loaded UI and server: ${manifest.version}`)
     expect(result.text).toContain('Installed: 1.0.0'); expect(result.text).toContain('Available: 1.0.1')
     expect(h.local.localUpdateCheck.mock.calls[0]).toEqual([{ sourcePath: "/server/owner's checkout/opencode" }, { location: { directory: '/remote/project' }, signal: h.controller.signal }])
     expect(h.local.localUpdateStart).not.toHaveBeenCalled(); expect(h.session.active).not.toHaveBeenCalled()
@@ -123,7 +123,8 @@ describe('OpenCode plugin updates', () => {
       expect(pollInput).toEqual({ sourcePath: input.sourcePath, runID: input.runID }); expect(pollOptions).toEqual(options)
     }
     const prompt = h.confirm.mock.calls[0]?.[0].message
-    for (const expected of ['https://server.example:4096', 'Checkout: /server/TrajViz-Obs', 'Branch: main', 'https://github.com/rshu/TrajViz-Obs.git', 'Transport: /server/update-mirror', 'a'.repeat(40), 'b'.repeat(40), 'bun install --frozen-lockfile', 'bun run build', 'Restart the server only after']) expect(prompt).toContain(expected)
+    expect(prompt).not.toMatch(/[a-f0-9]{40}/)
+    for (const expected of ['https://server.example:4096', 'Checkout: /server/TrajViz-Obs', 'Branch: main', 'https://github.com/rshu/TrajViz-Obs.git', 'Transport: /server/update-mirror', 'a'.repeat(12), 'b'.repeat(12), 'bun install --frozen-lockfile', 'bun run build', 'Restart the server only after']) expect(prompt).toContain(expected)
     expect(h.local.localUpdateStart).toHaveBeenCalledTimes(1); expect(h.session.active).toHaveBeenCalledTimes(2)
     expect(h.plugin.update).not.toHaveBeenCalled(); expect(h.plugin.check).not.toHaveBeenCalled()
     expect(h.progress.mock.calls.some(([text]) => text === 'Building the adapter…')).toBe(true)

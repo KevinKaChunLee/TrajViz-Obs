@@ -63,6 +63,47 @@ async function fastPolling(run: (elapsed: () => number) => Promise<void>) {
 }
 
 describe('Desktop command coordination', () => {
+  test('a reviewed fix rechecks the session and dispatches exactly one distinct apply phase', async () => {
+    const h = connection(), { ui, hooks } = controller(), token = 'a'.repeat(24)
+    h.rpc.run.mockResolvedValueOnce({ sessionID: h.origin.id, text: 'Manual fallback ' + token,
+      data: { issue: 3, token, preview: 'Append one line to AGENTS.md' } })
+      .mockResolvedValueOnce({ text: 'Repeat turn 1 in the fork.' })
+    try {
+      const job = ui.start(h.origin, 'auto_fix --issue 3')
+      await job.done
+      expect(hooks.confirm).toHaveBeenCalledTimes(1)
+      expect(hooks.confirm.mock.calls[0]?.[0]).toEqual({ id: job.id, title: 'Apply fix?', message: 'Append one line to AGENTS.md' })
+      expect(h.rpc.sync).toHaveBeenCalledTimes(2)
+      expect(h.rpc.run.mock.calls.map(([input]) => [input.runID, input.args, input.confirmationID])).toEqual([
+        [job.id, 'auto_fix --issue 3', undefined], [job.id, 'auto_fix --issue 3 --apply ' + token, 'apply'],
+      ])
+      expect(h.rpc.events.on.mock.calls.map(([name]) => name)).toEqual(['fork'])
+      expect(ui.jobs.get(job.id)?.text).toContain('Repeat turn 1')
+      expect(ui.jobs.get(job.id)?.args).not.toContain(token)
+    } finally { ui.dispose() }
+  })
+
+  test('decline, session switch and reconnect revoke an open fix without arming a fork', async () => {
+    for (const action of ['decline', 'switch', 'reconnect']) {
+      const h = connection(), { ui, hooks } = controller(), entered = Promise.withResolvers<void>(), answer = Promise.withResolvers<boolean>()
+      h.rpc.run.mockResolvedValueOnce({ sessionID: h.origin.id, text: 'Preview',
+        data: { issue: 2, preview: 'One change', token: 'b'.repeat(24) } })
+      hooks.confirm.mockImplementation(async () => { entered.resolve(); return answer.promise })
+      try {
+        const job = ui.start(h.origin, 'auto_fix')
+        await entered.promise
+        if (action === 'decline') answer.resolve(false)
+        else if (action === 'switch') { h.origin.current = () => false; ui.cancelStaleUpdates() }
+        else ui.cancelStaleUpdates(h.client as unknown as OpenCodeClient)
+        await job.done
+        answer.resolve(true); await tick()
+        expect(ui.jobs.get(job.id)?.text).toMatch(/cancelled/i)
+        expect(h.rpc.run).toHaveBeenCalledTimes(1)
+        expect(h.rpc.events.on).not.toHaveBeenCalled()
+      } finally { ui.dispose() }
+    }
+  })
+
   test('connection changes abort an open native update confirmation without calling either server updater', async () => {
     for (const disconnect of [false, true]) {
       const h = connection(), other = connection('new'), { ui, hooks } = controller(), entered = Promise.withResolvers<void>(), answer = Promise.withResolvers<boolean>()
@@ -297,6 +338,22 @@ describe('Desktop command coordination', () => {
     } finally { ui.dispose() }
   })
 
+  test('dashboard stop follows the selected owner without reading or syncing its history', async () => {
+    const { ui } = controller(), h = connection()
+    try {
+      ui.view(h.origin).selected = { id: 'ses_other' }
+      const args = ui.follow(h.origin, 'dashboard stop')
+      expect(args).toContain('ses_other')
+      h.client.session.get.mockRejectedValue(new Error('Session no longer available'))
+      await ui.start(h.origin, args).done
+      expect(h.rpc.start.mock.calls[0]?.[0]).toMatchObject({ sessionID: h.origin.id, args })
+      expect(h.client.session.get).not.toHaveBeenCalled()
+      expect(h.messages).not.toHaveBeenCalled()
+      expect(h.rpc.sync).not.toHaveBeenCalled()
+      expect(ui.target(h.origin)).toEqual({ id: 'ses_other' })
+    } finally { ui.dispose() }
+  })
+
   test('following a saved capture preserves explicit selectors and leaves setup commands sessionless', async () => {
     const h = connection(), { ui } = controller()
     h.rpc.resolve.mockResolvedValueOnce({ sessionID: 'capture_A', path: '/server/capture.json' })
@@ -304,8 +361,28 @@ describe('Desktop command coordination', () => {
     try {
       await ui.start(h.origin, 'overview --session /server/capture.json --session-id A').done
       expect(ui.follow(h.origin, 'issues')).toContain('--session-id')
+      for (const command of ['analyze', '  analyze', '"analyze"', "  'analyze'"]) {
+        expect(ui.follow(h.origin, command + ' -- --session')).toBe('analyze --session "/server/capture.json" --session-id "A" -- --session')
+        const explicit = command + ' --session ses_other'
+        expect(ui.follow(h.origin, explicit)).toBe(explicit)
+      }
       for (const args of ['help', 'setup --extras app', 'doctor', 'schemas /server/schemas', 'sessions 20', 'watch off', 'statusline on', 'cancel']) expect(ui.follow(h.origin, args)).toBe(args)
       for (const args of ['issues --session ses_other', "analyze what's missing --session ses_other", 'overview --session /server/capture.json --session-id B']) expect(ui.follow(h.origin, args)).toBe(args)
+    } finally { ui.dispose() }
+  })
+
+  test('the saved-session pane routes report without capture and auto_fix to the current session', async () => {
+    const h = connection(), { ui } = controller()
+    ui.view(h.origin).selected = { id: 'capture_A', selector: '/server/capture.json', captureSessionID: 'A' }
+    try {
+      for (const sub of ['report', 'auto_fix']) {
+        const args = ui.follow(h.origin, sub)
+        expect(args).toBe(sub)
+        await ui.start(h.origin, args).done
+        expect(h.rpc.start.mock.calls.at(-1)?.[0]).toMatchObject({ sessionID: h.origin.id, args })
+        expect(h.rpc.sync).toHaveBeenCalledTimes(sub === 'report' ? 0 : 1)
+      }
+      expect(h.rpc.resolve).not.toHaveBeenCalled()
     } finally { ui.dispose() }
   })
 

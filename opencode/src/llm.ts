@@ -39,7 +39,7 @@ async function request(backend: Backend, input: RunInput, signal: AbortSignal): 
   const source = await backend.session(input.sessionID, selector, signal, captureSessionID)
   const extras: string[] = []
   if (feature === 'analyze') {
-    if (analyze?.question) extras.push('--question', analyze.question)
+    if (analyze?.question) extras.push(...valueArgv('question', analyze.question))
   } else if (feature === 'fixes') {
     if (flags.limit !== undefined) extras.push('--limit', String(flags.limit))
   } else {
@@ -50,7 +50,7 @@ async function request(backend: Backend, input: RunInput, signal: AbortSignal): 
     if (flags['assistant-only'] === true) extras.push('--assistant-only')
     const out = flags.out ?? flags.o
     if (out !== undefined) extras.push('--out', String(out))
-    if (backend.options.llm !== 'env' && (flags['max-tokens'] !== undefined || flags.temperature !== undefined)) throw new Error('--max-tokens and --temperature require llm=env; OpenCode 2.2.2 native generation uses the host model settings.')
+    if (backend.options.llm !== 'env' && (flags['max-tokens'] !== undefined || flags.temperature !== undefined)) throw new Error('--max-tokens and --temperature require llm=env. Native generation uses the OpenCode model settings.')
   }
   if (feature === 'label' && (flags.out !== undefined || flags.o !== undefined)) {
     // Validate against the original family before replay uses its immutable copy.

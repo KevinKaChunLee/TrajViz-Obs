@@ -4,6 +4,7 @@
 // declaration (validate follows `$` into one).
 import type { EngineInterface, ModelEffort, PluginOptions } from 'claude-code'
 import { fmtCompact, fmtInt } from './format'
+import { confirmAction } from '../render/confirmation'
 
 export type Feature = 'analyze' | 'fixes' | 'label'
 
@@ -34,6 +35,12 @@ export type RunResult = { replies: Reply[]; usage: Usage }
 
 /** The most calls run without asking in an interactive session. */
 export const ASK_ABOVE = 4
+
+/** A single replaceable progress message leaves the pinned status and transcript alone. */
+export function labelProgress($: EngineInterface, calls: number, step?: number): void {
+  const text = calls === 0 ? undefined : step ? `Labeling step ${fmtInt(step)} of ${fmtInt(calls)}…` : `Labeling ${fmtInt(calls)} steps…`
+  $.ui.toast(text, { place: 'bar', key: 'obs-label', timeoutMs: 60_000 })
+}
 
 /** Pacing waits count against Claude Code's 10-second hook budget. */
 export const SESSION_DELAY_TEXT = '--delay above zero requires llm=env; Claude Code limits hook wait time to 10 seconds.'
@@ -79,8 +86,11 @@ export async function loadPrompts($: EngineInterface, plan: PromptPlan): Promise
 
 /** Whether the person lets `calls` model calls run (a dismissed ask, which rejects, is no). */
 export async function confirmCalls($: EngineInterface, calls: number): Promise<boolean> {
+  const question = `Run ${fmtInt(calls)} model calls?`
+  const answer = await confirmAction($, question, RUN)
+  if (answer !== undefined) return answer
   try {
-    return (await $.ui.ask(`Run ${fmtInt(calls)} model calls?`, [RUN, 'Cancel'])) === RUN
+    return (await $.ui.ask(question, [RUN, 'Cancel'])) === RUN
   } catch {
     return false
   }
@@ -113,18 +123,24 @@ export async function runPlan(
   if (opts.confirm && prompts.length > ASK_ABOVE && !(await confirmCalls($, prompts.length))) return null
   const usage: Usage = { input: 0, cache_read: 0, cache_write: 0, output: 0 }
   const replies: Reply[] = []
-  for (const p of prompts) {
-    const r = await $.model.complete({
-      model,
-      ...(p.system ? { system: p.system } : {}),
-      prompt: p.prompt,
-      maxTokens: p.max_tokens,
-      ...(opts.effort ? { effort: opts.effort } : {}),
-      timeoutMs: p.timeout_s * 1000,
-    })
-    sum(usage, r.usage)
-    if (r.isAnswered) replies.push({ index: p.index, text: r.text })
-    else replies.push({ index: p.index, error: r.reason === 'api-error' && r.status !== null ? `${r.reason} ${r.status}` : r.reason })
+  const progress = opts.confirm && plan.feature === 'label' && prompts.length > 1
+  try {
+    for (const p of prompts) {
+      if (progress) labelProgress($, prompts.length, replies.length + 1)
+      const r = await $.model.complete({
+        model,
+        ...(p.system ? { system: p.system } : {}),
+        prompt: p.prompt,
+        maxTokens: p.max_tokens,
+        ...(opts.effort ? { effort: opts.effort } : {}),
+        timeoutMs: p.timeout_s * 1000,
+      })
+      sum(usage, r.usage)
+      if (r.isAnswered) replies.push({ index: p.index, text: r.text })
+      else replies.push({ index: p.index, error: r.reason === 'api-error' && r.status !== null ? `${r.reason} ${r.status}` : r.reason })
+    }
+  } finally {
+    if (progress) labelProgress($, 0)
   }
   return { replies, usage }
 }

@@ -211,7 +211,7 @@ def test_cli_integer_placeholders_have_cost_observation_flags_and_schema_valid_v
     assert isinstance(summary["outcome"]["compared_tokens"], int)
     assert summary["outcome"]["compared_tokens_observed"] is False
     assert summary["alignment"]["alignment_f1_observed"] is False
-    assert "F1 ?" in result["text"]
+    assert "F1 —" in result["text"]
     saved = json.loads(Path(result["path"]).read_text())["views"]
     assert all(segment["overhead_observed"] is False
                for segment in saved["segment_costs"]["data"]["segment_comparison"])
@@ -227,7 +227,7 @@ def test_cli_and_scorecard_preserve_zero_elapsed_without_assistant_duration(nati
                               out_dir=tmp_path / "artifacts")
     assert result["summary"]["outcome"]["reference_duration_s"] == 0
     assert result["summary"]["outcome"]["reference_duration_s_observed"] is True
-    assert "| wall clock | 0s | 0s |" in result["text"]
+    assert "| Elapsed | 0.0s | 0.0s |" in result["text"]
     rows = project_scorecard(tv.compare_runs([run, run]), [run, run])["rows"]
     assert all(row["wall_clock_s"] == 0 and row["wall_clock_fmt"] != "?" for row in rows)
 
@@ -254,7 +254,7 @@ def test_cli_similarity_text_hides_an_unknown_weighted_score(native_run, tmp_pat
     unknown_path, _ = native_run(partial=True)
     result = scorecard(known, [str(unknown_path)], fuzzy=False, labels=["known", "partial"], no_self=False,
                        out_dir=tmp_path / "artifacts")
-    assert "Similarity to baseline known: partial ?" in result["text"]
+    assert "Similarity to baseline known: partial —" in result["text"]
     behavior = json.loads(Path(result["path"]).read_text())["views"]["run_behavior"]
     assert all(isinstance(score, (int, float)) for values in behavior["data"]["similarity"].values()
                for score in values.values())

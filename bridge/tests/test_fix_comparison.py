@@ -38,7 +38,7 @@ def turn(start, prompt="Read the log", output="checksum"):
 def tree(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    path = tmp_path / ".codex" / "worktrees" / ("obs-" + "a" * 24) / "test project"
+    path = tmp_path / ".trajviz-obs" / "worktrees" / ("obs-" + "a" * 24) / "test project"
     path.mkdir(parents=True)
     for name in ("AGENTS.md", "CLAUDE.md"):
         (path / name).write_text(f"- {instruction_for('oversized_output')}\n")
@@ -78,6 +78,29 @@ def test_private_marker_scoped_to_one_fork_and_tree(observed, tree, monkeypatch)
     path.rename(path.with_suffix(".bak"))
     path.symlink_to(path.with_suffix(".bak"))
     assert observe_retry(observed) is None
+
+
+def test_preexisting_codex_fork_stays_readable(observed, tree, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    legacy = tmp_path / ".codex"
+    (tmp_path / ".trajviz-obs").rename(legacy)
+    monkeypatch.chdir(legacy / "worktrees" / tree.parent.name / tree.name)
+    observed.steps.extend(turn(3))
+    assert observe_retry(observed)["status"] == "improved"
+    assert not (tmp_path / ".trajviz-obs").exists()
+
+
+def test_retry_excerpt_is_single_line_bounded_and_redacted_before_clipping(tree):
+    prompt = "Check\n\x1b\u202elog\t" + "sk-" + "A" * 85 + " for errors" * 30
+    run = SimpleNamespace(format="pi", raw={"metadata": {"session_id": "fork"}},
+                          steps=turn(0, prompt=prompt, output="big " * 12000))
+    note = record_baseline(run, {"category": "oversized_output", "related_steps": [1]}, "fork", tree)
+    excerpt, guidance = note.splitlines()
+    assert excerpt.startswith("Turn 1 excerpt · Check log [REDACTED] for errors") and excerpt.endswith("…")
+    assert len(excerpt.split(" · ")[1]) == 80 and "full original prompt" in guidance
+    assert "Check" not in (tree.parent / "auto-fix.json").read_text()
+    run.steps.extend(turn(3, prompt=prompt))
+    assert observe_retry(run)["status"] == "improved"
 
 
 def test_excludes_history_and_other_prompts_and_keeps_first_match(observed):
@@ -208,7 +231,8 @@ def test_never_claim_improvement_without_evidence(observed, case, status, reason
 def test_latest_turn_with_the_issue_becomes_the_baseline(tree):
     run = SimpleNamespace(format="pi", raw={"metadata": {"session_id": "fork"}},
                           steps=turn(0, output="A" * 41000) + turn(3, "Read again", "B" * 45000) + turn(6))
-    record_baseline(run, {"category": "oversized_output", "related_steps": [1, 4]}, "fork", tree)
+    note = record_baseline(run, {"category": "oversized_output", "related_steps": [1, 4]}, "fork", tree)
+    assert "Turn 2 excerpt · Read again" in note
     assert observe_retry(run)["before"]["largest_output_chars"] == 45000
     run.steps.extend(turn(9, "Read again"))
     report = observe_retry(run)

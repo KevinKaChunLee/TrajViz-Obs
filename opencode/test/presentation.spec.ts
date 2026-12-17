@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { SNAPSHOT } from '../../hooks/testdata/snapshot.js'
 import { PARTIAL_SNAPSHOT, UNKNOWN_SNAPSHOT, ZERO_SNAPSHOT } from '../../hooks/testdata/quality.js'
-import { agentFailureTone, failureTone, healthRowTone, healthStatusLabel, healthTone, metricTone, resultFragments } from '../src/presentation.js'
+import { agentFailureTone, failureTone, healthRowLabel, healthRowTone, healthStatusLabel, healthTone, metricTone, resultFragments } from '../src/presentation.js'
 import { safeText } from '../src/tui-model.js'
 
 const joined = (fragments: ReturnType<typeof resultFragments>): string => fragments.map(fragment => fragment.text).join('')
@@ -71,6 +71,7 @@ describe('Diagnostic presentation', () => {
     const snapshot = structuredClone(ZERO_SNAPSHOT)
     for (const label of ['N/A', 'unknown', 'unavailable', '—', '']) {
       expect(healthRowTone(snapshot, { metric: 'Throughput', status: 'good', label, detail: 'No measured data' })).toBe('neutral')
+      expect(healthRowLabel(snapshot, { metric: 'Throughput', status: 'good', label, detail: 'No measured data' })).toBe('Unavailable')
     }
     snapshot.tools.calls = 0
     expect(healthRowTone(snapshot, { metric: 'Tool Success', status: 'good', label: '100%', detail: 'No tool calls' })).toBe('neutral')
@@ -89,7 +90,7 @@ describe('Diagnostic presentation', () => {
 
   test('ordinary unknown capture completeness is never a warning by itself', () => {
     const snapshot = structuredClone(ZERO_SNAPSHOT)
-    snapshot.text = 'Data quality: Capture completeness unknown\nUnknown values use — / ·.'
+    snapshot.text = 'Data quality: Capture completeness unknown\nUnknown values use —.'
     const fragments = resultFragments(snapshot.text, snapshot)
     expect(joined(fragments)).toBe(snapshot.text)
     expect(fragments.some(fragment => fragment.tone === 'warning' || fragment.tone === 'danger')).toBe(false)

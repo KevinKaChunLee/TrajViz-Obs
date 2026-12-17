@@ -319,7 +319,7 @@ def test_full_elapsed_clock_matches_trajviz_even_when_dashboard_caps_steps(nativ
     assert browser.truncated and len(browser.steps) == browser.metrics["total_steps"] == 2
     assert browser.metrics["wall_clock"] == snapshot["timing"]["wall_clock_s"] == run.metrics["wall_clock"] == elapsed
     assert browser.wall_clock == snapshot["timing"]["wall_clock_fmt"] == run._analysis.wall_clock == "14d 4h"
-    assert "wall clock 14d 4h" in snapshot["text"]
+    assert "Elapsed 14d04h" in snapshot["text"]
 
 
 def test_generation_rates_use_the_same_timed_steps_for_both_tokens_and_seconds(native_run):
@@ -516,7 +516,7 @@ def test_native_comparison_exports_flag_missing_usage_without_fabricating_costs(
     assert summary["outcome"][f"{unknown_side}_duration_s_observed"] is False
     assert summary["outcome"][f"{known_side}_tokens_observed"] is True
     assert summary["metric_coverage"][f"{unknown_side}.tokens.total"]["status"] == "unknown"
-    expected_tokens = "| tokens | ? | 0 |" if reverse else "| tokens | 0 | ? |"
+    expected_tokens = "| tokens | — | 0 |" if reverse else "| tokens | 0 | — |"
     assert expected_tokens in result["text"]
     assert "unobserved costs are unknown, not zero" in result["text"]
     saved = json.loads(Path(result["path"]).read_text())["views"]
@@ -534,7 +534,7 @@ def test_comparing_two_unknown_native_costs_keeps_action_alignment_available(nat
     other.write_bytes(path.read_bytes())
     result = compare_sessions(run, str(other), anchor_patch=None, fuzzy=False, reverse=False,
                               out_dir=tmp_path / "compared")
-    assert "| tokens | ? | ? |" in result["text"]
+    assert "| tokens | — | — |" in result["text"]
     assert "Alignment" in result["text"]
     saved = json.loads(Path(result["path"]).read_text())["views"]
     assert saved["comparison_summary"]["availability"]["status"] == "partial"
@@ -560,7 +560,7 @@ def test_native_scorecards_and_timelines_preserve_unknowns_and_measured_zero(nat
     assert missing["wall_clock_s"] is None and missing["wall_clock_fmt"] == "?"
     assert missing["peak_occupancy"] is None and missing["peak_pct"] is None
     assert measured["tokens"] == 0 and measured["tokens_observed"] is True
-    assert "| unknown | no | 1 | ? | ? |" in result["text"]
+    assert "| unknown | no | 1 | — | — |" in result["text"]
     saved = json.loads(Path(result["path"]).read_text())["views"]
     for view in saved.values():
         jsonschema.validate(view, tv.view_schema(view["id"]))
@@ -667,7 +667,7 @@ def test_measured_zero_elapsed_without_assistant_completion_reaches_every_overvi
                               agents_meta={}, artifacts=None)
     assert browser.metrics["wall_clock"] == snapshot["timing"]["wall_clock_s"] == 0
     assert browser.wall_clock == snapshot["timing"]["wall_clock_fmt"] == "0s"
-    assert "wall clock 0s" in snapshot["text"]
+    assert "Elapsed 0.0s" in snapshot["text"]
     assert "wall_clock: 0s" in brief and "tokens_total: 0" in brief
     assert "avg_duration_s: unknown" in brief  # Elapsed and per-model timing have separate evidence.
 

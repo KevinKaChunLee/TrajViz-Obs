@@ -87,13 +87,14 @@ export function portOf(url: string): number {
   return Number(/^[a-z]+:\/\/[^/]*:(\d+)(?:\/|$)/i.exec(url)?.[1] ?? 0)
 }
 
-type Server = { stream: ServerStream; url: string; identity: string; preloaded: boolean; labelsPreloaded?: boolean; cancelled: boolean; cancel: () => void }
+type Server = { stream: ServerStream; url: string; port: number; identity: string; preloaded: boolean; labelsPreloaded?: boolean; cancelled: boolean; cancel: () => void }
 
 /** The running children by kind; an entry exists from the URL line until the stream ends. */
 const servers = new Map<Kind, Server>()
 const starts = new Map<Kind, Promise<Started>>()
 const startIdentities = new Map<Kind, string>()
 const startTokens = new Map<Kind, object>()
+const closingPorts = new Map<number, Promise<boolean>>()
 
 /** Launch arguments plus an optional revision of a file loaded at startup. */
 const identityOf = (argv: readonly string[], revision = ''): string => JSON.stringify([argv, revision])
@@ -128,6 +129,23 @@ async function end(stream: ServerStream): Promise<void> {
   }
 }
 
+/** Only a replacement requesting this port must wait for a silent child's pending pull. */
+function closeServer($: EngineInterface, server: Server): void {
+  const closed = end(server.stream)
+  const port = portOf(server.url) || server.port
+  if (!port) return
+  let timer: Timer | undefined
+  const timeout = new Promise<boolean>(resolve => { timer = $.clock.after(5_000, () => resolve(false)) })
+  // Both dashboard kinds can request the same port before either child has announced its URL.
+  const previous = closingPorts.get(port)
+  const current = Promise.race([closed.then(() => true), timeout]).finally(() => timer?.cancel())
+  const pending = previous ? Promise.all([previous, current]).then(([a, b]) => a && b) : current
+  const closing = pending.finally(() => {
+    if (closingPorts.get(port) === closing) closingPorts.delete(port)
+  })
+  closingPorts.set(port, closing)
+}
+
 /**
  * Reads `stream` as the child of dashboard `kind`, in a loop that outlives
  * this call: resolves the URL line at the first `{"url": …}` stdout line,
@@ -138,7 +156,7 @@ async function end(stream: ServerStream): Promise<void> {
  * child exited, or `stopServer` returned the stream) and then clears the
  * entry, unless a later start already holds the kind.
  */
-export async function startServerFrom($: EngineInterface, kind: Kind, stream: ServerStream, identity = ''): Promise<Started> {
+export async function startServerFrom($: EngineInterface, kind: Kind, stream: ServerStream, identity = '', port = 0): Promise<Started> {
   let settle: (s: Started) => void = () => {}
   const first = new Promise<Started>(resolve => {
     settle = resolve
@@ -149,7 +167,7 @@ export async function startServerFrom($: EngineInterface, kind: Kind, stream: Se
     if ('error' in result && servers.get(kind) === server) servers.delete(kind)
     settle(result)
   }
-  const server: Server = { stream, url: '', identity, preloaded: true, cancelled: false, cancel: () => finish({ error: 'the dashboard start was cancelled' }) }
+  const server: Server = { stream, url: '', port, identity, preloaded: true, cancelled: false, cancel: () => finish({ error: 'the dashboard start was cancelled' }) }
   servers.set(kind, server)
   const buffers: Record<ProcessSpawnChunk['stream'], LineBuffer> = { stdout: new LineBuffer(), stderr: new LineBuffer() }
   let last = ''
@@ -157,7 +175,7 @@ export async function startServerFrom($: EngineInterface, kind: Kind, stream: Se
     server.cancelled = true
     finish({ error: `the dashboard did not print its URL within 120 seconds${last ? `: ${last}` : ''}` })
     if (server.url) void setDashboard($, kind, null)
-    void end(stream)
+    closeServer($, server)
   })
 
   /** A line before the URL: the URL starts it; an envelope fails it; anything else (stderr included) is context. */
@@ -260,10 +278,18 @@ export async function startServer($: EngineInterface, kind: Kind, argv: string[]
   startTokens.set(kind, token)
   const pending = (async () => {
     await stopped
+    const port = Number(argvValue(argv, 'port') ?? 0)
     const cwd = await $.session.cwd()
-    if (startTokens.get(kind) !== token) return { error: 'the dashboard start was cancelled' }
+    let released = true
+    for (;;) {
+      if (startTokens.get(kind) !== token) return { error: 'the dashboard start was cancelled' }
+      if (!released) return { error: `the previous dashboard is still closing port ${port}. Retry in a moment.` }
+      const closing = closingPorts.get(port)
+      if (!closing) break
+      released = await closing
+    }
     if (generation !== undefined && generation !== publicationGeneration()) return { error: 'The selected session changed during analysis; run /obs again.' }
-    return startServerFrom($, kind, $.process.spawn({ argv, cwd }), identity)
+    return startServerFrom($, kind, $.process.spawn({ argv, cwd }), identity, port)
   })()
   starts.set(kind, pending)
   startIdentities.set(kind, identity)
@@ -279,11 +305,8 @@ export async function startServer($: EngineInterface, kind: Kind, argv: string[]
 }
 
 /**
- * Ends dashboard `kind`: its entry and state cleared, then `return()` on its
- * stream, which kills the child. The `return()` is not awaited: it settles
- * only once the loop's pending pull does, which a silent child could hold
- * for a while, and the dashboard is gone for the pane and the next start as
- * soon as this resolves. Nothing when none runs.
+ * Clear the entry immediately and initiate shutdown before publishing state.
+ * A subsequent fixed-port start checks closingPorts even across an explicit stop.
  */
 export async function stopServer($: EngineInterface, kind: Kind): Promise<void> {
   startTokens.delete(kind)
@@ -294,8 +317,8 @@ export async function stopServer($: EngineInterface, kind: Kind): Promise<void> 
   servers.delete(kind)
   server.cancelled = true
   server.cancel()
+  closeServer($, server)
   if (server.url) await setDashboard($, kind, null)
-  void end(server.stream)
 }
 
 /** Ends every running dashboard (the session's end). */

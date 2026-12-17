@@ -2,13 +2,13 @@
 
 import json
 import os
-from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
 
-from trajviz_obs.claude_fork import _fork_rows, _project_key, fork_session
+from trajviz_obs.claude_fork import _fork_rows, fork_session
 from trajviz_obs.errors import BridgeError
+from trajviz_obs.paths import project_slug
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ def test_local_fork_preserves_history_without_leaking_source_state(fork_source):
     original = source.read_bytes()
     session = fork_session(source, source.stem, directory, expected=source.stat())
     assert UUID(session).version == 4 and session != source.stem
-    dest = source.parent.parent / _project_key(directory.resolve()) / f"{session}.jsonl"
+    dest = source.parent.parent / project_slug(str(directory.resolve())) / f"{session}.jsonl"
     assert source.read_bytes() == original
     if os.name != "nt":
         assert dest.stat().st_mode & 0o077 == 0
@@ -109,12 +109,7 @@ def test_fork_rejects_symlinked_session_directory(fork_source, tmp_path):
     source, directory, _ = fork_source
     unrelated = tmp_path / "other"
     unrelated.mkdir()
-    (source.parent.parent / _project_key(directory.resolve())).symlink_to(unrelated, target_is_directory=True)
+    (source.parent.parent / project_slug(str(directory.resolve()))).symlink_to(unrelated, target_is_directory=True)
     with pytest.raises(BridgeError):
         fork_session(source, source.stem, directory, expected=source.stat())
     assert not list(unrelated.iterdir())
-
-
-def test_long_project_key_matches_claude_code_hash():
-    path = Path("project" * 30)
-    assert _project_key(path) == str(path)[:200] + "-4ezw80"

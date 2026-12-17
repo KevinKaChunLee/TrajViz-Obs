@@ -18,7 +18,7 @@ Install [uv](https://docs.astral.sh/uv/) or **Python 3.11+ with `venv` and `pip`
 
 ### Claude Code
 
-In Claude Code with [mods](https://code.claude.com/docs/en/plugins/mods/overview) and process execution enabled, run the following command. Tested on **2.1.311**.
+In Claude Code with [mods](https://code.claude.com/docs/en/plugins/mods/overview) and process execution enabled, run the following command. Tested on **2.1.345**.
 
 ```text
 /plugin install trajviz-obs --marketplace rshu/TrajViz-Obs
@@ -124,10 +124,12 @@ For a Pi Git install, run `pi update git:github.com/rshu/TrajViz-Obs`, then rest
 
 After the first assistant response, run `/obs`.
 
-- **Claude Code** opens the live pane when supported. Use `/obs overview` for an inline summary. In the pane, press **1–7** for tabs, **r** to refresh, **w** for watch, and **d** for the dashboard.
-- **OpenCode 1 terminal** opens a seven-tab summary. Press **Esc** to close it or run `/obs pane` to pin live metrics for the current session.
+- **Claude Code** opens the live pane when supported. Use `/obs overview` for an inline summary.
+- **OpenCode 1 terminal** opens a seven-tab summary. Use `/obs pane` to pin live metrics and **Open tabs** to return to the summary.
 - **OpenCode 2** shows a summary in the terminal or Desktop. Use `/obs pane` for the live panel.
 - **Pi** shows a summary above the editor. Use `/obs pane` for the seven-tab overlay.
+
+With the terminal pane or tabbed summary focused, press **1–7** to switch tabs, **r** to refresh, **w** to toggle watch, **d** for the dashboard, **f** to expand or restore the view, and **x** to close.
 
 For **OpenCode 1 Desktop**, use the [shorter chat command list](opencode/README.md#opencode-1-desktop). **DevEco Code** uses the [`obs` tool](deveco/README.md#inspect-a-session). The other interfaces support these commands.
 
@@ -143,7 +145,7 @@ For **OpenCode 1 Desktop**, use the [shorter chat command list](opencode/README.
 | Compare runs | `/obs compare <session-id>`, `/obs converge` |
 | Ask for analysis or fixes | `/obs analyze [question]`, `/obs fixes` |
 | Label steps by phase and action | `/obs label --max-steps 20` |
-| List all commands and options | `/obs help` |
+| List commands or see labeling options | `/obs help`, `/obs help label` |
 
 Find saved sessions with `/obs sessions 20`, then add `--session <id|prefix|path>` to a session command. Run bare `/obs` to return to the current session.
 
@@ -164,13 +166,15 @@ Saved OTLP captures can contain several sessions. List them with `/obs sessions 
 
 ### Review and fix issues
 
-`/obs issue_export` saves ranked findings, step numbers and bilingual guidance to `issues.json` in the session folder. With `-o`, choose a new file or a previous Obs issue export. The command omits raw prompts and tool output. The dashboard’s JSON download includes evidence, so keep it private.
+`/obs issue_export` lists issue numbers and marks findings with a predefined remedy as `[auto-fix]`. It saves step numbers and bilingual guidance to `issues.json` in the session folder. Use `-o` to choose a file. The command omits raw prompts and tool output. The dashboard’s JSON download includes evidence, so keep it private.
 
-In **Claude Code, Pi or OpenCode 2**, run `/obs auto_fix` to preview one change for the current session. Use `/obs auto_fix --issue 3` to select a specific finding. Only workflow problems with a predefined remedy qualify, such as repeated searches or oversized tool results.
+In **Claude Code, Pi or OpenCode 2**, try one instruction in a separate copy of your project.
 
-Start with a clean Git checkout. Review the line and run the approval command within 15 minutes, before the next conversation turn. Obs forks the session into a detached worktree under `~/.codex/worktrees/` and adds the line to `CLAUDE.md` or `AGENTS.md`. Use the displayed command to resume the fork. Obs leaves application code alone and never commits or merges.
+1. Run `/obs auto_fix` for the first eligible issue or `/obs auto_fix --issue 3` to choose one. With uncommitted changes, you get a read-only preview. Commit or set aside the changes and preview again to enable approval.
+2. Review the line and choose **Apply fix** with **Enter** or **y**. Press **Esc** or **n** to cancel. If you get a manual approval command, run it within 15 minutes, before the next turn.
+3. Resume the fork with the displayed command. Obs adds one line to `CLAUDE.md` or `AGENTS.md` in a detached Git worktree under `~/.trajviz-obs/worktrees/` on the agent’s machine. Your original checkout stays unchanged. Obs never commits or merges.
 
-**Check the result.** In the fork, repeat the exact text prompt from the turn shown after approval. The next `/obs` refresh, dashboard load or `/obs issue_export` compares the original turn with the first matching retry. If the original prompt included attachments, compare the results manually. The verdict tracks the selected issue. Check tool errors, tokens, timing and the task result separately. Obs never resends prompts on your behalf.
+Use the turn number and short excerpt to find the **full original prompt**. Repeat it exactly in the fork. The next `/obs` refresh, dashboard load or `/obs issue_export` compares the selected issue before and after the retry. Check task results, tool errors, tokens and timing separately. Prompts with attachments require manual comparison.
 
 ### Browser dashboard
 
@@ -251,7 +255,7 @@ The **Attribution workspace** opens saved results, evidence graphs, and reports.
 
 ## Data and model use
 
-Diagnostics and exports are computed locally. OpenCode 1 Desktop sends a short summary, status, or local link through your chat model. DevEco invokes Obs through an agent tool. `/obs analyze`, `/obs fixes`, and `/obs label` send redacted prompts to a model and may incur usage charges. They show a call plan first; interactive sessions ask before more than four calls. Labeling defaults to at most 50 steps.
+Diagnostics and exports are computed locally. OpenCode 1 Desktop sends a short summary, status, local link or abbreviated export path through your chat model. DevEco invokes Obs through an agent tool. `/obs analyze`, `/obs fixes`, and `/obs label` send redacted prompts to a model and may incur usage charges. They show a call plan first. Interactive sessions ask before more than four calls. Labeling defaults to at most 50 steps.
 
 In the live `/obs dashboard`, go to **Overview → Summary → Issues** and choose **Analyze issue with AI** on a finding to send a focused question to the analysis panel. Saved HTML exports are for offline review.
 

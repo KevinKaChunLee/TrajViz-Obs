@@ -11,6 +11,7 @@ import { onTurnComplete, resetStatusLine } from './lib/watch'
 import { readDashboards, readFlags, readLatest, readPaneTab, readSession, readSnapshotMember, resetRefreshLock, seedFlags } from './lib/state'
 import { commandFailure, dispatch } from './commands/index'
 import { cardColumns, renderCard, showsButtons } from './render/card'
+import { renderConfirmation } from './render/confirmation'
 import { paneUsage, renderPane, renderPaneFailure } from './render/pane'
 import { scheduleUpdateNotice, type UpdateNoticeTrigger } from './lib/update-notice'
 
@@ -18,6 +19,7 @@ export const register: Register = (on, options) => {
   let started = false
   let interactiveTerminal = false
   let interactiveSession = false
+  let colorless = false
   const updateNotice: UpdateNoticeTrigger = {}
   let promptCapture = createPromptCapture(options)
 
@@ -80,6 +82,7 @@ export const register: Register = (on, options) => {
   })
   on('session.start', async ($, e, next) => {
     interactiveTerminal = e.isInteractive && e.surface === 'terminal'
+    colorless = interactiveTerminal && Boolean(await $.env.get('NO_COLOR').catch(() => undefined))
     interactiveSession = e.isInteractive || e.surface === 'desktop' || e.surface === 'vscode'
     if (promptCapture.stopped) promptCapture = createPromptCapture(options)
     // Session state survives a reload; the old environment's operations do
@@ -119,9 +122,10 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'obs' }, async ($, e) => {
     try {
       const personRequested = e.origin?.kind === 'composer' || e.origin?.kind === 'bridge'
+      if (e.presentation?.isColorless) colorless = true
       const parsed = parseArgs(e.args)
       void scheduleUpdateNotice($, updateNotice, { interactive: interactiveSession, personRequested, sub: parsed.sub })
-      return await dispatch($, { args: e.args, parsed, options, presentation: e.presentation, personRequested, interactiveTerminal })
+      return await dispatch($, { args: e.args, parsed, options, presentation: e.presentation, personRequested, interactiveTerminal, interactiveSession })
     } catch (error) {
       return { text: `obs: ${error instanceof Error ? error.message : String(error)}` }
     }
@@ -129,6 +133,8 @@ export const register: Register = (on, options) => {
 
   // The obs tool, answered here: the model's call never reaches a server.
   on('tool.call', { tool: 'mcp__trajviz-obs__obs' }, ($, e) => serveTool($, options, e))
+
+  on('ui.render', { component: 'Pane', requestId: /^obs-confirm-[0-9]+$/ }, ($, e) => renderConfirmation($, e))
 
   // The overview card: the text output row drawn from the snapshot its
   // provenance line names (never the latest). An error row carries no id,
@@ -138,7 +144,7 @@ export const register: Register = (on, options) => {
     if (id === null) return next(e)
     const snap = await readSnapshotMember($, id)
     if (snap === null || isEmpty(snap)) return next(e)
-    return safeRenderText(renderCard($, e, snap, { options, showButtons: showsButtons(e), columns: cardColumns(e), usage: snap.engine_usage ?? null }))
+    return safeRenderText(renderCard($, e, snap, { options, showButtons: showsButtons(e), columns: cardColumns(e), usage: snap.engine_usage ?? null, colorless: colorless && e.surface === 'terminal' }))
   })
 
   // The live pane (`$.ui.open({ id: 'obs' })`): the latest snapshot on the
@@ -151,7 +157,7 @@ export const register: Register = (on, options) => {
     const dashboards = await readDashboards($)
     const selected = (await readSession($)).selected
     const capturedUsage = snap !== null && !isEmpty(snap) ? snap.engine_usage ?? null : null
-    return safeRenderText(renderPane($, e, snap, tab, flags, dashboards, { options, usage: selected ? null : await paneUsage($, tab, capturedUsage) }))
+    return safeRenderText(renderPane($, e, snap, tab, flags, dashboards, { options, colorless: colorless && e.surface === 'terminal', usage: selected ? null : await paneUsage($, tab, capturedUsage) }))
   }).catch(($, e, next) => safeRenderText(renderPaneFailure($, e, next.error, options)))
 
   // Slash commands report their own close. The host raises this separately

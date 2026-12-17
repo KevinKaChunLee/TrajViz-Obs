@@ -12,8 +12,11 @@ import { checkFileUpdateNotice } from '../shared/update-notice-store.js'
 import { formatUpdateNotice, newerRelease, updateNoticesEnabled } from '../shared/update-notice.js'
 import { commandUsageOutcome, createUsageReporter, usageOutcome, type UsageOutcome } from '../telemetry.js'
 import { usageFeature } from '../usage-features.js'
-import { errorMessage } from '../tui-model.js'
+import { errorMessage, watchLabel } from '../tui-model.js'
 import manifest from '../../package.json' with { type: 'json' }
+
+// The controller is constructed lazily, possibly after another host rebuilt the checkout.
+const loadedAt = Date.now()
 
 type Actions = {
   confirm(title: string, message: string, signal: AbortSignal): Promise<boolean>
@@ -24,7 +27,7 @@ type Actions = {
 
 export class TerminalController {
   private active?: { controller: AbortController; sub: string }
-  private readonly updater = new LocalCheckoutUpdater({ entryURL: import.meta.url,
+  private readonly updater = new LocalCheckoutUpdater({ loadedAt, entryURL: import.meta.url,
     workerSource: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/shared/local-update.ts') })
   private readonly usage: ReturnType<typeof createUsageReporter>
   private checked = false
@@ -55,17 +58,18 @@ export class TerminalController {
   private async update(check: boolean, signal: AbortSignal): Promise<CommandResult> {
     const status = await this.updater.check(signal)
     signal.throwIfAborted()
-    const header = 'TrajViz Obs ' + manifest.version + ' · OpenCode ' + this.backend.ctx.app.version + '\n'
+    const expected = status.installedVersion ?? status.plan?.currentVersion
+    const header = manifest.version === expected ? '' : `Loaded plugin: ${manifest.version}\n`
     const plan = status.plan
     if (check || !plan) return { text: header + status.text }
-    // The host confirmation dialog cannot scroll. Keep the full report in --check.
+    // Keep the decision and its effects together even on a narrow terminal.
     const detail = [
       plan.root, 'From ' + plan.effectiveRemote,
-      `main · ${plan.currentVersion} → ${plan.availableVersion}`, plan.available,
+      `main · ${plan.currentVersion}${plan.currentVersion === plan.availableVersion ? '' : ' → ' + plan.availableVersion}`, plan.available.slice(0, 12),
       'Close this terminal’s dashboards, fast-forward the shared checkout and rebuild with locked dependencies.',
       'Restart the terminal and Desktop after updating.',
     ].join('\n')
-    if (!await this.actions.confirm('Update TrajViz Obs?', detail, signal)) return { text: 'Update cancelled.' }
+    if (!await this.actions.confirm('Update TrajViz Obs?', detail, signal)) return usageOutcome({ text: 'Update cancelled.' }, 'cancelled')
     const result = await this.updater.apply(plan.token, { signal, progress: this.actions.notify,
       beforeApply: async () => { await this.backend.stop('dashboard'); await this.backend.stop('converge') } })
     return { text: result.text }
@@ -95,12 +99,15 @@ export class TerminalController {
     const execute = async (): Promise<CommandResult> => {
       if (sub === 'update') return this.update(flags.check === true, signal)
       if (sub === 'watch' || sub === 'statusline') {
-        const value = this.actions.preference(sub, positional.length ? positional[0] === 'on' : undefined)
-        return { text: sub + (value ? ' on' : ' off') }
+        const value = this.actions.preference(sub, positional.length ? positional[0] === 'on' : !this.actions.preference(sub))
+        return { text: sub === 'watch' ? watchLabel(value) : sub + (value ? ' on' : ' off') }
       }
       if (sub === 'pane' && positional[0] === 'close') {
         this.actions.closePane()
         return { text: 'Obs pane closed.' }
+      }
+      if (sub === 'pane' && sessionID === 'home') {
+        return usageOutcome({ text: 'Open a session to pin the Obs sidebar. Use /obs overview --session <id> for a summary here.' }, 'rejected')
       }
       const command = (confirmationID?: string) => this.backend.withSources(false, () =>
         runCommand(this.backend, { args, sessionID, runID, confirmationID }, signal))

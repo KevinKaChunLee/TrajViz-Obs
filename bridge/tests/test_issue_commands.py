@@ -50,6 +50,8 @@ def test_issue_export_matches_live_projection_and_protects_sources(run_cli, fixt
     path = tmp_path / "issues.json"
     assert code == 0 and path == Path(result["path"]) and result["bytes"] == path.stat().st_size
     assert json.loads(path.read_text()) == issue_export(fixture_run)
+    assert "#1 System tool error · step 4" in result["text"] and "[auto-fix]" not in result["text"]
+    assert result["index"] == [{"id": 1, "category": "system_error", "step": 4, "auto_fix": False}]
     if os.name != "nt":
         assert path.stat().st_mode & 0o077 == 0
     out = tmp_path / "subdir" / "my issues.json"
@@ -61,29 +63,52 @@ def test_issue_export_matches_live_projection_and_protects_sources(run_cli, fixt
         assert run_cli([*argv, "--out", str(dest)])[0] == 1
 
 
+def test_export_shows_approval_ids_without_source_text(run_cli, checkout, command, tmp_path):
+    code, result = run_cli(["issue_export", *command[1:3], "--artifacts", str(tmp_path)])
+    assert code == 0
+    report = json.loads(Path(result["path"]).read_text())
+    assert report["issue_count"] > 0 and "private trace" not in result["text"]
+    assert "fix the tests" not in result["text"]
+    for row, item, line in zip(report["issues"], result["index"], result["text"].splitlines()[1:], strict=True):
+        assert item == {"id": row["id"], "category": row["category"], "auto_fix": row["has_predefined_instruction"],
+                        "step": next(iter(row["related_steps"]), None)}
+        assert line.startswith(f"#{row['id']} {row['title']}")
+        assert ("[auto-fix]" in line) is row["has_predefined_instruction"]
+    _, plan = run_cli(command)
+    assert f"#{plan['issue']} Oversized tool output" in result["text"] and "[auto-fix]" in result["text"]
+
+
 def approval(run_cli, command):
     code, preview = run_cli(command)
     assert code == 0 and "token" in preview, preview
+    assert preview["text"].startswith(preview["preview"] + "\n")
+    assert preview["token"] not in preview["preview"] and "--apply" not in preview["preview"]
+    assert f"--issue {preview['issue']} --apply {preview['token']}" in preview["text"]
     assert "private trace" not in preview["text"]
     return [*command, "--issue", str(preview["issue"]), "--apply", preview["token"]]
 
 
 def test_preview_and_single_instruction_only_after_fork(run_cli, checkout, command):
     original = Path(command[2]).read_bytes()
-    tree_root = checkout.parent / ".codex"
+    tree_root = checkout.parent / ".trajviz-obs"
     argv = approval(run_cli, command)
     assert not tree_root.exists()
     code, plan = run_cli(argv)
     assert code == 0 and plan["needs_fork"], plan
     tree = Path(plan["directory"])
+    assert tree == tree_root / "worktrees" / f"obs-{argv[-1]}" / checkout.name
+    assert not (checkout.parent / ".codex").exists()
     marker = tree.parent / "auto-fix.json"
     assert not marker.exists()
     assert tree.is_relative_to(tree_root) and git(tree, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
     assert git(tree, "status", "--porcelain") == ""
-    assert run_cli([*argv, "--fork-id", command[6]])[0] == 1
+    pending = [*argv, "--fork-token", plan["fork_token"]]
+    assert run_cli([*pending, "--fork-id", command[6]])[0] == 1
     assert git(tree, "status", "--porcelain") == ""
-    code, result = run_cli([*argv, "--fork-id", "new-child"])
+    code, result = run_cli([*pending, "--fork-id", "new-child"])
     assert code == 0 and result["fork_id"] == "new-child", result
+    assert "Turn 1 excerpt · fix the tests" in result["text"]
+    assert "fix the tests" not in marker.read_text()
     assert json.loads(marker.read_text())["fork_id"] == "new-child"
     assert "private trace" not in marker.read_text()
     assert git(tree, "diff", "--name-only") == "AGENTS.md"
@@ -93,7 +118,121 @@ def test_preview_and_single_instruction_only_after_fork(run_cli, checkout, comma
     assert git(checkout, "status", "--porcelain") == ""
     assert Path(command[2]).read_bytes() == original
     assert run_cli(argv)[0] == 1
-    assert run_cli([*argv, "--fork-id", "repeated"])[0] == 1
+    assert run_cli([*pending, "--fork-id", "repeated"])[0] == 1
+
+
+@pytest.mark.parametrize("host", ["opencode", "pi"])
+def test_host_fork_failure_releases_only_its_own_reservation(run_cli, checkout, command, host):
+    argv = approval(run_cli, [*command, "--host", host])
+    code, plan = run_cli(argv)
+    assert code == 0 and plan["needs_fork"]
+    tree = Path(plan["worktree"])
+    rollback = [*argv, "--discard-unforked", "--fork-token", plan["fork_token"]]
+    assert run_cli([*rollback[:-1], "wrong"])[0] == 1
+    assert tree.is_dir()
+    assert run_cli(rollback) == (0, {"discarded": True})
+    assert not tree.parent.exists()
+    assert str(tree) not in git(checkout, "worktree", "list", "--porcelain")
+    assert run_cli(rollback)[0] == 1 and not tree.parent.exists()
+    code, retry = run_cli(argv)
+    assert code == 0 and retry["fork_token"] != plan["fork_token"]
+    assert run_cli(rollback)[0] == 1 and tree.is_dir()
+    assert run_cli([*argv, "--fork-id", "old-child", "--fork-token", plan["fork_token"]])[0] == 1
+    assert run_cli([*argv, "--fork-id", "new-child", "--fork-token", retry["fork_token"]])[0] == 0
+    # Even a reverted instruction does not make an attached worktree disposable.
+    (tree / "AGENTS.md").write_bytes((checkout / "AGENTS.md").read_bytes())
+    assert git(tree, "status", "--porcelain") == ""
+    assert run_cli([*rollback[:-1], retry["fork_token"]])[0] == 1
+    assert tree.is_dir()
+
+
+@pytest.mark.parametrize("filename", ["AGENTS.md", "ignored", "untracked"])
+def test_host_fork_failure_preserves_changes(run_cli, checkout, command, filename):
+    (checkout / ".git/info/exclude").write_text("ignored\n")
+    argv = approval(run_cli, command)
+    _, plan = run_cli(argv)
+    tree = Path(plan["worktree"])
+    (tree / filename).write_text("keep me")
+    rollback = [*argv, "--discard-unforked", "--fork-token", plan["fork_token"]]
+    assert run_cli(rollback) == (0, {"discarded": False})
+    assert (tree / filename).read_text() == "keep me"
+    assert git(checkout, "status", "--porcelain") == ""
+
+
+def test_failed_host_fork_can_release_copy_after_source_changes(run_cli, checkout, command, monkeypatch):
+    from trajviz_obs import issue_commands
+
+    argv = approval(run_cli, command)
+    _, plan = run_cli(argv)
+    rollback = [*argv, "--discard-unforked", "--fork-token", plan["fork_token"]]
+    for invalid in [[*rollback, "--host", "opencode"], [*rollback, "--current-id", "other"],
+                    [*rollback, "--apply", "../unknown"], [*rollback, "--host", "claude"]]:
+        assert run_cli(invalid)[0] == 1
+    Path(command[2]).unlink()
+    (checkout / "AGENTS.md").write_text("new source edits")
+    monkeypatch.setattr(issue_commands.time, "time", lambda: int(argv[-1][:8], 16) + 901)
+    assert run_cli(rollback) == (0, {"discarded": True})
+    assert not Path(plan["worktree"]).parent.exists()
+    assert (checkout / "AGENTS.md").read_text() == "new source edits"
+
+
+def test_failed_checkout_releases_empty_reservation(run_cli, checkout, command, monkeypatch):
+    from trajviz_obs import issue_commands
+    from trajviz_obs.errors import BridgeError
+
+    argv = approval(run_cli, command)
+    original = issue_commands._git
+
+    def fail(directory, *args):
+        if args[:2] == ("worktree", "add"):
+            raise BridgeError("auto_fix", "Checkout failed.")
+        return original(directory, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(issue_commands, "_git", fail)
+        code, result = run_cli(argv)
+        assert code == 1 and "No copy was kept" in result["error"]["message"]
+    assert run_cli(argv)[1]["needs_fork"]
+
+
+def test_failed_claude_fork_releases_worktree_and_allows_same_approval(run_cli, checkout, command, monkeypatch):
+    from trajviz_obs import claude_fork
+    from trajviz_obs.errors import BridgeError
+
+    argv = approval(run_cli, [*command, "--host", "claude"])
+    before = git(checkout, "worktree", "list", "--porcelain")
+
+    def fail(*args, **kwargs):
+        raise BridgeError("auto_fix", "Fork failed.")
+
+    monkeypatch.setattr(claude_fork, "fork_session", fail)
+    code, result = run_cli(argv)
+    assert code == 1 and "Fork failed. No copy was kept." in result["error"]["message"]
+    assert git(checkout, "worktree", "list", "--porcelain") == before
+    assert not (checkout.parent / ".trajviz-obs" / "worktrees" / f"obs-{argv[-1]}").exists()
+    monkeypatch.setattr(claude_fork, "fork_session", lambda *a, **kw: "new-child")
+    code, result = run_cli(argv)
+    assert code == 0 and result["fork_id"] == "new-child", result
+    assert run_cli(argv)[0] == 1
+
+
+@pytest.mark.parametrize("filename", ["AGENTS.md", "ignored", "untracked"])
+def test_failed_claude_fork_preserves_changed_worktree(run_cli, checkout, command, monkeypatch, filename):
+    from trajviz_obs import claude_fork
+
+    (checkout / ".git/info/exclude").write_text("ignored\n")
+    argv = approval(run_cli, [*command, "--host", "claude"])
+    tree = checkout.parent / ".trajviz-obs" / "worktrees" / f"obs-{argv[-1]}" / checkout.name
+
+    def fail(transcript, session_id, directory, **kwargs):
+        (directory / filename).write_text("keep me")
+        raise OSError("Fork failed.")
+
+    monkeypatch.setattr(claude_fork, "fork_session", fail)
+    code, result = run_cli(argv)
+    assert code == 1 and str(tree) in result["error"]["message"]
+    assert (tree / filename).read_text() == "keep me"
+    assert run_cli(argv)[0] == 1
 
 
 def test_baseline_failure_never_retries_or_overwrites_a_file(run_cli, checkout, command):
@@ -102,7 +241,7 @@ def test_baseline_failure_never_retries_or_overwrites_a_file(run_cli, checkout, 
     tree = Path(plan["worktree"])
     marker = tree.parent / "auto-fix.json"
     marker.write_text("unrelated file")
-    code, result = run_cli([*argv, "--fork-id", "child"])
+    code, result = run_cli([*argv, "--fork-id", "child", "--fork-token", plan["fork_token"]])
     assert code == 0 and "baseline could not be saved" in result["text"]
     assert marker.read_text() == "unrelated file"
     assert len((tree / "AGENTS.md").read_text().splitlines()) == 2
@@ -116,7 +255,41 @@ def test_auto_fix_fails_closed(run_cli, checkout, command):
         assert run_cli(args)[0] == 1, args
     (checkout / "untracked").write_text("work in progress")
     assert run_cli(apply)[0] == 1
-    assert not (checkout.parent / ".codex").exists()
+    assert not (checkout.parent / ".trajviz-obs").exists()
+
+
+@pytest.mark.parametrize(("host", "change"), [
+    ("claude", "untracked"), ("opencode", "worktree"), ("pi", "staged"),
+])
+def test_dirty_preview_never_issues_or_accepts_approval(run_cli, checkout, command, host, change):
+    command = [*command, "--host", host]
+    apply = approval(run_cli, command)
+    path = checkout / ("untracked" if change == "untracked" else "AGENTS.md")
+    path.write_bytes(b"Uncommitted\x00work")
+    if change == "staged":
+        git(checkout, "add", path.name)
+    before = git(checkout, "status", "--porcelain"), git(checkout, "worktree", "list", "--porcelain")
+    code, preview = run_cli(command)
+    assert code == 0 and preview["dirty"] and preview["issue"] == int(apply[-3])
+    assert "Read-only preview" in preview["text"] and "local changes" in preview["text"]
+    assert "For large results" in preview["text"] and "--apply" not in preview["text"]
+    assert "token" not in preview and "Uncommitted" not in preview["text"]
+    code, error = run_cli(apply)
+    assert code == 1 and "local changes" in error["error"]["message"]
+    assert not (checkout.parent / ".trajviz-obs").exists()
+    assert before == (git(checkout, "status", "--porcelain"), git(checkout, "worktree", "list", "--porcelain"))
+    assert path.read_bytes() == b"Uncommitted\x00work"
+
+
+def test_changed_worktree_root_invalidates_approval(run_cli, checkout, command, monkeypatch):
+    apply = approval(run_cli, command)
+    other_home = checkout.parent / "other-home"
+    other_home.mkdir()
+    monkeypatch.setenv("HOME", str(other_home))
+    monkeypatch.setenv("USERPROFILE", str(other_home))
+    code, error = run_cli(apply)
+    assert code == 1 and "Stale approval" in error["error"]["message"]
+    assert not (other_home / ".trajviz-obs").exists()
 
 
 def test_no_edit_on_advisory_only_findings(run_cli, fixture_session, tmp_path):
@@ -132,7 +305,7 @@ def test_changed_copy_is_never_written_through(run_cli, checkout, command):
     path = Path(plan["worktree"]) / "AGENTS.md"
     path.unlink()
     path.symlink_to(checkout / "AGENTS.md")
-    assert run_cli([*apply, "--fork-id", "fork"])[0] == 1
+    assert run_cli([*apply, "--fork-id", "fork", "--fork-token", plan["fork_token"]])[0] == 1
     assert git(checkout, "status", "--porcelain") == ""
 
 
@@ -148,7 +321,7 @@ def test_expired_approval_and_changed_directory_are_rejected(run_cli, checkout, 
     monkeypatch.chdir(checkout)
     monkeypatch.setattr(issue_commands.time, "time", lambda: 1800000900)
     assert run_cli(argv)[0] == 1
-    assert not (checkout.parent / ".codex").exists()
+    assert not (checkout.parent / ".trajviz-obs").exists()
     assert approval(run_cli, command)[-1] != argv[-1]
 
 
@@ -186,7 +359,7 @@ def test_approval_rejects_history_changes_even_if_the_ranked_issue_is_unchanged(
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
     code, result = run_cli(argv)
     assert code == 1 and "Stale approval" in result["error"]["message"]
-    assert not (checkout.parent / ".codex").exists()
+    assert not (checkout.parent / ".trajviz-obs").exists()
 
 
 def test_approval_survives_local_claude_command_records(run_cli, checkout, command):
@@ -232,7 +405,7 @@ def test_ignored_instructions_block_worktree_creation(run_cli, checkout, command
             (checkout / "CLAUDE.md").write_text("ignored")
         code, result = run_cli(args)
         assert code == 1 and "Git ignores CLAUDE.md" in result["error"]["message"]
-        assert not (checkout.parent / ".codex").exists()
+        assert not (checkout.parent / ".trajviz-obs").exists()
 
 
 def test_untracked_subdirectory_rejected_before_approval(run_cli, checkout, command, monkeypatch):
@@ -241,4 +414,4 @@ def test_untracked_subdirectory_rejected_before_approval(run_cli, checkout, comm
     monkeypatch.chdir(cwd)
     code, result = run_cli(command)
     assert code == 1 and "project root" in result["error"]["message"]
-    assert not (checkout.parent / ".codex").exists()
+    assert not (checkout.parent / ".trajviz-obs").exists()

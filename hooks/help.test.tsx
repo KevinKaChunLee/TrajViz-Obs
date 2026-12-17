@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { analyzeSelection, argvValue, parseArgs, quoteOption, selectionError, suggest, tokenize, valueArgv } from './lib/args'
+import { SUBCOMMANDS, analyzeSelection, argvValue, parseArgs, quoteOption, selectionError, suggest, tokenize, valueArgv } from './lib/args'
 import { commandFeature } from './lib/telemetry'
 
 test('plugin update administration is excluded from usage events', () => {
@@ -64,9 +64,21 @@ test('/obs help answers the grouped table', async ($, on) => {
     origin: { kind: 'composer' },
     presentation: { isFullscreen: false, columns: 80 },
   } as never)
-  expect(out.text).toContain('Look')
-  for (const group of ['Export', 'Browser', 'Compare', 'LLM', 'Setup']) expect(out.text).toContain(group)
-  expect(out.text!.split('\n').length).toBeLessThan(30)
+  expect(out.text).toContain('Diagnostics')
+  for (const group of ['Export', 'Browser', 'Compare', 'Models', 'Setup']) expect(out.text).toContain(group)
+  const lines = out.text!.split('\n')
+  expect(Math.max(...lines.map(line => line.length))).toBeLessThanOrEqual(80)
+  expect(out.text).toContain('Start here:')
+  expect(out.text).toContain('/obs help label')
+  expect(out.text).not.toContain('--taxonomy')
+  const first = lines.map(line => line.trim().replace(/^\/obs /, '').split(' ')[0])
+  for (const sub of [...SUBCOMMANDS, 'enable_telemetry', 'disable_telemetry']) expect(first).toContain(sub)
+  const label = await $.command.run({ command: 'obs', args: 'help label' } as never)
+  expect(label.text).toContain('--taxonomy PATH')
+  expect(label.text).toContain('--temperature N')
+  expect(label.text).toContain('--max-content-chars N')
+  expect(Math.max(...label.text!.split('\n').map(line => line.length))).toBeLessThanOrEqual(80)
+  expect((await $.command.run({ command: 'obs', args: 'label --temp' } as never)).text).toContain('/obs help label')
   expect((await $.command.run({ command: 'obs', args: 'isues' } as never)).text).toContain("Did you mean 'issues'")
   expect((await $.command.run({ command: 'obs', args: 'isues' } as never)).text).toBe(
     "Unknown subcommand 'isues'. Did you mean 'issues'? /obs help lists everything.",
@@ -85,7 +97,7 @@ test('extra arguments and unsupported session selectors fail before any external
   on('tool.register', () => ({ value: { tool: 'mcp__trajviz-obs__obs' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/p', surface: 'terminal', isInteractive: true })
-  for (const args of ['overview extra', 'help extra', 'doctor extra', 'telemetry extra', 'setup extra', 'json extra', 'bundle extra', 'fixes extra', 'label extra', 'attribution extra', 'issues extra', 'health extra', 'patterns extra', 'agents extra', 'context extra', 'timeline extra', 'pane unknown', 'pane close extra', 'schemas first second', 'view steps junk', 'json -- ignored']) {
+  for (const args of ['overview extra', 'help extra', 'help label extra', 'doctor extra', 'telemetry extra', 'setup extra', 'json extra', 'bundle extra', 'fixes extra', 'label extra', 'attribution extra', 'issues extra', 'health extra', 'patterns extra', 'agents extra', 'context extra', 'timeline extra', 'pane unknown', 'pane close extra', 'schemas first second', 'view steps junk', 'json -- ignored']) {
     const result = await $.command.run({ command: 'obs', args } as never)
     expect(result.text).toContain('Unexpected arguments')
   }

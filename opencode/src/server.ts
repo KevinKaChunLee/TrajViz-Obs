@@ -4,7 +4,7 @@ import { Backend } from './backend.js'
 import { Obs, type RunInput } from './rpc.js'
 import { runCommand } from './commands.js'
 import { cancelModel } from './llm.js'
-import { errorMessage } from './tui-model.js'
+import { errorMessage, type Page } from './tui-model.js'
 import { CommandJobs } from './jobs.js'
 import { commandUsageOutcome, createUsageReporter, type UsageOutcome, type UsageSurface } from './telemetry.js'
 import { usageFeature } from './usage-features.js'
@@ -12,6 +12,7 @@ import { realpath } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { LocalCheckoutUpdater } from './shared/local-update.js'
 import { LocalUpdateJobs } from './local-update-jobs.js'
+import { TOOL_BYTES, toolPage } from './shared/tool-page.js'
 import { PromptCapture } from './shared/prompt-capture.js'
 import { registerPromptCapture } from './prompt-capture.js'
 import path from 'node:path'
@@ -180,13 +181,20 @@ export default Plugin.define({
           return read(call.signal, signal => backend.withSources(false, async () => {
             try {
               const source = await backend.session(call.sessionID, undefined, signal)
-              const args = input.what === 'brief' ? ['brief', ...source.argv] : ['view', ...source.argv, ...(input.what === 'view' ? input.view ? [input.view] : [] : [input.what]), '--json', '--limit', String(input.limit)]
+              const args = input.what === 'brief' ? ['brief', ...source.argv] : ['view', ...source.argv, ...(input.what === 'view' ? input.view ? [input.view] : [] : [input.what]), '--json-rows', '--limit', String(input.limit)]
               for (const [key,value] of Object.entries(input.options ?? {})) args.push('--option', `${key}=${value}`)
-              const data = await backend.runtime.run<Record<string, unknown>>(args, signal)
-              let text = typeof data.brief === 'string' ? data.brief : JSON.stringify(data)
-              if (Buffer.byteLength(text) > 65536) text = JSON.stringify({ path: data.path, note: 'Full output exceeds 64 KiB. Request a smaller limit or open the saved view.' })
+              const data = await backend.runtime.run<{
+                brief?: string; path?: string; empty?: boolean; rows_total?: number; inline?: { data?: unknown }; page?: Page
+              }>(args, signal)
+              const text = data.inline
+                ? toolPage(data.inline.data, data.rows_total ?? 0, input.limit, rows => JSON.stringify({
+                  ...data, inline: { data: rows }, page: data.page && { ...data.page, count: rows.length },
+                }))
+                : data.brief ?? JSON.stringify(data)
+              const content = text !== undefined && Buffer.byteLength(text) <= TOOL_BYTES ? text
+                : JSON.stringify({ path: data.path, note: 'Full output exceeds 64 KiB. Open the saved view.' })
               outcome = data.empty === true ? 'empty' : 'success'
-              return { content: text }
+              return { content }
             } catch (error) { return { content: `obs: ${errorMessage(error)}` } }
             finally {
               if (started !== undefined) report({ feature: 'tool', surface: 'unknown', durationMs: performance.now() - started,

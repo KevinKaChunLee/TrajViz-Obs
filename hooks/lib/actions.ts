@@ -24,7 +24,7 @@ async function runAction($: EngineInterface, args: string, ctx: ActionContext): 
   $.ui.log(`/obs ${args}`)
   // Native log rows sanitize embedded newlines as replacement characters.
   // Keep each result line readable, including multiline AI answers/errors.
-  for (const line of result.text?.split(/\r?\n/) ?? []) if (line) $.ui.log(line)
+  if (result.text) for (const line of result.text.trimEnd().split(/\r?\n/)) $.ui.log(line || ' ')
   return result
 }
 

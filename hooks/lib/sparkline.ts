@@ -3,7 +3,7 @@
 
 const LEVELS = '▁▂▃▄▅▆▇█'
 const EIGHTHS = ' ▏▎▍▌▋▊▉'
-const NULL_GLYPH = '·'
+const NULL_GLYPH = '—'
 
 /**
  * `values` downsampled to at most `width` points: each point is the maximum
@@ -36,7 +36,7 @@ export function maxOf(values: (number | null)[]): number {
 
 /**
  * One glyph per fitted value, scaled from 0 (`▁`) to the maximum (`█`) as
- * the rasters are, `·` for null. No padding: the string is as long as the
+ * the rasters are, `—` for null. No padding: the string is as long as the
  * fitted series.
  */
 export function sparkline(values: (number | null)[], width: number): string {

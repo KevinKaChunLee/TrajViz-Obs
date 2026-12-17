@@ -12,9 +12,14 @@ const dir = (v: string | undefined): string | undefined => {
   return t ? t : undefined
 }
 
-/** Claude Code's project slug: the working directory with every character outside `[A-Za-z0-9]` as `-`. */
+/** Claude Code hashes the original NFC path, counting UTF-16 code units before truncation. */
 export function projectSlug(cwd: string): string {
-  return cwd.replace(/[^A-Za-z0-9]/g, '-')
+  const name = cwd.normalize('NFC')
+  const slug = name.replace(/[^A-Za-z0-9]/g, '-')
+  if (slug.length <= 200) return slug
+  let hash = 0
+  for (let i = 0; i < name.length; i++) hash = (31 * hash + name.charCodeAt(i)) | 0
+  return `${slug.slice(0, 200)}-${Math.abs(hash).toString(36)}`
 }
 
 /** Whether the host is Windows (`OS=Windows_NT`). */

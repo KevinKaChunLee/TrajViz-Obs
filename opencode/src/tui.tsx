@@ -1,16 +1,16 @@
 import { Plugin } from '@opencode/plugin/tui'
-import { ErrorBoundary, For, Match, Show, Switch, createEffect, createSignal, onMount } from 'solid-js'
+import { ErrorBoundary, For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js'
 import { useTerminalDimensions } from '@opentui/solid'
 import type { ScrollBoxRenderable } from '@opentui/core'
 import { captureSession } from './collect.js'
-import { listenForFork } from './fork.js'
+import { fixReview, listenForFork } from './fork.js'
 import { createInteractionReporter } from './interaction.js'
 import { Obs, type CommandResult, type UsageInteraction } from './rpc.js'
 import { analyzeSelection, parseArgs, passArgs, quoteOption } from './shared/args.js'
-import { isSessionlessCommand, validateArguments } from './command-args.js'
+import { isSessionlessCommand, needsSessionSource, validateArguments } from './command-args.js'
 import { usageFeature } from './usage-features.js'
-import { TABS, commandText, compact as compactNumber, duration, errorMessage as errorText, failures, metrics, safeText, sections, statusText, type Section } from './tui-model.js'
-import { agentFailureTone, healthRowTone, healthStatusLabel, metricTone, resultFragments, type Tone } from './presentation.js'
+import { TABS, commandDisplay, localTime, metricName, watchLabel, duration, errorMessage as errorText, failures, metrics, quantity, resultNavigation, type PageRequest, safeText, sections, statusText, type Section } from './tui-model.js'
+import { agentFailureTone, comparisonTone, healthRowLabel, healthRowTone, metricTone, resultFragments, type Tone } from './presentation.js'
 import { TerminalCharts, TerminalText, terminalPalette } from './tui-charts.js'
 import { updatePlugin } from './update.js'
 import { UpdateNotices } from './update-notice.js'
@@ -35,14 +35,10 @@ const displayResult = (text: string): string => {
   const clean = safeText(text)
   return clean.length > 64_000 ? `${clean.slice(0, 64_000)}\n\nDisplay clipped. Use /obs json for full session data.` : clean
 }
-const localTime = (stamp: string): string => {
-  const date = new Date(stamp)
-  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleTimeString(undefined, { hour12: false })
-}
-
 /** Direct UI commands never submit an agent prompt or alter conversation history. */
 export function setup(context: Plugin.Context): () => void {
-  const [updateConfirmation, setUpdateConfirmation] = createSignal<{ accept(): void; cancel(): void; move(amount: number): void; page(direction: number): void }>()
+  const [resultID, setResultID] = createSignal<string>()
+  const [confirmation, setConfirmation] = createSignal<{ action: 'update' | 'model' | 'fix'; accept(): void; cancel(): void; move(amount: number): void; page(direction: number): void }>()
   const [settings, updateSettings] = context.storage.store('settings', { initial: { watch: context.options.watch !== false, statusline: context.options.statusline === true } })
   const [noticeStates, updateNoticeStates] = context.storage.store<{ values: Record<string, UpdateNoticeState> }>('update-notices', { initial: { values: {} } })
   const [state, update] = context.storage.memory<UIState>('ui-v1', {
@@ -101,8 +97,11 @@ export function setup(context: Plugin.Context): () => void {
   }
 
   async function sync(id: string, signal: AbortSignal): Promise<void> {
-    const source = await captureSession(context.client, id, signal)
-    await rpc().sync({ source }, { location: location(id), signal })
+    const client = context.client
+    const source = await captureSession(client, id, signal)
+    signal.throwIfAborted()
+    if (client !== context.client) throw new Error('The server reconnected. Run the command again to refresh its result.')
+    await client.rpc(Obs).sync({ source }, { location: location(id), signal })
   }
 
   async function refresh(id: string): Promise<UsageInteraction['outcome']> {
@@ -183,6 +182,12 @@ export function setup(context: Plugin.Context): () => void {
   const stopEvents = context.data.listen(({ details }) => {
     if (details.type === 'server.connected') {
       for (const id of nativeUpdates.keys()) jobs.get(id)?.abort()
+      const pending = confirmation()
+      if (pending?.action === 'model' || pending?.action === 'fix') {
+        pending.cancel()
+        notice(pending.action === 'fix' ? 'OpenCode reconnected. No fix was applied. Preview it again.'
+          : 'OpenCode reconnected. Confirmation cancelled and no model call was made. Run the command again.')
+      }
       subscribe()
       const base = active()
       if (base && (settings.statusline || context.ui.panel.current()?.name === PANEL)) schedule(selected(base))
@@ -210,35 +215,53 @@ export function setup(context: Plugin.Context): () => void {
   const Action = (props: { label: string; run(): void }): ReturnType<typeof Text> => <text fg={palette().tone('info')} onMouseDown={props.run}>{`[${props.label}]`}</text>
   const Text = (props: { children: string; muted?: boolean; tone?: Tone }) => <TerminalText palette={palette()} muted={props.muted} tone={props.tone}>{props.children}</TerminalText>
 
-  function showResult(runID: string): void {
+  function showResult(runID: string, back?: PageRequest): void {
     context.ui.dialog.set({ size: 'large', centered: true })
-    context.ui.dialog.show(() => <Result runID={runID} />)
+    context.ui.dialog.show(() => <Result runID={runID} back={back} />)
   }
 
-  function confirmUpdate(question: { title: string; message: string }, signal: AbortSignal, restore: () => void): Promise<boolean> {
+  // A native dialog.confirm() can remain pending after a command or its plugin
+  // has been cancelled. Own the dialog so only this prompt closes on abort.
+  function confirmAction(action: 'update' | 'model' | 'fix', question: { title: string; message: string }, signal: AbortSignal, restore: () => void): Promise<boolean> {
     return new Promise(resolve => {
       if (signal.aborted) { resolve(false); return }
       let visible = false, settled = false, scroll: ScrollBoxRenderable | undefined
       const finish = (accepted: boolean, close: boolean) => {
         if (settled) return
         const owned = visible; visible = false; settled = true
-        if (updateConfirmation() === controls) setUpdateConfirmation(undefined)
+        if (confirmation() === controls) setConfirmation(undefined)
         signal.removeEventListener('abort', abort); resolve(accepted)
         if (close && owned) context.ui.dialog.clear()
       }
       const abort = () => finish(false, true)
       const accept = () => { if (!visible || settled) return; finish(true, false); restore() }
-      const controls = { accept, cancel: () => finish(false, true), move: (amount: number) => scroll?.scrollBy(amount), page: (direction: number) => scroll?.scrollBy(direction * Math.max(1, (scroll?.height ?? 4) - 1)) }
+      const controls = { action, accept, cancel: () => finish(false, true), move: (amount: number) => scroll?.scrollBy(amount), page: (direction: number) => scroll?.scrollBy(direction * Math.max(1, (scroll?.height ?? 4) - 1)) }
       signal.addEventListener('abort', abort, { once: true })
       try {
-        context.ui.dialog.set({ size: 'large', centered: true }); visible = true; setUpdateConfirmation(controls)
+        context.ui.dialog.set({ size: 'large', centered: true }); visible = true; setConfirmation(controls)
         const Confirmation = () => {
           const terminal = useTerminalDimensions()
+          // Submit and confirm must be separate key presses. Bind only after
+          // this dialog mounts, and ignore repeats from a held Enter key.
+          const [ready, setReady] = createSignal(false)
+          onMount(() => {
+            const timer = setTimeout(() => setReady(true), 0)
+            onCleanup(() => clearTimeout(timer))
+          })
+          context.keymap.layer(() => ({
+            mode: 'global', priority: 10, enabled: () => ready() && confirmation() === controls,
+            commands: ['return', 'y'].map(bind => ({
+              bind, title: 'Accept confirmation',
+              run: (_, event) => {
+                if (ready() && confirmation() === controls && (!event?.eventType || event.eventType === 'press') && !event?.repeated) accept()
+              },
+            })),
+          }))
           return <box flexDirection="column" gap={1} padding={1}>
             <Text tone="info">{safeText(question.title)}</Text>
-            <scrollbox ref={scroll} height={Math.max(3, Math.min(18, terminal().height - 12))} scrollX={false}><Text>{safeText(question.message)}</Text></scrollbox>
-            <box flexDirection="row" flexWrap="wrap" gap={2}><Action label="u Update" run={accept} /><Action label="x Cancel" run={() => finish(false, true)} /></box>
-            <Text muted>↑↓ scroll · u update · x/Esc cancel</Text>
+            <scrollbox ref={scroll} height={Math.max(2, Math.min(18, Math.floor(terminal().height * 0.75) - 10))} scrollX={false}><Text>{safeText(question.message)}</Text></scrollbox>
+            <box flexDirection="row" flexWrap="wrap" gap={2}><Action label={action === 'fix' ? 'Apply fix' : action === 'update' ? 'u Update' : 'r Run'} run={accept} /><Action label="x Cancel" run={() => finish(false, true)} /></box>
+            <Text muted>Enter/y accept · Esc/n cancel · ↑↓ scroll</Text>
           </box>
         }
         context.ui.dialog.show(() => <Confirmation />, () => { visible = false; finish(false, false) })
@@ -246,8 +269,20 @@ export function setup(context: Plugin.Context): () => void {
     })
   }
 
-  function Result(props: { runID: string }) {
+  function Result(props: { runID: string; back?: PageRequest }) {
     const job = () => state.jobs[props.runID]
+    const page = createMemo(() => {
+      const current = job()
+      return current && !current.pending ? resultNavigation(current.args, current.data, props.back) : undefined
+    })
+    const changePage = (direction: 'previous' | 'next') => {
+      const current = job(), request = page()?.[direction]
+      if (request && current && resultID() === props.runID) return execute(request.args, current.sessionID, 'dialog', request.back)
+    }
+    // OpenCode leaves the pane focused behind the modal. Give only the
+    // topmost dialog the shared navigation keys, including during replacement.
+    onMount(() => setResultID(props.runID))
+    onCleanup(() => { if (resultID() === props.runID) setResultID(undefined) })
     const terminal = useTerminalDimensions()
     const [width, setWidth] = createSignal(24)
     const snapshot = () => { const value = job()?.snapshot; return value && !value.empty ? value : undefined }
@@ -259,10 +294,12 @@ export function setup(context: Plugin.Context): () => void {
       context.ui.dialog.clear(); void command('pane')
     }
     const browser = () => { const url = job()?.url; if (url) void openURL(url) }
-    context.keymap.layer(() => ({ mode: 'global', commands: [
+    context.keymap.layer(() => ({ mode: 'global', priority: 5, enabled: () => resultID() === props.runID && !confirmation(), commands: [
       { bind: 'c', title: 'Cancel obs command', enabled: () => !!job()?.pending, run: () => cancel(job()?.sessionID) },
       { bind: 'p', title: 'Open live pane', run: livePane },
       { bind: 'o', title: 'Open dashboard URL', enabled: () => !!job()?.url, run: browser },
+      { bind: 'b', title: 'Previous rows', enabled: () => !!page()?.previous, run: () => changePage('previous') },
+      { bind: 'n', title: 'Next rows', enabled: () => !!page()?.next, run: () => changePage('next') },
       { bind: 'x', title: 'Close result', run: () => context.ui.dialog.clear() },
       { bind: 'down', title: 'Scroll down', run: () => scroll?.scrollBy(1) },
       { bind: 'up', title: 'Scroll up', run: () => scroll?.scrollBy(-1) },
@@ -274,11 +311,14 @@ export function setup(context: Plugin.Context): () => void {
     return <box flexDirection="column" gap={1} padding={1}>
       <Text>{`TrajViz Obs · ${(job()?.args || 'overview').slice(0, 100)}`}</Text>
       <scrollbox ref={scroll} height={Math.max(3, Math.min(24, terminal().height - 14))} scrollX={false} contentOptions={{gap:1}} onSizeChange={() => setWidth(Math.max(8,(scroll?.width ?? 26)-2))}>
+        <Show when={page()?.previous || page()?.next}><Text muted>{page()!.label}</Text></Show>
         <TerminalText palette={palette()} fragments={resultFragments(job()?.text || 'Loading…',job()?.snapshot,job()?.data)}/>
         <Show when={snapshot()}><TerminalCharts snapshot={snapshot()!} width={width()} palette={palette()} mode="overview" compact/></Show>
       </scrollbox>
-      <box flexDirection="row" flexWrap="wrap" gap={2}>
+      <box flexDirection="row" flexWrap="wrap" columnGap={2} rowGap={0}>
         <Show when={job()?.pending}><Action label="c Cancel" run={() => { void cancel(job()?.sessionID) }} /></Show>
+        <Show when={page()?.previous}><Action label="b Prev" run={() => changePage('previous')} /></Show>
+        <Show when={page()?.next}><Action label="n Next" run={() => changePage('next')} /></Show>
         <Show when={job()?.url}><Action label="o Open URL" run={browser} /></Show>
         <Action label="p Live pane" run={livePane} />
         <Action label="x Close" run={() => context.ui.dialog.clear()} />
@@ -287,7 +327,7 @@ export function setup(context: Plugin.Context): () => void {
     </box>
   }
 
-  async function execute(args: string, base: string, presentation: 'dialog' | 'pane'): Promise<void> {
+  async function execute(args: string, base: string, presentation: 'dialog' | 'pane', back?: PageRequest): Promise<void> {
     const started = performance.now(), feature = presentation === 'dialog' ? usageFeature(args) : undefined
     if (state.running[base]) {
       if (feature) interaction(base, feature, 'rejected', started)
@@ -303,14 +343,14 @@ export function setup(context: Plugin.Context): () => void {
       draft.running[base] = runID
       draft.jobs[runID] = { args, sessionID: base, text: `Running /obs ${args || 'overview'}…`, pending: true }
     })
-    if (presentation === 'dialog') showResult(runID)
+    if (presentation === 'dialog') showResult(runID, back)
     let target = base
     let stopFork: (() => void) | undefined
     let generation: number | undefined
     let dispatched = false
     let preflightOutcome: 'error' | 'rejected' = 'error'
     try {
-      const parsed = parseArgs(args), sessionless = isSessionlessCommand(parsed)
+      const parsed = parseArgs(args), needsSource = needsSessionSource(parsed)
       if (parsed.sub === 'update') {
         const client = context.client
         nativeUpdates.set(runID, client)
@@ -320,12 +360,12 @@ export function setup(context: Plugin.Context): () => void {
           check: parsed.flags.check === true, location: directory, signal: controller.signal,
           current: () => !disposed && context.client === client,
           progress: text => { if (!disposed && context.client === client) update(draft => { draft.jobs[runID]!.text = displayResult(text) }) },
-          confirm: (question, signal) => confirmUpdate(question, signal, () => { if (!disposed && context.client === client) showResult(runID) }),
+          confirm: (question, signal) => confirmAction('update', question, signal, () => { if (!disposed && context.client === client) showResult(runID) }),
         })
         if (!disposed) update(draft => { draft.jobs[runID]!.text = displayResult(result.text); draft.jobs[runID]!.pending = false })
         return
       }
-      if (!sessionless) {
+      if (needsSource) {
         // Questions preserve apostrophes; the generic shell lexer can treat one as an open quote.
         const analyze = parsed.sub === 'analyze' ? analyzeSelection(args) : undefined
         const selector = analyze ? analyze.session : parsed.flags.session
@@ -361,25 +401,64 @@ export function setup(context: Plugin.Context): () => void {
           () => !disposed && context.client === client && jobs.has(runID))
       }
       const model = selectedModel ? { providerID: selectedModel.providerID, id: selectedModel.modelID, ...(selectedModel.variant === undefined ? {} : { variant: selectedModel.variant }) } : undefined
-      dispatched = true
-      let result: CommandResult = await rpc().run({ sessionID: base, args, runID, model, useSynced: true,
-        ...(presentation === 'pane' ? { paneSnapshot: true } : {}) }, { location: location(base), signal: controller.signal })
-      if (result.confirmation) {
-        update(draft => { draft.jobs[runID]!.text = result.text })
-        const confirmed = await context.ui.dialog.confirm({ title: safeText(result.confirmation.title), message: safeText(result.confirmation.message), label: { confirm: 'Run', cancel: 'Cancel' } })
-        if (confirmed) result = await rpc().run({ sessionID: base, args, runID, model, useSynced: true, confirmationID: result.confirmation.id }, { location: location(base), signal: controller.signal })
-        else {
-          await rpc().cancel({ runID }, { location: location(base) })
-          result = { text: `${result.text}\nCancelled: no model call was made.` }
-        }
-        if (presentation === 'dialog') showResult(runID)
+      const client = context.client, peer = client.rpc(Obs)
+      const input = { sessionID: base, args, runID, model, useSynced: true, ...(presentation === 'pane' ? { paneSnapshot: true as const } : {}) }
+      const options = { location: location(base), signal: controller.signal }
+      const check = () => {
+        controller.signal.throwIfAborted()
+        if (client !== context.client) throw new Error('The server reconnected. Run the command again to refresh its result.')
       }
+      check()
+      dispatched = true
+      let result: CommandResult = await peer.run(input, options)
+      check()
+      const review = fixReview(input, result)
+      if (review) {
+        const current = () => !disposed && client === context.client && active() === base && jobs.has(runID)
+        if (!current()) throw new Error('The active session changed. Preview the fix again.')
+        const accepted = await confirmAction('fix', review.question, controller.signal, () => {
+          if (current()) showResult(runID)
+        })
+        check()
+        if (accepted) {
+          if (!current()) throw new Error('The active session changed. Preview the fix again.')
+          update(draft => { draft.jobs[runID]!.text = 'Creating the isolated session fork…' })
+          await sync(base, controller.signal)
+          check()
+          if (!current()) throw new Error('The active session changed. Preview the fix again.')
+          stopFork = listenForFork(client, base, runID, options, current)
+          result = await peer.run(review.apply, options)
+        } else {
+          result = { text: 'Cancelled. No fix was applied.' }
+        }
+      } else if (result.confirmation) {
+        let confirmed = false
+        try {
+          check()
+          update(draft => { draft.jobs[runID]!.text = displayResult(result.text) })
+          const accepted = await confirmAction('model', result.confirmation, controller.signal, () => {
+            if (!disposed && context.client === client && presentation === 'dialog') showResult(runID)
+          })
+          check()
+          confirmed = accepted
+        } finally {
+          // Abort/dispose already cancel remotely. A decline or reconnect
+          // discards the plan on the original server without blocking the UI.
+          if (!confirmed && !controller.signal.aborted) {
+            void peer.cancel({ runID }, { ...options, signal: AbortSignal.timeout(5000) }).catch(() => {})
+          }
+        }
+        result = confirmed ? await peer.run({ ...input, confirmationID: result.confirmation.id }, options)
+          : { text: `${result.text}\nCancelled: no model call was made.` }
+      }
+      check()
       target = result.sessionID ?? target
       if (disposed) return
+      const visible = commandDisplay(result)
       update(draft => {
-        if (base !== 'home' && !sessionless) draft.selected[base] = target
+        if (base !== 'home' && needsSource) draft.selected[base] = target
         if (result.snapshot && generations.get(target) === generation) { draft.snapshots[target] = result.snapshot; delete draft.errors[target] }
-        draft.jobs[runID] = { args, sessionID: base, ...(!sessionless ? { targetID: target } : {}), text: displayResult(commandText(result)), pending: false, url: result.url, path: result.path, snapshot: result.snapshot, data: result.data }
+        draft.jobs[runID] = { args, sessionID: base, ...(needsSource ? { targetID: target } : {}), text: displayResult(visible.text), pending: false, url: result.url, path: result.path, snapshot: result.snapshot, data: visible.data }
         if (result.tab) { const tab = TABS.findIndex(name => name.toLowerCase() === result.tab?.toLowerCase()); if (tab >= 0) draft.tab = tab }
       })
       if (presentation === 'pane' && !result.snapshot) await refresh(target)
@@ -441,7 +520,7 @@ export function setup(context: Plugin.Context): () => void {
       let outcome: UsageInteraction['outcome'] = 'error'
       try { await updateSettings(draft => { draft[key] = enabled }); outcome = 'success' }
       finally { finishUsage?.(key, outcome) }
-      notice(`${key} ${enabled ? 'on' : 'off'}`)
+      notice(key === 'watch' ? watchLabel(enabled) : `${key} ${enabled ? 'on' : 'off'}`)
       if (enabled && base !== 'home') await refresh(selected(base))
       return
     }
@@ -471,10 +550,15 @@ export function setup(context: Plugin.Context): () => void {
     const moreIssues = () => Math.max(0,(props.snapshot?.counts.issues ?? props.snapshot?.issues.length ?? 0)-shownIssues().length)
     return <box flexDirection="column" flexShrink={0}>
       <Show when={!trend()}><Text tone="info">{props.section.title}</Text></Show>
-      <Switch fallback={<Text muted={props.section.title==='Notes'}>{props.section.lines.join('\n')}</Text>}>
+      <Switch fallback={<Text muted={props.section.title==='Notes'} tone={props.section.title==='Before and after' ? comparisonTone(props.snapshot?.auto_fix_comparison?.status) : undefined}>{props.section.lines.join('\n')}</Text>}>
         <Match when={trend()}><TerminalCharts snapshot={props.snapshot!} width={props.width} palette={palette()} mode="overview" compact={props.compact}/></Match>
         <Match when={props.snapshot && props.section.title==='Health'}>
-          <For each={props.snapshot?.health??[]}>{row=><Text tone={healthRowTone(props.snapshot!,row)}>{`${row.metric}: ${row.label} · ${healthStatusLabel(row.status)}`}</Text>}</For>
+          <box flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={0}>
+            <For each={props.snapshot?.health??[]}>{row => {
+              const tone = () => healthRowTone(props.snapshot!, row)
+              return <Text tone={tone()}>{`${metricName(row.metric)}: ${tone() === 'neutral' ? '' : row.label + ' · '}${healthRowLabel(props.snapshot!, row)}`}</Text>
+            }}</For>
+          </box>
         </Match>
         <Match when={props.snapshot && ['Top issues','Issues'].includes(props.section.title)}>
           <For each={shownIssues()} fallback={<Text>{props.section.lines.join('\n')}</Text>}>{(issue,index)=><box flexDirection="column" flexShrink={0}>
@@ -488,7 +572,7 @@ export function setup(context: Plugin.Context): () => void {
           <For each={props.snapshot?.agents??[]} fallback={<Text>No agent activity recorded.</Text>}>{agent=><box flexDirection="column" flexShrink={0}>
             <Text tone="agent">{`${agent.label}${agent.type?` (${agent.type})`:''}`}</Text>
             <Show when={typeof agent.spawned_by_step==='number' && Number.isSafeInteger(agent.spawned_by_step) && agent.spawned_by_step>=0}><Text tone="info">{`Spawned at step #${agent.spawned_by_step}`}</Text></Show>
-            <Text>{`${agent.steps} steps · ${compactNumber(agent.tokens)} tokens · ${agent.tool_calls} tools · ${duration(agent.duration_s)}`}</Text>
+            <Text>{`${quantity(agent.steps, 'step')} · ${quantity(agent.tokens, 'token')} · ${quantity(agent.tool_calls, 'tool')} · ${duration(agent.duration_s)}`}</Text>
             <Text tone={agentFailureTone(agent)}>{failures(agent.unknown_outcomes?agent.observed_errors??agent.errors:agent.errors,agent.unknown_outcomes)}</Text>
             <Show when={agent.description}><Text muted>{agent.description!}</Text></Show>
           </box>}</For>
@@ -505,6 +589,12 @@ export function setup(context: Plugin.Context): () => void {
     const terminal = useTerminalDimensions()
     const compact = () => terminal().height < 34
     const short = () => terminal().height < 24
+    const focused = () => props.panel.focused && !resultID() && !confirmation()
+    const metricWidth = () => {
+      const available = Math.max(8, props.panel.width - 4)
+      const columns = Math.max(1, Math.min(4, Math.floor((available + 2) / 25)))
+      return Math.floor((available + 2) / columns) - 2
+    }
     const provenance = () => `${id()===props.panel.sessionID?'Current session':'Saved session'}${state.files[id()]?.captureSessionID?` · ${state.files[id()]!.captureSessionID}`:''}${known()?.title?` · ${known()!.title}`:''}`
     const selectTab = (tab: number) => {
       if (tab !== state.tab) paneAction(props.panel.sessionID, 'pane.tab', () => update(draft => { draft.tab = tab }))
@@ -520,7 +610,7 @@ export function setup(context: Plugin.Context): () => void {
     onMount(() => props.panel.focus())
     createEffect(() => { const target = id(); if (!state.snapshots[target] && !state.errors[target]) void refresh(target) })
     context.keymap.layer(() => ({
-      mode: 'global', enabled: () => props.panel.focused,
+      mode: 'global', enabled: focused,
       commands: [
         ...TABS.map((name, index) => ({ bind: String(index + 1), title: name, run: () => selectTab(index) })),
         { bind: 'down', title: 'Scroll pane down', run: () => scroll?.scrollBy(1) },
@@ -542,28 +632,31 @@ export function setup(context: Plugin.Context): () => void {
       </box>
       <box id="obs-pane-actions" flexDirection="row" flexWrap="wrap" flexShrink={0} columnGap={2} rowGap={0}>
         <Action label="r Refresh" run={() => { void manualRefresh() }} />
-        <Action label={short()?'w Watch':`w Watch ${settings.watch ? 'on' : 'off'}`} run={() => { void command('watch') }} />
+        <Action label={`w ${watchLabel(settings.watch)}`} run={() => { void command('watch') }} />
         <Action label={short()?'d Web':'d Dashboard'} run={() => { void command('dashboard', true) }} />
         <Action label={short()?'f Full':'f Fullscreen'} run={fullscreen} />
         <Action label="x Close" run={close} />
       </box>
-      <Text muted>{short()?id()===props.panel.sessionID?'Current session':'Saved session':provenance()}</Text>
+      <Text muted={!focused()} tone="info">{`${focused() ? '● Focused' : 'Click to focus'} · ${short()?id()===props.panel.sessionID?'Current session':'Saved session':provenance()}`}</Text>
       <scrollbox id="obs-pane-body" ref={scroll} flexGrow={1} minHeight={0} scrollX={false} contentOptions={{ gap: 1 }}>
         <Show when={short()}><Text muted>{provenance()}</Text></Show>
         <Show when={state.errors[id()]}><Text tone="danger">{`Unable to refresh: ${state.errors[id()]}. Press r to retry.`}</Text></Show>
         <Show when={state.tab === 0 && snapshot() && !snapshot()!.empty}>
-          <box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={compact() ? 0 : 1}>
-            <For each={metrics(snapshot() as Snapshot)}>{metric => <box flexDirection="column" width={Math.max(16, Math.floor((props.panel.width - 6) / 2))}>
-              <Show when={!compact()} fallback={<Text tone={metricTone(known()!,metric.label)}>{`${metric.label}: ${metric.value}`}</Text>}>
-                <Text muted>{metric.label}</Text><Text tone={metricTone(known()!,metric.label)}>{metric.value}</Text><Show when={metric.detail}><Text muted>{metric.detail!}</Text></Show>
-              </Show>
-            </box>}</For>
+          <box flexDirection="column" flexShrink={0}>
+            <box flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={0}>
+              <For each={metrics(known()!)}>{metric => <box width={metricWidth()}>
+                <TerminalText palette={palette()} fragments={[
+                  {text: `${metric.label}: `}, {text: safeText(metric.value), tone: metricTone(known()!,metric.label), emphasis:'value'},
+                ]} />
+              </box>}</For>
+            </box>
+            <Text muted>{`${quantity(known()!.counts.prompts, 'prompt')} · ${known()!.tools.calls ? 'Tools: ' + failures(known()!.tools.failed, known()!.tools.unknown) : 'No tool calls'} · p95 ${duration(known()!.timing.p95_step_s)}`}</Text>
           </box>
         </Show>
         <Show when={known() && [1,4,5].includes(state.tab)}><TerminalCharts snapshot={known()!} width={props.panel.width-4} palette={palette()} mode={state.tab===1?'tools':state.tab===4?'agents':'context'} compact={compact()}/></Show>
-        <For each={sections(snapshot(), state.tab, props.panel.width - 4)}>{section => <DiagnosticSection section={section} snapshot={known()} width={props.panel.width-4} compact={compact()}/>}</For>
+        <For each={sections(snapshot(), state.tab, props.panel.width - 4, 'terminal')}>{section => <DiagnosticSection section={section} snapshot={known()} width={props.panel.width-4} compact={compact()}/>}</For>
       </scrollbox>
-      <Text muted>{snapshot() && !snapshot()!.empty ? `Updated ${localTime((snapshot() as Snapshot).generated_at)} · ${(snapshot() as Snapshot).counts.assistant_steps} steps · watch ${settings.watch ? 'on' : 'off'} · ↑↓ scroll` : 'Dashboard provides the full interactive workflow.'}</Text>
+      <Text muted>{snapshot() && !snapshot()!.empty ? `Updated ${localTime((snapshot() as Snapshot).generated_at)} · ${quantity((snapshot() as Snapshot).counts.assistant_steps, 'step')} · ↑↓ scroll` : 'Dashboard provides the full interactive workflow.'}</Text>
     </box>
   }
 
@@ -578,13 +671,15 @@ export function setup(context: Plugin.Context): () => void {
     return <Show when={settings.statusline}><text fg={palette().muted}>{safeText(id() ? statusText(state.snapshots[id()!]) : 'obs: open a session')}</text></Show>
   } })
   context.keymap.layer(() => ({ mode: 'global', commands: [{ id: 'trajviz-obs.command', title: 'TrajViz Obs', description: 'Visualize and diagnose session activity', group: 'TrajViz Obs', palette: true, slash: { name: 'obs', arguments: true }, run: input => command(input) }] }))
-  context.keymap.layer(() => ({ mode: 'global', priority: 10, enabled: () => !!updateConfirmation(), commands: [
-    { id: 'trajviz-obs.update.accept', bind: 'u', title: 'Update TrajViz Obs', run: () => updateConfirmation()?.accept() },
-    { id: 'trajviz-obs.update.cancel', bind: 'x', title: 'Cancel Obs update', run: () => updateConfirmation()?.cancel() },
-    { bind: 'down', title: 'Scroll confirmation down', run: () => updateConfirmation()?.move(1) },
-    { bind: 'up', title: 'Scroll confirmation up', run: () => updateConfirmation()?.move(-1) },
-    { bind: 'pagedown', title: 'Next confirmation page', run: () => updateConfirmation()?.page(1) },
-    { bind: 'pageup', title: 'Previous confirmation page', run: () => updateConfirmation()?.page(-1) },
+  context.keymap.layer(() => ({ mode: 'global', priority: 10, enabled: () => !!confirmation(), commands: [
+    { id: 'trajviz-obs.update.accept', bind: 'u', title: 'Update TrajViz Obs', enabled: () => confirmation()?.action === 'update', run: () => confirmation()?.accept() },
+    { id: 'trajviz-obs.model.accept', bind: 'r', title: 'Run model analysis', enabled: () => confirmation()?.action === 'model', run: () => confirmation()?.accept() },
+    { bind: 'n', title: 'Decline confirmation', run: () => confirmation()?.cancel() },
+    { id: 'trajviz-obs.update.cancel', bind: 'x', title: 'Cancel confirmation', run: () => confirmation()?.cancel() },
+    { bind: 'down', title: 'Scroll confirmation down', run: () => confirmation()?.move(1) },
+    { bind: 'up', title: 'Scroll confirmation up', run: () => confirmation()?.move(-1) },
+    { bind: 'pagedown', title: 'Next confirmation page', run: () => confirmation()?.page(1) },
+    { bind: 'pageup', title: 'Previous confirmation page', run: () => confirmation()?.page(-1) },
   ] }))
 
   return () => {

@@ -33,6 +33,7 @@ const answerOf = (bridge: Record<string, RunAnswer | RunAnswer[]>, other: Record
 }
 
 type World = {
+  sessionId?: () => string
   bridge?: Record<string, RunAnswer | RunAnswer[]>
   /** Non-bridge commands by name (`uname`, `open`, …); anything else cannot start. */
   commands?: Record<string, RunAnswer>
@@ -63,7 +64,7 @@ function host(on: On, world: World = {}): Host {
   on('command.register', () => ({ value: { command: 'obs' } }))
   on('tool.register', () => ({ value: { tool: 'mcp__trajviz-obs__obs' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('session.id', () => ({ value: 'abc' }))
+  on('session.id', () => ({ value: world.sessionId?.() ?? 'abc' }))
   on('session.cwd', () => ({ value: CWD }))
   on('session.usage', () => ({ value: USAGE }))
   mock.env(on, { HOME, TRAJVIZ_OBS_TELEMETRY: '0', ...(world.env ?? {}) })
@@ -296,8 +297,8 @@ test('sessions prints a table of this project, newest first', async ($, on) => {
   const lines = out.text!.split('\n')
   expect(lines[0]).toBe(`2 sessions in ${HOME}/.claude/projects/-Users-me-p, newest first:`)
   // Columns aligned: ids and times left, sizes left, record counts right; the current session marked.
-  expect(lines[1]).toMatch(/^  abc {5}2026-10-22 \d\d:\d\d {2}2\.2 MB {2}812 records {2}← this session$/)
-  expect(lines[2]).toMatch(/^  def456 {2}\? {17}512 B {5}3 records$/)
+  expect(lines[1]).toMatch(/^  abc {5}2026-10-22 \d\d:\d\d:\d\d {2}2\.2 MB {2}812 records {2}← this session$/)
+  expect(lines[2]).toMatch(/^  def456 {2}— {20}512 B {5}3 records$/)
   expect(lines[3]).toBe('  … 1 more')
   expect(lines).toHaveLength(4)
   // `sessions N` bounds the list; anything else is the usage line.
@@ -375,7 +376,7 @@ test('fmtBytes', () => {
   expect(fmtBytes(1_234_567)).toBe('1.2 MB')
   expect(fmtBytes(3_145_728)).toBe('3.0 MB')
   expect(fmtBytes(5 * 1024 ** 3)).toBe('5.0 GB')
-  expect(fmtBytes(Number.NaN)).toBe('?')
+  expect(fmtBytes(Number.NaN)).toBe('—')
 })
 
 const setupRequests = (spawned: string[][]) => spawned.map(s => s).filter(a => a.some(v => v.endsWith('/bridge/bootstrap.py'))).map(a => JSON.parse(a[a.indexOf('--request') + 1] as string))
@@ -393,4 +394,90 @@ test('issue export and auto-fix bind to the native session and never forward int
   const base = ['auto_fix', ...SESSION_ARGV, '--host', 'claude', '--current-id', 'abc']
   expect(bridgeCalls(ran)).toEqual([['issue_export', ...SESSION_ARGV, '--out', 'review file.json'], base,
     [...base, '--issue', '2', '--apply', '0123456789abcdef01234567']])
+})
+
+const AUTO_FIX = {
+  text: 'Preview\n/obs auto_fix --issue 3 --apply 0123456789abcdef01234567',
+  preview: 'Preview · #3 Oversized tool output\nAppend a line to CLAUDE.md in a detached copy.',
+  issue: 3, token: '0123456789abcdef01234567',
+}
+
+for (const answer of ['accept', 'cancel', 'escape', 'switched'] as const) test(`interactive auto-fix confirmation: ${answer}`, async ($, on) => {
+  let id = 'abc'
+  const applied = 'Turn 2 excerpt · Check the failing test'
+  const { ran } = host(on, { bridge: { auto_fix: [json(AUTO_FIX), json({ text: applied })] }, sessionId: () => id })
+  let closed: unknown
+  on('ui.close', (_, e) => {
+    closed = e.value
+    return { value: undefined }
+  })
+  let opened: (id: string) => void = () => {}
+  const ready = new Promise<string>(resolve => { opened = resolve })
+  let finished: () => void = () => {}
+  const wait = new Promise<void>(resolve => { finished = resolve })
+  on('ui.open', async (_, e) => {
+    opened(e.id)
+    await wait
+    return { value: { isPlaced: true, origin: { kind: answer === 'escape' ? 'person' : 'plugin' }, value: closed } }
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const result = obs($, 'auto_fix')
+  const requestId = await ready
+  const ui = await $.ui.mount({
+    plugin: 'trajviz-obs', surface: 'terminal', component: 'Pane', requestId,
+    props: { title: 'Review', isFocused: true, bodyColumns: 56, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+  })
+  expect(bridgeCalls(ran)).toHaveLength(1)
+  expect((await ui.find({ key: 'accept' }))?.props).toMatchObject({ label: 'Apply fix', hotkey: 'y', autoFocus: true })
+  expect((await ui.find({ key: 'cancel' }))?.props).toMatchObject({ hotkey: 'n' })
+  expect(await ui.find({ type: 'Text', text: /Oversized tool output/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /--apply/ })).toBeUndefined()
+  if (answer === 'switched') id = 'new-session'
+  if (answer !== 'escape') await ui.press({ key: answer === 'switched' ? 'accept' : answer })
+  await ui.unmount()
+  finished()
+  if (answer === 'accept') {
+    expect((await result).text).toBe(applied)
+    const base = ['auto_fix', ...SESSION_ARGV, '--host', 'claude', '--current-id', 'abc']
+    expect(bridgeCalls(ran)).toEqual([base, [...base, '--issue', '3', '--apply', AUTO_FIX.token]])
+  } else {
+    expect((await result).text).toContain(answer === 'switched' ? 'session changed' : 'Cancelled')
+    expect(bridgeCalls(ran)).toHaveLength(1)
+  }
+})
+
+test('successive previews use distinct pane IDs so the host cannot replay cached buttons', async ($, on) => {
+  const { ran } = host(on, { bridge: { auto_fix: json(AUTO_FIX) } })
+  const ids: string[] = []
+  on('ui.open', (_, e) => {
+    ids.push(e.id)
+    return { value: { isPlaced: true, origin: { kind: 'plugin' }, value: true } }
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  for (let i = 0; i < 2; i++) expect((await obs($, 'auto_fix')).text).toContain('Cancelled')
+  expect(new Set(ids).size).toBe(2)
+  // The surface reporting approval without an actual button press is insufficient.
+  expect(bridgeCalls(ran).some(args => args.includes('--apply'))).toBe(false)
+})
+
+test('manual approval survives headless mode and unavailable panes; dirty and malformed previews never ask', async ($, on) => {
+  const dirty = { ...AUTO_FIX, dirty: true, text: 'Dirty Git checkout' }
+  const { ran } = host(on, { bridge: { auto_fix: [
+    json(AUTO_FIX), json(AUTO_FIX), json(dirty), json({ ...AUTO_FIX, token: 'invalid' }), json(AUTO_FIX),
+  ] } })
+  let dialogs = 0
+  on('ui.open', () => {
+    dialogs++
+    return { value: { isPlaced: false, reason: 'No surface' } }
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
+  expect((await obs($, 'auto_fix')).text).toBe(AUTO_FIX.text)
+  expect(dialogs).toBe(0)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  expect((await obs($, 'auto_fix')).text).toBe(AUTO_FIX.text)
+  expect((await obs($, 'auto_fix')).text).toBe(dirty.text)
+  await obs($, 'auto_fix')
+  await obs($, 'auto_fix --issue 1')
+  expect(dialogs).toBe(1)
+  expect(bridgeCalls(ran).some(args => args.includes('--apply'))).toBe(false)
 })

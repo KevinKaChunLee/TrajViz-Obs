@@ -51,7 +51,7 @@ export function errorRow(e: unknown, spec?: string): string {
     if (e.code === 'not_found' && !spec) return NO_TRANSCRIPT_TEXT
     const candidates = e.extra['candidates']
     if (e.code === 'ambiguous' && Array.isArray(candidates)) {
-      const list = (candidates as Candidate[]).map(c => `${String(c.id ?? '?')} (${typeof c.started === 'string' ? c.started : '?'})`)
+      const list = (candidates as Candidate[]).map(c => `${String(c.id ?? '—')} (${typeof c.started === 'string' ? c.started : '—'})`)
       return `${e.message}: ${list.join(', ')}`
     }
     const path = e.extra['path']

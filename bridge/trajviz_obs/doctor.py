@@ -34,7 +34,7 @@ def _importable(name: str) -> bool:
 def _llm_env(cwd: str | None, llm_extra: bool) -> dict[str, Any]:
     """LLM readiness; ``agent_trajviz.llm`` is imported only here, since it needs the ``llm`` extra."""
     unavailable = {"available": False, "ready": False, "missing": [],
-                   "reason": "The 'llm' extra is not installed (pip install \"agent-trajviz[llm]\")."}
+                   "reason": "The 'llm' extra is missing. Run /obs setup to refresh the managed environment."}
     if not llm_extra:
         return unavailable
     with contextlib.chdir(cwd) if cwd else contextlib.nullcontext():

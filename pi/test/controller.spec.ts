@@ -38,9 +38,9 @@ async function fixture(mode: ExtensionContext['mode'] = 'tui', deferredUI = fals
       setStatus: (_name: string, value: string | undefined) => { statuses.push(value) },
       notify: (value: string) => { notifications.push(value) },
       custom: (factory: any, options?: any) => {
-        const result = deferred<void>()
-        const overlay: Overlay = { options, closed: false, renders: 0, close() { if (!overlay.closed) { overlay.closed = true; result.resolve() } }, mount() {
-          overlay.component = factory({ terminal: { rows: 30, columns: 80 }, requestRender() { overlay.renders++ } }, theme, {}, () => overlay.close())
+        const result = deferred<unknown>()
+        const overlay: Overlay = { options, closed: false, renders: 0, close(value?: unknown) { if (!overlay.closed) { overlay.closed = true; result.resolve(value) } }, mount() {
+          overlay.component = factory({ terminal: { rows: 30, columns: 80 }, requestRender() { overlay.renders++ } }, theme, {}, overlay.close)
         } }
         overlays.push(overlay)
         if (!deferredUI) overlay.mount()
@@ -256,8 +256,56 @@ describe('Pi controller state and cancellation', () => {
 })
 
 describe('Pi output surfaces and overlays', () => {
+  test.each(['y', '\r', 'n', '\x1b', 'cancel', 'changed'])('auto-fix checks the reviewed token and active Pi branch on %p', async input => {
+    const h = await fixture()
+    const token = '0123456789abcdef01234567', calls: string[][] = []
+    const preview = 'Preview · #7\n' + 'Review proposed instructions\n'.repeat(35) + 'Only one new line'
+    const manual = `/obs auto_fix --issue 7 --apply ${token}`
+    Object.assign(h.context, { isIdle: () => true, hasPendingMessages: () => false })
+    h.manager.getSessionFile = () => path.join(h.directory, 'parent.jsonl')
+    h.manager.appendMessage({ role: 'user', content: 'Check this project', timestamp: Date.now() })
+    h.backend.runtime.run = async <T>(args: readonly string[]) => {
+      calls.push([...args])
+      return (args.includes('--fork-id') ? { text: 'Turn 1 excerpt · Check this project' }
+        : args.includes('--apply') ? { needs_fork: true, worktree: '/copy', directory: '/copy', fork_token: 'nonce' }
+        : { text: preview + '\n' + manual, preview, issue: 7, token }) as T
+    }
+    let forks = 0
+    h.backend.forkForFix = async () => { forks++; return 'forked' }
+    expect((await h.controller.execute('auto_fix')).outcome).toBe('rejected')
+    const pending = h.controller.command('auto_fix', h.context)
+    for (let i = 0; i < 200 && h.overlays.length < 2; i++) await Bun.sleep(5)
+    const overlay = h.overlays[1]!
+    expect(h.overlays[0]!.closed).toBe(true)
+    expect(overlay.options.blocked.kind).toBe('permission')
+    const pane = overlay.component!
+    pane.handleInput!('\r') // No acceptance before the first render.
+    expect(frame(pane)).toContain('[Apply fix]')
+    pane.handleInput!('\x1b[F')
+    expect(frame(pane)).toContain('Only one new line')
+    expect(frame(pane)).not.toContain(token)
+    pane.handleInput!('\x1b[121;1:3u') // Key release
+    pane.handleInput!('\x1b[13;1:2u') // Key repeat
+    expect(overlay.closed).toBe(false)
+    if (input === 'changed') h.manager.appendMessage({ role: 'user', content: 'New work', timestamp: Date.now() })
+    if (input === 'cancel') await h.controller.execute('cancel')
+    else pane.handleInput!(input === 'changed' ? 'y' : input)
+    await pending
+    expect(overlay.closed).toBe(true)
+    if (input === 'y' || input === '\r') {
+      expect(forks).toBe(1)
+      expect(calls[1]).toEqual([...calls[0]!, '--issue', '7', '--apply', token])
+      expect(calls[2]).toEqual([...calls[1]!, '--fork-token', 'nonce', '--fork-id', 'forked'])
+      expect(h.notifications.at(-1)).toContain('Turn 1 excerpt')
+    } else {
+      expect(forks).toBe(0)
+      expect(calls).toHaveLength(1)
+      expect(h.notifications.at(-1)).toContain(input === 'changed' ? 'busy or changed' : 'cancelled')
+    }
+  })
+
   test('model confirmation owns the viewport and accepted calls restore a cancellable progress panel', async () => {
-    const h = await fixture(), confirming = deferred<void>(), confirmed = deferred<boolean>(), generating = deferred<void>()
+    const h = await fixture(), generating = deferred<void>()
     const calls: string[] = []
     Object.assign(h.context, { model: { provider: 'controlled', id: 'model' }, modelRegistry: {
       streamSimple: (_model: unknown, _context: unknown, options: { signal: AbortSignal }) => ({ result: () => {
@@ -265,12 +313,6 @@ describe('Pi output surfaces and overlays', () => {
         return new Promise((_resolve, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }))
       } }),
     } })
-    h.context.ui.confirm = async (_title, _message, options) => {
-      expect(h.overlays[0]!.closed).toBe(true)
-      expect(options?.signal).toBeInstanceOf(AbortSignal)
-      confirming.resolve()
-      return confirmed.promise
-    }
     h.backend.source = async () => ({ sessionID: 'model-confirmation', transcript: path.join(h.directory, 'capture.json'), artifacts: h.directory, argv: [] })
     h.backend.runtime.run = async <T>(argv: readonly string[]) => {
       calls.push(argv[0]!)
@@ -279,14 +321,16 @@ describe('Pi output surfaces and overlays', () => {
       })), path: path.join(h.directory, 'plan.json') } as T
     }
     const running = h.controller.command('fixes --limit 5', h.context)
-    await confirming.promise
-    expect(h.overlays).toHaveLength(1)
-    confirmed.resolve(true)
-    await generating.promise
-    expect(h.overlays).toHaveLength(2)
+    for (let i = 0; i < 20 && h.overlays.length < 2; i++) await Bun.sleep(5)
+    expect(h.overlays[0]!.closed).toBe(true)
     expect(h.overlays[1]!.closed).toBe(false)
-    expect(frame(h.overlays[1]!.component!)).toContain('Running call 1 of 5')
-    h.overlays[1]!.component!.handleInput!('\x1b')
+    expect(frame(h.overlays[1]!.component!)).toContain('Run model analysis?')
+    h.overlays[1]!.component!.handleInput!('y')
+    await generating.promise
+    expect(h.overlays).toHaveLength(3)
+    expect(h.overlays[1]!.closed).toBe(true)
+    expect(frame(h.overlays[2]!.component!)).toContain('Running call 1 of 5')
+    h.overlays[2]!.component!.handleInput!('\x1b')
     await running
     expect(calls).toEqual(['llm-prompt'])
     expect(h.notifications.at(-1)).toContain('cancelled')
@@ -447,6 +491,8 @@ test('installed Pi loader recognizes the native default extension and command li
   expect(extension.handlers.has('session_switch')).toBe(false)
   const native = extension.commands.get('obs')!
   expect((await native.getArgumentCompletions!('dash'))?.map(row => row.value)).toEqual(['dashboard'])
+  expect((await native.getArgumentCompletions!('help l'))?.map(row => row.value)).toEqual(['help label'])
+  for (const command of ['issue_export', 'auto_fix', 'help', 'help label', 'label', 'pane']) expect(await native.getArgumentCompletions!(command)).toBeNull()
   const before = JSON.stringify(h.manager.getEntries())
   for (const handler of extension.handlers.get('session_start')!) await handler({ type: 'session_start', reason: 'startup' }, h.context)
   await native.handler('help', h.context)

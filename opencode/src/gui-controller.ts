@@ -1,12 +1,12 @@
 import type { OpenCodeClient, LocationRef } from '@opencode/client'
 import { captureSession } from './collect.js'
-import { listenForFork } from './fork.js'
+import { fixReview, listenForFork } from './fork.js'
 import { createInteractionReporter } from './interaction.js'
 import { Obs, type CommandResult, type RunInput, type UsageInteraction } from './rpc.js'
 import { analyzeSelection, parseArgs, passArgs, quoteOption } from './shared/args.js'
-import { isSessionlessCommand, validateArguments } from './command-args.js'
+import { isSessionlessCommand, needsSessionSource, validateArguments } from './command-args.js'
 import { usageFeature } from './usage-features.js'
-import { commandText, errorMessage as message, safeText, TABS } from './tui-model.js'
+import { commandDisplay, errorMessage as message, safeText, TABS } from './tui-model.js'
 import { updatePlugin } from './update.js'
 import { UpdateNotices, type UpdateNoticeStorage } from './update-notice.js'
 import type { Snapshot, EmptySnapshot } from './types.js'
@@ -17,6 +17,7 @@ export type GuiOrigin = {
   id: string
   client(): OpenCodeClient
   connected?(): boolean
+  current?(): boolean
   location(): LocationRef | undefined
   server?: string
 }
@@ -42,7 +43,7 @@ const rpcUnavailable = (error: unknown): boolean => typeof error === 'object' &&
 export class GuiController {
   readonly views = new Map<string, GuiView>()
   readonly jobs = new Map<string, GuiJob>()
-  private readonly active = new Map<string, { controller: AbortController; client: OpenCodeClient; location?: LocationRef; nativeUpdate?: true }>()
+  private readonly active = new Map<string, { controller: AbortController; client: OpenCodeClient; location?: LocationRef; nativeUpdate?: true; reviewingFix?: boolean }>()
   private readonly refreshes = new Map<string, AbortController>()
   private readonly generations = new Map<string, number>()
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -95,10 +96,14 @@ export class GuiController {
   }
   follow(origin: GuiOrigin, args: string): string {
     const parsed = parseArgs(args)
-    if (isSessionlessCommand(parsed) || ['watch', 'statusline', 'cancel'].includes(parsed.sub) || parsed.flags.session !== undefined || parsed.sub === 'analyze' && analyzeSelection(args).session !== undefined) return args
+    if (isSessionlessCommand(parsed) || ['watch', 'statusline', 'cancel', 'auto_fix', 'report'].includes(parsed.sub)) return args
+    if (parsed.sub === 'analyze' ? analyzeSelection(args).session !== undefined : parsed.flags.session !== undefined) return args
     const target = this.target(origin)
-    return target.selector ? `${args} ${quoteOption('session', target.selector)}${target.captureSessionID ? ` ${quoteOption('session-id', target.captureSessionID)}` : ''}`
-      : target.id !== origin.id ? `${args} ${quoteOption('session', target.id)}` : args
+    if (!target.selector && target.id === origin.id) return args
+    const selection = quoteOption('session', target.selector ?? target.id) + (target.captureSessionID ? ` ${quoteOption('session-id', target.captureSessionID)}` : '')
+    // The first token parsed as analyze, even if quoted. Insert the selector
+    // before the question so anything after -- remains literal.
+    return parsed.sub === 'analyze' ? args.replace(/^\s*\S+/, () => `analyze ${selection}`) : `${args} ${selection}`
   }
   private key(origin: GuiOrigin, target: GuiTarget) { return JSON.stringify([origin.key, target.id]) }
   private claim(key: string) { const next = (this.generations.get(key) ?? 0) + 1; this.generations.set(key, next); return next }
@@ -139,6 +144,14 @@ export class GuiController {
     try {
       void client.rpc(Obs).cancel({ runID }, { location, signal: AbortSignal.timeout(5000) }).catch(() => {})
     } catch { /* A disposed client cannot delay local cancellation or unload. */ }
+  }
+  private async confirm(question: NonNullable<CommandResult['confirmation']>, signal: AbortSignal) {
+    signal.throwIfAborted()
+    let abort!: () => void
+    const cancelled = new Promise<false>(resolve => { abort = () => resolve(false) })
+    signal.addEventListener('abort', abort, { once: true })
+    try { return await Promise.race([this.hooks.confirm(question, signal), cancelled]) }
+    finally { signal.removeEventListener('abort', abort) }
   }
   private async remote(job: GuiJob, client: OpenCodeClient, input: RunInput,
                        options: { location: LocationRef; signal: AbortSignal }): Promise<CommandResult> {
@@ -201,7 +214,7 @@ export class GuiController {
       const resolve = (selector: string, captureSessionID?: string) => this.waitForRpc(origin, client, signal, () => rpc.resolve({
         sessionID: origin.id, selector, ...(captureSessionID === undefined ? {} : { captureSessionID }),
       }, options))
-      const sessionless = isSessionlessCommand(parsed)
+      const needsSource = needsSessionSource(parsed)
       const active = this.active.get(job.id)
       if (active) active.location = location
       if (parsed.sub === 'update') {
@@ -215,7 +228,7 @@ export class GuiController {
         if (!this.closed) job.text = display(result.text)
         return
       }
-      if (!sessionless) {
+      if (needsSource) {
         const analyze = parsed.sub === 'analyze' ? analyzeSelection(args) : undefined
         const selector = analyze ? analyze.session : parsed.flags.session, captureID = analyze ? analyze.captureSessionId : parsed.flags['session-id']
         if (origin.id === 'home' && typeof selector !== 'string') {
@@ -247,10 +260,37 @@ export class GuiController {
       }
       dispatched = true
       let result = await this.remote(job, client, input, options)
-      if (result.confirmation) {
+      const review = fixReview(input, result)
+      if (review) {
+        const current = () => !this.closed && job.pending && origin.client() === client && origin.connected?.() !== false &&
+          origin.current?.() !== false && origin.location()?.directory === location.directory
+        const check = () => {
+          signal.throwIfAborted()
+          if (!current()) throw new Error('Session or connection changed. Preview the fix again.')
+        }
+        check()
+        if (active) active.reviewingFix = true
+        let accepted = false
+        try {
+          job.text = display(review.question.message); this.hooks.changed()
+          accepted = await this.confirm(review.question, signal)
+          check()
+          if (accepted) {
+            job.text = 'Creating the isolated session fork…'; this.hooks.changed()
+            await this.sync(origin, client, origin.id, signal)
+            check()
+          }
+        } finally {
+          if (active) active.reviewingFix = false
+        }
+        if (accepted) {
+          stopFork = listenForFork(client, origin.id, job.id, options, current)
+          result = await this.remote(job, client, review.apply, options)
+        } else result = { text: 'Cancelled. No fix was applied.' }
+      } else if (result.confirmation) {
         job.text = display(result.text); this.hooks.changed()
         let accepted = false
-        try { accepted = await Promise.race([this.hooks.confirm(result.confirmation, signal), new Promise<false>(resolve => signal.addEventListener('abort', () => resolve(false), { once: true }))]) }
+        try { accepted = await this.confirm(result.confirmation, signal) }
         finally { if (!accepted || signal.aborted) this.cancelRemote(client, job.id, location) }
         signal.throwIfAborted()
         result = accepted ? await this.remote(job, client, { ...input, confirmationID: result.confirmation.id }, options) : { text: `${result.text}\nCancelled: no model call was made.` }
@@ -259,9 +299,10 @@ export class GuiController {
       if (this.closed) return
       if (origin.client() !== client) throw new Error('The server reconnected. Run the command again to refresh its result.')
       if (result.sessionID) target = { ...target, id: result.sessionID }
-      if (!sessionless) { view.selected = target; job.target = target }
+      if (needsSource) { view.selected = target; job.target = target }
       if (result.snapshot && key && this.generations.get(key) === generation) { view.snapshots[target.id] = result.snapshot; delete view.errors[target.id] }
-      job.text = display(commandText(result)); job.url = result.url; job.path = result.path; job.data = result.data; job.snapshot = result.snapshot
+      const visible = commandDisplay(result)
+      job.text = display(visible.text); job.url = result.url; job.path = result.path; job.data = visible.data; job.snapshot = result.snapshot
       if (result.tab) { const tab = TABS.findIndex(name => name.toLowerCase() === result.tab?.toLowerCase()); if (tab >= 0) view.tab = tab }
       if (parsed.sub === 'label' && result.path) void this.refresh(origin)
     } catch (error) {
@@ -325,9 +366,14 @@ export class GuiController {
   }
   cancelStaleUpdates(reconnected?: OpenCodeClient): void {
     for (const [id, active] of this.active) {
-      if (!active.nativeUpdate) continue
+      if (!active.nativeUpdate && !active.reviewingFix) continue
       const origin = this.jobs.get(id)?.origin
-      try { if (reconnected === active.client || origin && (origin.client() !== active.client || origin.connected?.() === false)) active.controller.abort() }
+      try {
+        if (reconnected === active.client || !origin || origin.client() !== active.client || origin.connected?.() === false ||
+          (active.reviewingFix && (origin.current?.() === false || origin.location()?.directory !== active.location?.directory))) {
+          active.controller.abort()
+        }
+      }
       catch { active.controller.abort() }
     }
   }

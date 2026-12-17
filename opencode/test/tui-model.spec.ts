@@ -1,7 +1,57 @@
 import { describe, expect, test } from 'bun:test'
 import { SNAPSHOT } from '../../hooks/testdata/snapshot.js'
 import { PARTIAL_SNAPSHOT, UNKNOWN_SNAPSHOT, ZERO_SNAPSHOT } from '../../hooks/testdata/quality.js'
-import { TABS, commandText, compact, duration, errorMessage, latestPhaseLabel, metrics, percent, safeText, sections, statusText, trend } from '../src/tui-model.js'
+import { TABS, commandDisplay, commandText, compact, duration, errorMessage, latestPhaseLabel, metrics, percent, resultNavigation, resultPage, safeText, sections, statusText, trend } from '../src/tui-model.js'
+import { parseArgs } from '../src/shared/args.js'
+
+describe('result pages', () => {
+  test('displayed pages stop at the last complete row when formatting expands a wide table', () => {
+    const heading = 'field'.repeat(24)
+    const rows = Array.from({ length: 400 }, (_, index) => `| ${index} | ${'v'.repeat(75)} |`)
+    const table = [`| step | ${heading} |`, '|---|---|', ...rows, '', 'rows 1–400 of 400'].join('\n')
+    const result = { text: table, data: { rows_total: 400, inline: { table }, page: { offset: 0, count: 400, total: 400, unit: 'rows' } } }
+    const shown = commandDisplay(result)
+    const count = shown.text.match(/^step: /gm)!.length
+    expect(count).toBeGreaterThan(0)
+    expect(count).toBeLessThan(400)
+    expect(shown.text.length).toBeLessThanOrEqual(64_000)
+    expect(shown.text).toEndWith(`rows 1–${count} of 400`)
+    expect(resultPage('view steps --limit 400', shown.data)?.next).toBe(`view steps --limit 400 --offset ${count}`)
+    expect(result.data.page.count).toBe(400)
+  })
+
+  test('back follows visited offsets across pages clipped to different sizes', () => {
+    const data = (offset: number, count: number) => ({ rows_total: 100, page: { unit: 'rows', offset, count, total: 100 } })
+    const first = 'issues --limit 25 --session "demo run.jsonl"'
+    const second = resultNavigation(first, data(0, 8))!.next!
+    const third = resultNavigation(second.args, data(8, 12), second.back)!.next!
+    const back = resultNavigation(third.args, data(20, 25), third.back)!.previous!
+    expect(back.args).toBe(second.args)
+    expect(resultNavigation(back.args, data(8, 12), back.back)!.previous!.args).toBe(first)
+  })
+
+  test('keeps quoted selectors and filters while stepping by the number of rows actually returned', () => {
+    const args = 'view workflow "agent=Foo Bar" --session "demo run.jsonl" --session-id="a b" --limit 5 --offset=0 -offset 8'
+    const result = resultPage(args, { rows_total: 18, page: { unit: 'rows', count: 3, offset: 8, total: 18 } })
+    expect(result?.label).toBe('Rows 9–11 of 18')
+    for (const [command, offset] of [[result?.previous, '3'], [result?.next, '11']] as const) {
+      expect(command?.match(/-offset/g)).toHaveLength(1)
+      expect(parseArgs(command!)).toEqual({ ...parseArgs(args), flags: { ...parseArgs(args).flags, offset } })
+    }
+  })
+
+  test('paginates grouped chart lines, preserves old table responses and never pages entire JSON exports', () => {
+    expect(resultPage('view token_usage --limit 2', { rows_total: 202, page: { unit: 'lines', count: 2, offset: 0, total: 3 } }))
+      .toEqual({ label: 'Lines 1–2 of 3', next: 'view token_usage --limit 2 --offset 2' })
+    expect(resultPage('issues --offset=25', { rows_total: 27 }))
+      .toEqual({ label: 'Rows 26–27 of 27', previous: 'issues --offset 0' })
+    expect(resultPage('issues --json', { rows_total: 27, inline: { data: [] } })).toBeUndefined()
+    expect(resultPage('issues', { rows_total: 0 })).toEqual({ label: 'No rows' })
+    expect(resultPage('timeline --offset 100', { rows_total: 12 })?.previous).toBe('timeline --offset 0')
+    expect(resultPage('timeline', { rows_total: 12, page: { unit: 'rows', offset: 0, total: 12, count: 0 } })?.next).toBeUndefined()
+    expect(resultPage('update', { rows_total: 123 })).toBeUndefined()
+  })
+})
 
 describe('native pane data', () => {
   test('the terminal and desktop overview lead with the retry verdict only for auto-fix forks', () => {
@@ -53,6 +103,26 @@ describe('native pane data', () => {
     expect(sections(SNAPSHOT, 5, 32)[0]?.lines.join('\n')).toContain('71%')
   })
 
+  test('only the text-only terminal needs replacement plots and chart metadata', () => {
+    const snapshot = structuredClone(SNAPSHOT)
+    snapshot.context.window_note = 'Approximate window.'
+    const lines = (tab: number, layout: 'text' | 'terminal') =>
+      sections(snapshot, tab, 42, layout).flatMap(section => section.lines).join('\n')
+    expect(lines(1, 'text')).toContain('━')
+    expect(lines(4, 'text')).toContain('/obs view agent_swimlane')
+    expect(lines(5, 'text')).toContain('Approximate window.')
+    const tools = lines(1, 'terminal'), agents = lines(4, 'terminal'), context = lines(5, 'terminal')
+    expect(tools).not.toContain('━')
+    expect(tools).toContain('196 calls')
+    expect(tools).toContain('reads')
+    expect(agents).not.toContain('/obs view agent_swimlane')
+    expect(agents).toContain(snapshot.agents[0]!.label)
+    expect(context).not.toMatch(/Window source|Approximate window|[▁▂▃▄▅▆▇█]/)
+    expect(context).toContain('tokens in context')
+    expect(context).toContain('largest drop')
+    expect(context).toContain('cache write')
+  })
+
   test('agent spawn origins retain step zero and omit unknown origins', () => {
     const snapshot = structuredClone(SNAPSHOT)
     for (const step of [0, 6]) {
@@ -78,14 +148,21 @@ describe('native pane data', () => {
     expect(statusText({ schema_version: 1, empty: true, reason: 'Not yet', transcript: { path: '' } })).toContain('waiting')
   })
 
-  test('elapsed uses TrajViz formatting and falls back for older snapshots', () => {
+  test('no calls are not a measured failure rate', () => {
+    const snap = { ...ZERO_SNAPSHOT, tools: { ...ZERO_SNAPSHOT.tools, calls: 0, success_rate: null, by_tool: [] } }
+    expect(metrics(snap).find(metric => metric.label === 'Tools')?.detail).toBe('No calls')
+    expect(sections(snap, 1, 40, 'terminal')[0]?.lines).toEqual(['No calls'])
+  })
+
+  test('elapsed consistently formats seconds regardless of upstream labels', () => {
     const elapsed = (wall_clock_s: number | null, wall_clock_fmt?: string | null) =>
       metrics({ ...SNAPSHOT, timing: { ...SNAPSHOT.timing, wall_clock_s, wall_clock_fmt } }).find(row => row.label === 'Elapsed')
-    expect(elapsed(1_225_440, '14d 4h')).toEqual({ label: 'Elapsed', value: '14d 4h', detail: 'p95 31s' })
-    expect(elapsed(104.714, '1m 45s')?.value).toBe('1m 45s')
+    expect(elapsed(1_225_440, '14d 4h')).toEqual({ label: 'Elapsed', value: '14d04h', detail: 'p95 31s' })
+    expect(elapsed(104.714, '1m 45s')?.value).toBe('1m45s')
     expect(elapsed(104.714)?.value).toBe('1m45s')
     expect(elapsed(null, null)?.value).toBe('—')
-    expect(elapsed(0, '0s')?.value).toBe('0s')
+    expect(elapsed(0, '0s')?.value).toBe('0.0s')
+    expect(elapsed(245, '4m 5s')?.value).toBe('4m05s')
   })
 
   test('partial evidence keeps unknown tool outcomes separate from zero observed failures in every view', () => {
@@ -100,9 +177,9 @@ describe('native pane data', () => {
       expect(text).not.toMatch(/\b(?:null|undefined|NaN)\b/)
     }
     const overview = sections(PARTIAL_SNAPSHOT, 0, 80)
-    expect(overview.find(section => section.title === 'Health')?.lines.join('\n')).toContain('Tool Success unavailable')
-    expect(overview.find(section => section.title === 'Data quality')?.lines.join('\n')).toContain('/obs view data_quality')
-    expect(overview.find(section => section.title.startsWith('Trends'))?.lines[0]).toBe('Tokens/step ·▁·')
+    expect(overview.find(section => section.title === 'Health')?.lines.join('\n')).toContain('Tool success unavailable')
+    expect(overview.find(section => section.title === 'Data quality')?.lines.join('\n')).toContain('Unknown values use —. /obs view data_quality')
+    expect(overview.find(section => section.title.startsWith('Trends'))?.lines[0]).toBe('Tokens/step —▁—')
     expect(sections(PARTIAL_SNAPSHOT, 3, 32).some(section => section.lines.some(line => line.startsWith('Unavailable:')))).toBe(true)
     expect(sections(PARTIAL_SNAPSHOT, 4, 32)[0]?.lines.join('\n')).toContain('0 observed failures · 1 unknown outcome')
     expect(sections(PARTIAL_SNAPSHOT, 6, 32)[0]?.lines.join('\n')).toContain('— tokens')
@@ -111,7 +188,7 @@ describe('native pane data', () => {
 
   test('all-unknown measurements and measured zeros produce different metrics and trend glyphs', () => {
     expect(metrics(UNKNOWN_SNAPSHOT).find(row => row.label === 'Tokens')?.value).toBe('—')
-    expect(sections(UNKNOWN_SNAPSHOT, 0, 80).find(section => section.title.startsWith('Trends'))?.lines[0]).toBe('Tokens/step ·')
+    expect(sections(UNKNOWN_SNAPSHOT, 0, 80).find(section => section.title.startsWith('Trends'))?.lines[0]).toBe('Tokens/step —')
     expect(metrics(ZERO_SNAPSHOT).find(row => row.label === 'Tokens')?.value).toBe('0')
     expect(metrics(ZERO_SNAPSHOT).find(row => row.label === 'Tools')?.detail).toBe('100% success · 0 failed')
     expect(sections(ZERO_SNAPSHOT, 0, 80).find(section => section.title.startsWith('Trends'))?.lines[0]).toBe('Tokens/step ▁')
@@ -179,13 +256,16 @@ describe('bounded terminal figures', () => {
   test('keeps spikes and missing samples within requested columns', () => {
     expect(trend([1, 100, 1, 1, 1, 1], 2)).toHaveLength(2)
     expect(trend([1, 100, 1, 1, 1, 1], 2)).toStartWith('█')
-    expect(trend([null, null], 10)).toBe('··')
+    expect(trend([null, null], 10)).toBe('——')
     expect(trend([], 10)).toBe('No samples')
     expect(trend([0, 0], 0)).toBe('▁')
     expect(trend(Array.from({ length: 400 }, (_, i) => i), 100)).toHaveLength(48)
   })
 
   test('formats thresholds without impossible clock values', () => {
+    expect(percent(0)).toBe('0%')
+    expect(percent(0.01)).toBe('<0.1%')
+    expect(percent(0.12)).toBe('0.1%')
     expect(compact(999)).toBe('999')
     expect(compact(999.5)).toBe('1k')
     expect(compact(1_200_000)).toBe('1.2M')

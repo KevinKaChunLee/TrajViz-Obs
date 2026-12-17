@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { atomicJSON, Runtime } from '../src/runtime.js'
@@ -31,6 +31,43 @@ function generation(instance: Runtime, id: string) {
     ...(process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python']))
   return { revision: ENV_REVISION, source: DEFAULT_SOURCE, trajviz: '0.7.1', python, extras: ['llm', 'charts', 'zstd'] }
 }
+
+test.skipIf(process.platform === 'win32')('desktop launches find user-local Python without changing the host PATH', async () => {
+  const { cwd } = await runtime()
+  const home = path.join(cwd, 'test home'), bin = path.join(home, '.local/bin'), python = path.join(bin, 'python3.14')
+  await mkdir(bin, { recursive: true })
+  await writeFile(python, '#!/bin/sh\necho "$PATH"\n', { mode: 0o700 })
+  for (const platform of ['linux', 'darwin']) {
+    const probe = Bun.spawn([process.execPath, '--eval', `
+      import { Runtime } from './src/runtime.ts'
+      Object.defineProperty(process, 'platform', { value: '${platform}' })
+      const rt = new Runtime({}, process.cwd())
+      const childPath = await rt.execute(['python3.14', '--version'], undefined, 5000, 4096, true)
+      console.log(JSON.stringify([childPath.trim(), rt.telemetryPython(), process.env.PATH]))
+    `], { cwd: path.join(import.meta.dir, '..'), env: { ...process.env, HOME: home, PATH: cwd }, stdout: 'pipe' })
+    expect(await probe.exited).toBe(0)
+    const fallback = platform === 'darwin' ? '/opt/homebrew/bin:/usr/local/bin' : '/usr/local/bin'
+    expect(await new Response(probe.stdout).json()).toEqual([`${cwd}:${bin}:${fallback}`, python, cwd])
+  }
+})
+
+test('first setup without uv finds a versioned Python 3.14 even when python3 is too old', async () => {
+  const instance = await runtime()
+  const current = generation(instance, 'c')
+  const attempts: string[] = []
+  instance.execute = async <T>(argv: readonly string[]) => {
+    if (argv.at(-2) === '--request') {
+      expect(argv.slice(0, 2)).toEqual(['python3.14', '-I'])
+      expect(JSON.parse(argv.at(-1)!)).toMatchObject({ uv: null, pythonOption: '' })
+      return current as T
+    }
+    attempts.push(argv[0]!)
+    if (argv[0] === 'python3.14' || argv[0] === 'python3') return { ok: argv[0] === 'python3.14' } as T
+    throw new Error('not installed')
+  }
+  expect(await instance.ready()).toEqual(current)
+  expect(attempts).toEqual(['uv', 'python3.14'])
+})
 
 test.each([
   { reason: 'old default', state: { revision: 6, source: 'agent-trajviz==0.5.1', trajviz: '0.5.1' } },

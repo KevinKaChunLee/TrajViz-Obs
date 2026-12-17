@@ -64,7 +64,7 @@ The tool input is `{ "command": "dashboard" }`. Open the returned URL in your br
 | `dashboard stop` | Stop this session's dashboard |
 | `doctor` | Check the private analysis runtime |
 | `sessions 20` | List saved sessions in the current project |
-| `issue_export` | Save ranked issues and bilingual suggestions to `issues.json` in the session folder. The tool cannot run `auto_fix`. |
+| `issue_export` | List numbered issues and save bilingual suggestions to `issues.json` in the session folder. The `[auto-fix]` marker applies to hosts with session forking. DevEco Code only exports issues. |
 | `json` | Export the selected trajectory and views to the adapter's artifact directory |
 
 `--request-id` accepts an exact, nonempty ID of up to 4,096 characters and only applies to `view prompt_construction`; quote IDs containing spaces, and use `--request-id="-leading-dash"` for a leading dash. Omitting it uses the view’s default selection. With complete capture enabled, the built-in **Prompt Evolution** tab and this view read the host-selected session's private HTTP request evidence. Without it, they show estimated transcript candidates. The separate component observations below do not establish final request membership.

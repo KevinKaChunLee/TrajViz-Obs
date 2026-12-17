@@ -3,31 +3,36 @@ import { Backend } from './backend.js'
 import { describeDevEcoUpdate, UPDATE_COMMAND } from './update-notice.js'
 
 export const HELP = `TrajViz Obs for DevEco Code
-Invoke the obs tool with {"command":"dashboard"}, or ask DevEco Code to invoke it.
-This host has no verified native local /obs command or OpenCode 2 pane API.
+Start here:
+  Ask DevEco Code to run obs with {"command":"dashboard"}.
+  Use the obs tool for diagnostics. This host has no local /obs pane.
 
 Commands
   overview                 Current session diagnostics (default)
   brief                    Concise diagnostic brief
-  issues | health | agents | context | timeline
+  issues                   Ranked issues and suggested fixes
+  health                   Session health
+  agents                   Agent activity
+  context                  Context pressure
+  timeline                 Steps in order
   view [ID] [--limit 1–500] [--offset N] [--json]
   view prompt_construction [--request-id ID]
-  dashboard [--port N]      Local browser dashboard and opt-in Captured components
+  dashboard [--port N]     Local dashboard and opt-in Captured components
   dashboard stop           Stop this session's dashboard
   sessions [1–500]          Native sessions in this project
-  issue_export             Export dashboard issues and suggestions to issues.json
-  json                     Export trajectory and views into private session artifacts
+  issue_export             Save findings and suggestions to issues.json
+  json                     Export the trajectory and views to private storage
   doctor                   Analysis-runtime health
   update --check           Loaded, installed, and official Obs versions
   help
 
-No command calls an analysis model or enables prompt capture. The host may use its
-coding model to route a natural-language request to this tool. Prompt capture uses
+The tool runs locally without calling an analysis model. DevEco Code may use
+its coding model to route requests to the tool. Prompt capture requires
 trusted launch-time opt-in. Captured components shows individual observations.
 Use the capture launcher to inspect complete serialized HTTP requests from
 selected providers in Prompt Evolution.
-An open dashboard receives coalesced native copies. Use Load to reload trajectory
-views, and Refresh captures in Captured components to update observations.`
+Use Load to refresh the trajectory. In Captured components, use Refresh
+captures to update observations.`
 
 const views: Record<string, string> = { issues: 'issues', health: 'health', agents: 'agents', context: 'context_pressure', timeline: 'workflow' }
 const pretty = (value: unknown) => JSON.stringify(value, null, 2)
@@ -48,7 +53,10 @@ export async function runCommand(backend: Backend, sessionID: string, input = ''
   }
   const allowed = sub === 'view' ? ['limit', 'offset', 'json', 'request-id'] : sub === 'dashboard' ? ['port'] : []
   if (Object.keys(flags).some(key => !allowed.includes(key))) throw new Error(`Unsupported option. ${HELP}`)
-  if (sub === 'help') return HELP
+  if (sub === 'help') {
+    if (positional.length) throw new Error('Use help for the supported DevEco obs commands.')
+    return HELP
+  }
   if (sub === 'doctor') {
     if (positional.length) throw new Error('Usage: doctor')
     return rendered(await backend.runtime.run(['doctor'], signal))

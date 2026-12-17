@@ -217,7 +217,7 @@ test('ambiguous --session lists the candidates with their start times', async ($
     },
   })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  expect((await obs($, '--session aaa')).text).toBe('2 sessions start with aaa: aaa111 (2026-10-22T10:00:00Z), aaa222 (?)')
+  expect((await obs($, '--session aaa')).text).toBe('2 sessions start with aaa: aaa111 (2026-10-22T10:00:00Z), aaa222 (—)')
 })
 
 /** Withholds the `process` noun beneath the plugin, as a host without it does. */
@@ -404,7 +404,7 @@ test('provenance line and its id', () => {
   const line = provenanceLine('12', { ...SNAPSHOT, trajviz: { ...SNAPSHOT.trajviz, warnings: [] } }, at)
   expect(line).toBe('obs snapshot 12 · 16:40:12 · 311 assistant steps · window 1,000,000')
   expect(provenanceLine('3', SNAPSHOT, at)).toBe(`${line.replace(' 12 ', ' 3 ')} · warnings: skipped sub-agent log agent-9f3c.jsonl: unterminated last record`)
-  expect(provenanceLine('4', EMPTY, new Date(2026, 0, 1, 9, 5, 7))).toBe('obs snapshot 4 · 09:05:07 · 0 assistant steps · window ?')
+  expect(provenanceLine('4', EMPTY, new Date(2026, 0, 1, 9, 5, 7))).toBe('obs snapshot 4 · 09:05:07 · 0 assistant steps · window —')
   expect(parseSnapshotId(`${line}\nHealth: ok`)).toBe('12')
   expect(parseSnapshotId(`trajviz-obs: ${line}\nHealth: ok`)).toBe('12')
   expect(parseSnapshotId(`trajviz-obs:\t${line}`)).toBe('12')

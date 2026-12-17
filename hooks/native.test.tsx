@@ -2,7 +2,6 @@ import { expect, mock, test } from 'claude-code/testing'
 import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { On } from 'claude-code'
 import { NATIVE_SNAPSHOT } from './testdata/native-snapshot'
-import { patternRows } from './render/pane'
 
 const PYTHON = '/cache/trajviz-obs/envs/0123456789abcdef01234567/0123456789abcdef0123456789abcdef/bin/python'
 function host(on: On) {
@@ -21,16 +20,6 @@ function host(on: On) {
   return live
 }
 
-// Unlike the synthetic layout fixture, this document comes from real bridge
-// output. In particular, several pattern views are objects containing lists.
-test('native pattern groups preserve clusters, chains and every hotspot group', () => {
-  expect(patternRows(NATIVE_SNAPSHOT.patterns.error_clusters)).toHaveLength(1)
-  expect(patternRows(NATIVE_SNAPSHOT.patterns.failure_chains)).toHaveLength(1)
-  const hotspots = patternRows(NATIVE_SNAPSHOT.patterns.hotspots)
-  expect(hotspots).toHaveLength(15)
-  expect([...new Set(hotspots.map(r => r.group))]).toEqual(['slowest', 'heaviest', 'lowest_cache_read'])
-})
-
 test('real bridge snapshot renders every pane tab on terminal and desktop', async ($, on) => {
   host(on)
   await $.session.start({ cwd: '/project', surface: 'terminal', isInteractive: false })
@@ -41,9 +30,17 @@ test('real bridge snapshot renders every pane tab on terminal and desktop', asyn
       await ui.press({ key: `tab:${tab}` })
       expect(await ui.find({ key: 'refresh' })).toBeDefined()
       if (tab === 4) {
-        expect(await ui.find({ type: 'Text', text: 'Error clusters' })).toBeDefined()
+        // Native failure patterns already cover the same error cluster with its recovery.
+        expect(await ui.findAll({ type: 'Text', text: /EISDIR/ })).toHaveLength(1)
+        expect(await ui.find({ type: 'Text', text: /step 4 · recovery via Bash/ })).toBeDefined()
+        expect(await ui.find({ type: 'Text', text: 'Error clusters' })).toBeUndefined()
         expect(await ui.find({ type: 'Text', text: 'Failure chains' })).toBeDefined()
+        expect(await ui.find({ type: 'Text', text: /Step 5 · debug → understand · 33.3% of steps/ })).toBeDefined()
         expect(await ui.find({ type: 'Text', text: 'Hotspots' })).toBeDefined()
+        expect(await ui.find({ type: 'Text', text: /Slowest · #13 2.8s/ })).toBeDefined()
+        expect(await ui.find({ type: 'Text', text: /Most tokens · #/ })).toBeDefined()
+        expect(await ui.find({ type: 'Text', text: /Lowest cache read · #/ })).toBeDefined()
+        expect(await ui.findAll({ type: 'Markdown' })).toHaveLength(0)
       }
       if (surface === 'desktop') expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
       await ui.unmount()

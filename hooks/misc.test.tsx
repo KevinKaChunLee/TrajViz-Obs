@@ -133,6 +133,19 @@ test('sessions --session lists captured IDs without selecting a model source', a
   expect(bridgeCalls(ran).at(-1)).toEqual(['capture-sessions', '--transcript', '/x/capture.jsonl', '--limit', '2'])
 })
 
+test('sessions --session reports a missing selection instead of an empty current session', async ($, on) => {
+  const project = `${HOME}/.claude/projects/-Users-me-p`
+  const missing = `No session matching 'missing' in ${project}`
+  const { ran } = host(on, { bridge: {
+    resolve: [envelope('not_found', missing, { path: project }), resolved('capture')],
+    'capture-sessions': envelope('not_found', 'Capture disappeared.', { path: '/x/capture.jsonl' }),
+  } })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  expect((await obs($, 'sessions --session missing')).text).toBe(missing)
+  expect((await obs($, 'sessions --session /x/capture.jsonl')).text).toBe('Capture disappeared. (/x/capture.jsonl)')
+  expect(bridgeCalls(ran).map(call => call[0])).toEqual(['resolve', 'resolve', 'capture-sessions'])
+})
+
 const COMPARE_TEXT = 'Comparison: reference `def.jsonl` → compared `abc.jsonl` (anchor: none, evidence: medium)\n\n| | reference | compared |\n|---|---|---|\n| finished | yes | no |'
 
 test('compare resolves the other run and separates its artifact footer from a table', async ($, on) => {
@@ -169,8 +182,8 @@ test("an other run the bridge cannot find is its message, never the current sess
   })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   expect((await obs($, 'compare nope')).text).toBe("No session 'nope' in this project.")
-  expect((await obs($, 'compare d')).text).toBe("More than one session starts with 'd': def (2026-10-22T14:03:10Z), dgh (?)")
-  expect((await obs($, 'compare /x/def.jsonl')).text).toBe("More than one session starts with 'd': def (2026-10-22T14:03:10Z), dgh (?)")
+  expect((await obs($, 'compare d')).text).toBe("More than one session starts with 'd': def (2026-10-22T14:03:10Z), dgh (—)")
+  expect((await obs($, 'compare /x/def.jsonl')).text).toBe("More than one session starts with 'd': def (2026-10-22T14:03:10Z), dgh (—)")
 })
 
 test('compare of an empty session is the spec row', async ($, on) => {
@@ -297,6 +310,8 @@ test('attribution passes its flags and prints its availability or verdict', asyn
 test('attributionText with nothing blamed and no verdict', () => {
   const quiet = { available: true, reason: null, mode: 'gold_free', agent: null, instance_id: null, blame_status: null, primary: null, scorecard: [], faults: [], notes: [] }
   expect(attributionText(quiet)).toBe('Attribution (gold_free): no verdict\nBlamed capabilities: none')
+  expect(attributionText({ ...quiet, faults: [{ capability: 'editing', error_type: '', confidence: 0 }] }))
+    .toContain('editing · — (confidence 0)')
   expect(attributionText({ ...quiet, available: false, reason: null })).toBe('Attribution is not available here.')
   expect(attributionText({ ...quiet, available: false, reason: 'No gold reference was found.' })).toBe('No gold reference was found.')
   expect(attributionText({ ...quiet, available: false, reason: 'Try pip install decaf-attribution.' }))
@@ -345,14 +360,14 @@ test('passArgs is every token after the subcommand, a leading -- dropped', () =>
   expect(passArgs('converge-cli -- -- x')).toEqual(['--', 'x'])
 })
 
-test('setup --extras all builds llm and charts together, then installs app once', async ($, on) => {
+test('setup --extras all builds a single generation and reuses it on the next setup', async ($, on) => {
   const { ran, spawned, files, statuses, toasts } = host(on, {
     extras: null,
     commands: { uv: { exitCode: 0, stdout: 'uv 0.9.0\n' }, [VENV_PY]: { exitCode: 0, stdout: '0.7.1\n' } },
   })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const out = await obs($, 'setup --extras all')
-  expect(setupRequests(spawned).map(r => r.extras)).toEqual([['llm', 'charts', 'zstd'], ['llm', 'charts', 'zstd', 'llm', 'charts', 'zstd', 'app']])
+  expect(setupRequests(spawned).map(r => r.extras)).toEqual([['llm', 'charts', 'zstd', 'app']])
   expect(JSON.parse(files[STATE_PATH] as string).extras).toEqual(['llm', 'charts', 'zstd', 'app'])
   expect(out.text).toBe(`TrajViz 0.7.1 is set up at ${VENV_PY} (source ${SOURCE}; extras llm, charts, zstd, app).`)
   // Progress went to the status line, cleared at the end; the first run's toast, no ask.
@@ -362,7 +377,7 @@ test('setup --extras all builds llm and charts together, then installs app once'
   expect(bridgeCalls(ran)).toEqual([])
   // Again: nothing to do, the same line.
   await obs($, 'setup --extras charts,app')
-  expect(spawned).toHaveLength(2)
+  expect(spawned).toHaveLength(1)
 })
 
 test('setup alone leaves a ready environment alone; --extras names are checked; --source rebuilds', async ($, on) => {
@@ -509,7 +524,7 @@ test('doctor is a table of the bridge\'s doctor and the environment', async ($, 
   const lines = out.text!.split('\n')
   expect(lines[0]).toBe('obs doctor')
   // `createdAt` (NOW) in local time, as the sessions table prints start times.
-  expect(lines[1]).toMatch(new RegExp(`^  environment {3}${VENV_PY} \\(built from ${SOURCE.replace(/[.<>]/g, '\\$&')} on 2025-10-2[23] \\d\\d:\\d\\d\\)$`))
+  expect(lines[1]).toMatch(new RegExp(`^  environment {3}${VENV_PY} \\(built from ${SOURCE.replace(/[.<>]/g, '\\$&')} on 2025-10-2[23] \\d\\d:\\d\\d:\\d\\d\\)$`))
   expect(lines[2]).toBe('  python        3.12.4')
   expect(lines[3]).toMatch(/^ {2}trajviz {7}0\.7\.1 at \//)
   expect(lines[4]).toBe('  plugins       none')

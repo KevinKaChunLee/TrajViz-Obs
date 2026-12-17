@@ -76,11 +76,18 @@ test('the actual model tool requests fresh Desktop history through authenticated
   const directory = await mkdtemp(path.join(tmpdir(),'trajviz-desktop-tool-'))
   const source = {source_format:'opencode_v2',schema_version:1,directory,session:{id:'ses_desktop',location:{directory}},
     messages:[{id:'before_compaction',type:'user',text:'Original task'},{id:'new',type:'assistant',text:'Fresh work'}],children:[]}
-  let execute!: (input:{what:'brief'},call:{sessionID:string;signal:AbortSignal})=>Promise<{content:string}>
+  let execute!: (input:{what:'brief'} | {what:'view';view:string;limit:number},call:{sessionID:string;signal:AbortSignal})=>Promise<{content:string}>
   let handlers!: {sync:(input:{source:unknown;requestID:string})=>Promise<unknown>}
   const events: string[] = []
   const connection = spyOn(Backend.prototype as unknown as {connection:()=>Promise<undefined>},'connection').mockResolvedValue(undefined)
   const run = spyOn(Runtime.prototype,'run').mockImplementation(async <T>(argv:readonly string[]) => {
+    if (argv[0] === 'view') {
+      expect(argv).toContain('--json-rows')
+      expect(argv[argv.indexOf('--limit') + 1]).toBe('5')
+      const data = Array.from({ length: 5 }, (_, step) => ({ step, text: '界'.repeat(7000) }))
+      return { path: '/tmp/workflow.json', bytes: 750000, rows_total: 311, inline: { data },
+        page: { unit: 'rows', offset: 0, count: data.length, total: 311 } } as T
+    }
     expect(argv[0]).toBe('brief')
     const captured = JSON.parse(await readFile(argv[argv.indexOf('--transcript')+1]!,'utf8'))
     expect(captured.messages.map((message:{id:string})=>message.id)).toEqual(['before_compaction','new'])
@@ -108,6 +115,13 @@ test('the actual model tool requests fresh Desktop history through authenticated
     cleanup=await plugin.setup(ctx)
     expect(await execute({what:'brief'},{sessionID:'ses_desktop',signal:new AbortController().signal})).toEqual({content:'Current Desktop history'})
     expect(events).toEqual(['capture'])
+    const page = await execute({ what: 'view', view: 'workflow', limit: 5 }, { sessionID: 'ses_desktop', signal: new AbortController().signal })
+    expect(Buffer.byteLength(page.content)).toBeLessThanOrEqual(65536)
+    const result = JSON.parse(page.content)
+    expect(result.path).toBe('/tmp/workflow.json')
+    expect(result.rows_total).toBe(311)
+    expect(result.inline.data.map((row: { step: number }) => row.step)).toEqual([0, 1, 2])
+    expect(result.page).toEqual({ unit: 'rows', offset: 0, count: 3, total: 311 })
   } finally { await cleanup!?.();connection.mockRestore();run.mockRestore();await rm(directory,{recursive:true,force:true}) }
 })
 

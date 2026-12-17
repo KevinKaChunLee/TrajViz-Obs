@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -13,26 +12,6 @@ from .errors import BridgeError
 from .paths import project_slug
 
 _MESSAGE_TYPES = {"user", "assistant", "system", "attachment", "progress"}
-
-
-def _project_key(directory: Path) -> str:
-    # Claude applies its path sanitizer to JavaScript (UTF-16) code units.
-    name = unicodedata.normalize("NFC", str(directory))
-    units = name.encode("utf-16-le")
-    chars = "".join(chr(units[i] + 256 * units[i + 1]) for i in range(0, len(units), 2))
-    slug = project_slug(chars)
-    if len(slug) <= 200:
-        return slug
-    # Long project keys include the absolute signed 32-bit string hash in base 36.
-    value = 0
-    for char in chars:
-        value = (31 * value + ord(char)) & 0xFFFFFFFF
-    value = min(value, 2**32 - value)
-    suffix = ""
-    while value:
-        value, digit = divmod(value, 36)
-        suffix = "0123456789abcdefghijklmnopqrstuvwxyz"[digit] + suffix
-    return f"{slug[:200]}-{suffix or '0'}"
 
 
 def _valid_uuid(value: object) -> bool:
@@ -108,7 +87,7 @@ def fork_session(transcript: Path, session_id: str, directory: Path, *, expected
                 or projects.is_symlink() or not directory.is_dir() or directory.is_symlink()):
             raise ValueError
         directory = directory.resolve(strict=True)
-        folder = projects / _project_key(directory)
+        folder = projects / project_slug(str(directory))
         if folder.is_symlink() or folder.resolve() == transcript.parent.resolve():
             raise ValueError
         fork_id = str(uuid4())

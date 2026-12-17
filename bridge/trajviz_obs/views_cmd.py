@@ -3,7 +3,8 @@
 ``view`` always writes the full view to ``<out_dir>/<id>.json`` (the layout :func:`agent_trajviz.export_json`
 writes) and prints only a page of it: a markdown table for table and summary views, text sparklines or bars
 for the charts that have them, else the chart's rows as a table; with ``--json``, the data itself when the file
-is at most :data:`INLINE_JSON_BYTES`. A page is at most ``MAX_LIMIT`` rows, and the inline part takes at most
+is at most :data:`INLINE_JSON_BYTES`. The MCP tool uses ``--json-rows`` to page even very large views before
+applying the size limit. A page is at most ``MAX_LIMIT`` rows, and the inline part takes at most
 :data:`INLINE_STDOUT_BYTES` on stdout: a longer page is cut, with a last line naming how many rows were cut.
 """
 
@@ -171,7 +172,7 @@ def _sparklines(rows: list[dict], group: str | None, fields: tuple[str, ...], *,
             present = [v for v in values if isinstance(v, int | float) and not isinstance(v, bool)]
             label = " ".join(part for part in (labels.get(name, name), "" if group and len(fields) == 1 else field)
                              if part)
-            lines.append((label, render_series(values), _num(max(present)) if present else "?"))
+            lines.append((label, render_series(values), _num(max(present, default=None))))
     page = lines[offset:offset + limit]
     width = max((len(label) for label, _, _ in page), default=0)
     steps = [row["step"] for row in rows if isinstance(row.get("step"), int)]
@@ -210,13 +211,12 @@ def _stdout_bytes(value: Any) -> int:
     return len(json.dumps(value))
 
 
-def _fit(render: Callable[[int], str], items: int, *, limit: int, offset: int, unit: str, path: Path) -> str:
-    """``render(limit)``, a page of *items* rows (or lines) from *offset*; when that takes more than
-    :data:`INLINE_STDOUT_BYTES` on stdout, the most of the page that fits, then a line naming how many were cut."""
+def _fit(render: Callable[[int], str], items: int, *, limit: int, offset: int, unit: str, path: Path) -> tuple[str, int]:
+    """Return the largest page that fits on stdout and its actual count for the next offset."""
+    page = max(0, min(limit, items - offset))
     text = render(limit)
     if _stdout_bytes(text) <= INLINE_STDOUT_BYTES:
-        return text
-    page = max(0, min(limit, items - offset))
+        return text, page
 
     def cut(shown: int) -> str:
         n = page - shown
@@ -231,11 +231,23 @@ def _fit(render: Callable[[int], str], items: int, *, limit: int, offset: int, u
             low = mid
         else:
             high = mid - 1
-    return cut(low)
+    return cut(low), low
+
+
+def _json_page(rows: list[dict], limit: int, offset: int) -> list[dict]:
+    """Complete rows that fit the CLI's JSON encoding, with room for brackets and separators."""
+    page: list[dict] = []
+    remaining = INLINE_STDOUT_BYTES - 2
+    for row in rows[offset:offset + limit]:
+        remaining -= _stdout_bytes(row) + (2 if page else 0)
+        if remaining < 0:
+            break
+        page.append(row)
+    return page
 
 
 def view_payload(run: Trajectory, view_id: str, options: dict, *, limit: int, offset: int, out_dir: Path,
-                 inline_json: bool) -> dict:
+                 inline_json: bool, json_rows: bool = False) -> dict:
     """One view (*options* already coerced): written whole to ``out_dir/<id>.json``, a page of it inline (at most
     :data:`INLINE_STDOUT_BYTES` on stdout)."""
     _options_help(view_id)
@@ -249,28 +261,43 @@ def view_payload(run: Trajectory, view_id: str, options: dict, *, limit: int, of
     out_dir.mkdir(parents=True, exist_ok=True)
     size = _write_json(path, view.to_dict())
     rows = _rows(view_id, view.data)
-    paging = {"limit": limit, "offset": offset, "path": path}
-    if inline_json and size <= INLINE_JSON_BYTES and _stdout_bytes(view.data) <= INLINE_STDOUT_BYTES:
-        inline: dict[str, Any] = {"data": view.data}
-    elif view.kind == "chart" and view_id in _SPARKS:
-        group, fields = _SPARKS[view_id]
-        labels = {}
-        if view_id in {"token_usage", "step_durations"} and len(view.data.get("agents", [])) > 1:
-            group = "agent"
-            labels = {agent["id"]: agent["label"] for agent in view.data["agents"]}
-        inline = {"series": _fit(lambda n: _sparklines(rows, group, fields, limit=n, offset=offset, labels=labels),
-                                 len(_groups(rows, group)) * len(fields), unit="line", **paging)}
-    elif view.kind == "chart" and view_id in _BARS:
-        inline = {"series": _fit(lambda n: _bars(rows, *_BARS[view_id], limit=n, offset=offset), len(rows),
-                                 unit="row", **paging)}
+    unit, total = "row", len(rows)
+    shown: int | None = None
+    if json_rows:
+        inline: dict[str, Any] = {"data": _json_page(rows, limit, offset)}
+        shown = len(inline["data"])
+    elif inline_json and size <= INLINE_JSON_BYTES and _stdout_bytes(view.data) <= INLINE_STDOUT_BYTES:
+        inline = {"data": view.data}
     else:
-        inline = {"table": _fit(lambda n: render_table(rows, limit=n, offset=offset), len(rows), unit="row", **paging)}
+        key = "series"
+        if view.kind == "chart" and view_id in _SPARKS:
+            group, fields = _SPARKS[view_id]
+            labels = {}
+            if view_id in {"token_usage", "step_durations"} and len(view.data.get("agents", [])) > 1:
+                group = "agent"
+                labels = {agent["id"]: agent["label"] for agent in view.data["agents"]}
+            unit, total = "line", len(_groups(rows, group)) * len(fields)
+
+            def render(n: int) -> str:
+                return _sparklines(rows, group, fields, limit=n, offset=offset, labels=labels)
+        elif view.kind == "chart" and view_id in _BARS:
+            def render(n: int) -> str:
+                return _bars(rows, *_BARS[view_id], limit=n, offset=offset)
+        else:
+            key = "table"
+
+            def render(n: int) -> str:
+                return render_table(rows, view_id=view_id, limit=n, offset=offset)
+        text, shown = _fit(render, total, limit=limit, offset=offset, unit=unit, path=path)
+        inline = {key: text}
     availability = dict(view.availability) if view.availability is not None else None
     status = (availability or {}).get("status")
     notice = ("Evidence unavailable; an empty view does not mean no activity." if status == "unavailable" else
               "Partial evidence; values describe the observed subset." if status == "partial" else None)
     return {"view": {"id": view.id, "title": view.title, "kind": view.kind, "description": view.description},
             "path": str(path), "bytes": size, "rows_total": len(rows), "inline": inline,
+            **({"page": {"unit": unit + "s", "offset": offset, "count": shown, "total": total}}
+               if shown is not None else {}),
             **({"availability": availability} if availability is not None else {}),
             **({"notice": notice} if notice else {})}
 
@@ -365,8 +392,10 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--limit", type=page_limit, default=25,
                    help=f"Rows drawn inline (default: 25, at most {MAX_LIMIT}; --offset pages on).")
     p.add_argument("--offset", type=_offset, default=0, help="First row drawn inline (default: 0).")
-    p.add_argument("--json", action="store_true",
-                   help="The view's data inline when its file is at most 256 KB (and it fits in 200 KB on stdout).")
+    output = p.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true",
+                        help="The view's data inline when its file is at most 256 KB (and it fits in 200 KB on stdout).")
+    output.add_argument("--json-rows", action="store_true", help=argparse.SUPPRESS)
 
     p = sub.add_parser("json", help="Export view data and a reloadable TrajViz trajectory.")
     _session_args(p)
@@ -412,7 +441,8 @@ def _view(args: argparse.Namespace) -> dict:
             if output.is_relative_to(args.request_capture_root.resolve()):
                 raise BridgeError("request_capture_scope", "View output must be outside the private capture root.")
     return view_payload(run, args.view_id, coerce_options(args.view_id, raw, run), limit=args.limit,
-                        offset=args.offset, out_dir=_artifacts(args) / "views", inline_json=args.json)
+                        offset=args.offset, out_dir=_artifacts(args) / "views", inline_json=args.json,
+                        json_rows=args.json_rows)
 
 
 @register("json")

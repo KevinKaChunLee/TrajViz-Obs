@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { Backend, SourceRef } from '../src/backend.js'
@@ -18,7 +18,7 @@ function fixture(responses: Record<string, unknown> = {}, options: Options = {})
     transcript: `/tmp/controlled project/${selector ?? 'ses_current'}.json`, artifacts: '/tmp/controlled obs/artifacts',
     argv: ['--transcript', `/tmp/controlled project/${selector ?? 'ses_current'}.json`, '--artifacts', '/tmp/controlled obs/artifacts', '--window', '200000'] })
   const backend = {
-    root: '/tmp/controlled obs/sessions', options, ctx: { location: { directory: '/tmp/controlled project' } },
+    root: '/tmp/controlled obs/sessions', options, ctx: { app: { version: '2.5.1' }, location: { directory: '/tmp/controlled project' } },
     runtime: { cache: '/tmp/controlled obs', async run<T>(argv: string[], _signal: AbortSignal, timeout?: number): Promise<T> {
       calls.push({ argv, timeout })
       return (responses[argv[0]!] ?? { path: '/tmp/output.json', bytes: 10, text: 'Bridge result' }) as T
@@ -40,6 +40,40 @@ function fixture(responses: Record<string, unknown> = {}, options: Options = {})
 }
 
 describe('OpenCode obs command contract', () => {
+  test('only the 1.x sidebar receives the capture path for a pinned file', async () => {
+    const { backend, execute } = fixture()
+    Object.assign(backend, { resolve: async () => ({ sessionID: 'file-hash', path: '/tmp/session.json' }) })
+    expect((await execute('pane --session /tmp/session.json')).path).toBeUndefined()
+    Object.assign(backend, { isV1: true })
+    expect(await execute('pane --session /tmp/session.json')).toMatchObject({ sessionID: 'file-hash', path: '/tmp/session.json' })
+    expect((await execute('overview --session /tmp/session.json')).path).toBeUndefined()
+  })
+
+  test('doctor aligns runtime details and mode for each host while keeping the structured document', async () => {
+    const doctor = {
+      python: '3.14.0', trajviz: { version: '0.7.1', path: '/runtime/trajviz' },
+      plugins: { loaded: ['native'], error: null }, extras: { charts: true, llm: true, app: false },
+      attribution: { available: true, reason: null }, reference_root: null,
+      llm_env: { available: true, ready: false, missing: ['ANALYZE_MODEL'], reason: null },
+    }
+    const v2 = fixture({ doctor })
+    const result = await v2.execute('doctor')
+    expect(result.data).toEqual(doctor)
+    expect(v2.calls).toEqual([{ argv: ['doctor', '--cwd', '/tmp/controlled project'], timeout: 120_000 }])
+    expect(result.text.split('\n')).toEqual([
+      'obs doctor', '  python        3.14.0', '  trajviz       0.7.1 at /runtime/trajviz',
+      '  plugins       native', '  extras        llm, charts installed; app not installed (/obs setup --extras app)',
+      '  attribution   available', '  llm env       not ready: ANALYZE_MODEL unset (names only)',
+      '  reference     TRAJVIZ_REFERENCE_ROOT unset', '  llm mode      session', '  host          OpenCode 2.5.1',
+    ])
+    const v1 = fixture({ doctor })
+    Object.assign(v1.backend, { isV1: true })
+    Object.assign(v1.backend.ctx.app, { version: '' })
+    expect((await v1.execute('doctor')).text).toEndWith('  llm mode      off\n  host          OpenCode terminal')
+    v1.backend.options.llm = 'env'
+    expect((await v1.execute('doctor')).text).toContain('  llm mode      env')
+  })
+
   test('only native live dashboards receive trusted Prompt Explorer arguments, excluding imports, exports and comparisons', async () => {
     const keys = ['TRAJVIZ_OBS_PROMPT_CAPTURE', 'TRAJVIZ_OBS_PROMPT_CAPTURE_DIR'] as const
     const previous = keys.map(key => [key, process.env[key]] as const)
@@ -111,8 +145,32 @@ describe('OpenCode obs command contract', () => {
     const { text } = await execute('help')
     expect(text).toContain('OpenCode 2')
     expect(text).toContain('telemetry_destination')
-    expect(text).toContain('enable_telemetry | disable_telemetry')
+    expect(text).toContain('enable_telemetry\n  disable_telemetry')
+    expect(text).toContain('Start here:')
+    expect(text).not.toContain('--taxonomy')
+    const details = (await execute('help label')).text
+    expect(details).toContain('--taxonomy')
+    expect(details).toContain('--temperature')
+    for (const doc of [details, text]) for (const line of doc.split('\n')) expect(Bun.stringWidth(line)).toBeLessThanOrEqual(80)
+    for (const invalid of ['help label extra', 'help label --max-steps 3', 'help other']) expect(validateArguments(invalid)).toBeDefined()
     expect((await execute('sessions 20')).text).toContain('* ses_current')
+    expect(calls).toEqual([])
+  })
+
+  test('sessions show timestamps and counts from list metadata without a transcript read', async () => {
+    const { backend, execute, calls, selections } = fixture()
+    backend.sessions = async () => [
+      { id: 'one', time: { updated: new Date(2026, 5, 1, 0, 2, 3).getTime() },
+        tokens: { input: 1, output: 2, reasoning: 3, cache: { read: 4, write: 5 } }, title: 'A\nB' },
+      { id: 'two', time: { created: new Date(2026, 1, 1, 17, 0, 0).getTime() }, tokens: { total: 0 }, summary: { files: 1 } },
+      { id: 'three', tokens: { input: 0 } },
+    ]
+    const result = await execute('sessions')
+    expect(result.text).toContain('3 shown')
+    expect(result.text).toContain('one · 2026-06-01 00:02:03 · 15 tokens · A B')
+    expect(result.text).toContain('two · 2026-02-01 17:00:00 · 0 tokens · 1 file')
+    expect(result.text).toContain('three · — · — tokens')
+    expect(selections).toEqual([])
     expect(calls).toEqual([])
   })
 
@@ -161,6 +219,26 @@ describe('OpenCode obs command contract', () => {
     expect(reference.text).toContain('Primary failure: code_editing')
   })
 
+  test('reference attribution shows the verdict and evidence without serializing nested objects', async () => {
+    const attribution = {
+      available: true, mode: 'reference', agent: 'opencode', instance_id: 'task-1', blame_status: 'blamed',
+      primary: { capability: 'editing', error_type: 'wrong_file', internal: 'raw evidence' },
+      scorecard: [{ capability: 'editing', blamed: true, weight: 0.8, tier: 'deductive' }, { capability: 'planning', blamed: false }],
+      faults: [{ capability: 'editing', error_type: 'wrong_file', confidence: 0.9 }], notes: ['Check the patch.'],
+    }
+    for (const isV1 of [true, false]) {
+      const h = fixture({ attribution })
+      Object.assign(h.backend, { isV1 })
+      const result = await h.execute('attribution --reference-root /refs --agent opencode --instance task-1')
+      expect(result.data).toEqual(attribution)
+      expect(result.text.split('\n')).toEqual([
+        'Attribution (reference) of opencode/task-1: blamed', 'Primary failure: editing · wrong_file',
+        'Blamed capabilities: editing (weight 0.8, deductive)', 'Faults:', '- editing · wrong_file (confidence 0.9)',
+        'Notes:', '- Check the patch.',
+      ])
+    }
+  })
+
   test('diagnostic shortcuts and full views preserve paging, options and selection', async () => {
     for (const [sub, view] of Object.entries({ issues: 'issues', health: 'health', patterns: 'hotspots', agents: 'agents', context: 'context_pressure', timeline: 'workflow' })) {
       const { execute, calls } = fixture({ view: { view: { id: view, title: 'View title' }, path: '/tmp/view.json', rows_total: 3, inline: { table: 'Full evidence' } } })
@@ -202,6 +280,21 @@ describe('OpenCode obs command contract', () => {
     expect(served[0]!.argv).toEqual(['dashboard', '--transcript', '/tmp/controlled project/ses_other.json', '--window', '200000', '--port', '7860'])
     await execute('dashboard stop')
     expect(stopped).toEqual([['dashboard', 'ses_current']])
+  })
+
+  test('dashboard treats cached labels as optional and explains how to regenerate them', async () => {
+    const { backend, execute } = fixture()
+    const artifacts = await mkdtemp(path.join(tmpdir(), 'trajviz-labels-'))
+    try {
+      await writeFile(path.join(artifacts, 'labels.json'), '{')
+      const session = backend.session.bind(backend)
+      backend.session = async (...args) => ({ ...await session(...args), artifacts })
+      backend.serve = async (_, argv) => {
+        expect(argv).toContain('--cached-labels')
+        return { url: 'http://127.0.0.1:7860/', labels_preloaded: false }
+      }
+      expect((await execute('dashboard')).text).toContain('Run /obs label again')
+    } finally { await rm(artifacts, { recursive: true, force: true }) }
   })
 
   test('dashboard port changes persist independently of the current session and apply only to live launches', async () => {
@@ -293,7 +386,7 @@ test('issue commands export saved sessions but only fork the current native sess
   expect(calls[0]?.argv[1]).toBe('--transcript')
   expect((await execute('auto_fix')).text).toBe('Preview')
   expect(calls[1]?.argv.slice(-4)).toEqual(['--host', 'opencode', '--current-id', 'ses_current'])
-  for (const bad of ['--session other', '--host pi', '--fork-id x', '--apply', '--issue 0', '--issue 1 --issue 2']) {
+  for (const bad of ['--session other', '--host pi', '--fork-id x', '--discard-unforked x', '--apply', '--issue 0', '--issue 1 --issue 2']) {
     expect(validateArguments('auto_fix ' + bad)).toBeTruthy()
   }
   Object.assign(backend, { isV1: true })
@@ -301,15 +394,22 @@ test('issue commands export saved sessions but only fork the current native sess
   expect(calls).toHaveLength(2)
 })
 
-test('a failed native fork never authorizes the instruction write', async () => {
-  const { execute, calls, backend } = fixture({ auto_fix: { needs_fork: true, worktree: '/copy', directory: '/copy/sub' } })
+test('a failed native fork releases an unused copy but keeps any possibly attached copy', async () => {
+  const { execute, calls, backend } = fixture({ auto_fix: { needs_fork: true, worktree: '/copy', directory: '/copy/sub', fork_token: 'nonce' } })
+  const apply = () => execute('auto_fix --issue 1 --apply 0123456789abcdef01234567')
   backend.forkForFix = async () => { throw new Error('missing host') }
-  await expect(execute('auto_fix --issue 1 --apply 0123456789abcdef01234567')).rejects.toThrow('No instruction applied')
-  expect(calls).toHaveLength(1)
+  await expect(apply()).rejects.toThrow('Inspect the detached copy at /copy. missing host')
+  expect(calls[1]?.argv).toEqual([...calls[0]!.argv, '--fork-token', 'nonce', '--discard-unforked'])
+  backend.forkForFix = async (_id, _directory, _signal, _runID, retain) => {
+    retain!()
+    throw new Error('move status unknown')
+  }
+  await expect(apply()).rejects.toThrow('No instruction applied')
+  expect(calls).toHaveLength(3)
   backend.forkForFix = async (id, directory) => {
     expect([id, directory]).toEqual(['ses_current', '/copy/sub'])
     return 'ses_child'
   }
-  await execute('auto_fix --issue 1 --apply 0123456789abcdef01234567')
-  expect(calls[2]?.argv.slice(-2)).toEqual(['--fork-id', 'ses_child'])
+  await apply()
+  expect(calls[4]?.argv.slice(-4)).toEqual(['--fork-token', 'nonce', '--fork-id', 'ses_child'])
 })

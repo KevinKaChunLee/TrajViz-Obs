@@ -7,9 +7,10 @@
 import type { EngineInterface, PluginOptions, RenderElement, RenderInput, SessionUsage } from 'claude-code'
 import type { Snapshot } from '../../types'
 import { runSnapshotCommand } from '../lib/actions'
-import { fmtInt } from '../lib/format'
+import { fmtInt, fmtSecs } from '../lib/format'
 import {
   DimLine,
+  Comparison,
   DataQualityNote,
   HealthChips,
   IssuesList,
@@ -25,6 +26,7 @@ import {
 export type CardEvent = RenderInput<'CommandOutput'>
 
 export type CardOptions = {
+  colorless?: boolean
   /** The plugin configuration captured by the render hook for its actions. */
   options: PluginOptions
   /** Whether the button row is drawn (where a press can land); else the dim line of `/obs` forms. */
@@ -93,11 +95,14 @@ function provenance(text: string): string {
 export function renderCard($: EngineInterface, e: CardEvent, snap: Snapshot, opts: CardOptions): RenderElement {
   const els = $.ui.resolve(e)
   const { Box, Button, Text } = els
-  const { columns, usage, showButtons } = opts
+  const { usage, showButtons, colorless } = opts
   const surface = e.surface
-  const full = columns >= FULL_COLUMNS
-  const series = full ? seriesOf({ els, surface, snap, columns: Math.floor((columns - 2 * SERIES_GAP) / 3) }) : []
-  const bottlenecks = snap.bottlenecks.map(b => `step ${fmtInt(b.step)} ${b.duration_s.toFixed(1)}s (${b.title})`).join(' · ')
+  const full = opts.columns >= FULL_COLUMNS
+  // The terminal measures the whole viewport, including the command result gutter.
+  const columns = Math.max(1, opts.columns - (surface === 'terminal' ? 6 : 0))
+  const plotWidth = Math.floor((columns - 2 * SERIES_GAP) / 3)
+  const series = full ? seriesOf({ els, surface, snap, columns: plotWidth, colorless }) : []
+  const bottlenecks = snap.bottlenecks.map(b => `step ${fmtInt(b.step)} ${fmtSecs(b.duration_s)} (${b.title})`).join(' · ')
   return (
     <Box flexDirection="column" gap={1}>
       <Text dimColor>{`${provenance(e.props.text)} · computed in ${fmtInt(snap.duration_ms)} ms`}</Text>
@@ -112,7 +117,7 @@ export function renderCard($: EngineInterface, e: CardEvent, snap: Snapshot, opt
       )}
       {HealthChips({ els, health: snap.health })}
       {KpiRow({ els, snap, usage: usage ?? undefined, columns, summary: !full })}
-      {snap.auto_fix_comparison ? <Text wrap="wrap">{snap.auto_fix_comparison.summary}</Text> : null}
+      {Comparison({ els, snap })}
       {DataQualityNote({ els, snap })}
       <Box flexDirection="column">
         <Text weight="semibold">Top issues</Text>
@@ -120,10 +125,14 @@ export function renderCard($: EngineInterface, e: CardEvent, snap: Snapshot, opt
         {!full && snap.issues.length ? <Text dimColor>Run /obs issues for evidence and affected steps.</Text> : null}
       </Box>
       {WarningsLine({ els, warnings: snap.trajviz.warnings })}
-      {full ? <Box flexDirection="row" gap={SERIES_GAP}>{series}</Box> : null}
+      {full ? (
+        <Box key="charts" flexDirection="row" flexWrap="wrap" columnGap={SERIES_GAP} rowGap={1} mono>
+          {series.map(chart => <Box width={plotWidth} flexShrink={0} flexDirection="column">{chart}</Box>)}
+        </Box>
+      ) : null}
       {full ? ToolBars({ els, byTool: snap.tools.by_tool, width: columns }) : null}
-      {full ? PhaseRibbon({ els, phases: snap.phases, total: snap.counts.records, columns }) : null}
-      {full ? Swimlane({ els, surface, lanes: snap.swimlane.lanes, total: snap.swimlane.total_steps, columns }) : null}
+      {full ? PhaseRibbon({ els, phases: snap.phases, total: snap.counts.records, columns, colorless }) : null}
+      {full ? Swimlane({ els, surface, lanes: snap.swimlane.lanes, total: snap.swimlane.total_steps, columns, colorless }) : null}
       {bottlenecks ? <Text dimColor>{`Bottlenecks: ${bottlenecks}`}</Text> : null}
     </Box>
   )

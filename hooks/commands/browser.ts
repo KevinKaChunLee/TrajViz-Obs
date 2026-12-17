@@ -74,9 +74,7 @@ async function serve($: EngineInterface, ctx: CommandContext, sub: 'dashboard' |
   const started = await startServer($, kind, launch, sourceRevision, generation)
   checkGeneration(generation)
   if ('error' in started) return markOutcome(ctx.telemetry, 'error', `obs ${sub}: ${started.error}`)
-  const labelsAt = argv.indexOf('--labels')
-  const labels = labelsAt >= 0 ? argv[labelsAt + 1] : undefined
-  const labelNote = started.labels_preloaded === false && labels ? `; labels were not preloaded: upload ${labels} in the Labels tab` : ''
+  const labelNote = started.labels_preloaded === false ? '; cached labels could not load. Run /obs label again or upload a valid file in the Labels tab' : ''
   const title = live !== null ? `${name} already running at ${started.url}` : `${name} at ${started.url} ${what(started.preloaded)}`
   return `${title}${labelNote}${openedTail(sub, started.url, await openTarget($, ctx.options, started.url))}`
 }
@@ -100,7 +98,7 @@ async function dashboard($: EngineInterface, ctx: CommandContext, port: number |
     const labels = artifactsAt >= 0 ? `${session[artifactsAt + 1]}/labels.json` : undefined
     let revision = ''
     if (labels && await $.fs.exists(labels)) {
-      argv.push('--labels', labels)
+      argv.push('--cached-labels', labels)
       try {
         const stat = await $.fs.stat(labels)
         revision = `${stat.size}:${stat.mtimeMs}`

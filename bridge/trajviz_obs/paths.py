@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -42,5 +43,20 @@ def projects_dir(config_dir: Path) -> Path:
 
 
 def project_slug(cwd: str) -> str:
-    """Claude Code's project folder name: *cwd* with every character outside ``[A-Za-z0-9]`` replaced by ``-``."""
-    return re.sub(r"[^A-Za-z0-9]", "-", cwd)
+    """Match Claude Code’s project key, measured and hashed in JavaScript UTF-16 code units."""
+    name = unicodedata.normalize("NFC", cwd)
+    units = name.encode("utf-16-le", errors="surrogatepass")
+    chars = "".join(chr(units[i] + 256 * units[i + 1]) for i in range(0, len(units), 2))
+    slug = re.sub(r"[^A-Za-z0-9]", "-", chars)
+    if len(slug) <= 200:
+        return slug
+    # Long project keys include the absolute signed 32-bit string hash in base 36.
+    value = 0
+    for char in chars:
+        value = (31 * value + ord(char)) & 0xFFFFFFFF
+    value = min(value, 2**32 - value)
+    suffix = ""
+    while value:
+        value, digit = divmod(value, 36)
+        suffix = "0123456789abcdefghijklmnopqrstuvwxyz"[digit] + suffix
+    return f"{slug[:200]}-{suffix or '0'}"

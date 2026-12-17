@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -79,10 +80,21 @@ async function versionAt(ref: string, adapter: Adapter, requested?: AbortSignal)
   } catch { return 'unknown' } finally { clearTimeout(timer) }
 }
 
+/** The standalone worker must be able to find both Git and Bun after a desktop launch. */
+function updateEnv(): NodeJS.ProcessEnv {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return process.env
+  const dirs = (process.env.PATH || '/usr/bin:/bin').split(path.delimiter)
+  const home = homedir()
+  if (path.isAbsolute(home) && !home.includes(path.delimiter)) dirs.push(path.join(home, '.bun/bin'), path.join(home, '.local/bin'))
+  if (process.platform === 'darwin') dirs.push('/opt/homebrew/bin')
+  dirs.push('/usr/local/bin')
+  return { ...process.env, PATH: [...new Set(dirs)].join(path.delimiter) }
+}
+
 /** Captured, noninteractive processes cannot write into OpenCode's terminal or wait for input. */
 export const runLocalUpdateCommand: Run = (command, args, cwd, options = {}) => new Promise((resolve, reject) => {
   try { abort(options.signal) } catch (error) { reject(error); return }
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0',
+  const env = { ...updateEnv(), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0',
     GIT_SSH_COMMAND: 'ssh -o BatchMode=yes', BUN_INSTALL_CACHE_DIR: process.env.BUN_INSTALL_CACHE_DIR,
     npm_config_audit: 'false', npm_config_fund: 'false', CI: '1' }
   // The checkout is fixed by this loaded module, never by inherited Git overrides.
@@ -288,7 +300,13 @@ export class LocalCheckoutUpdater {
         try { availableVersion = await this.remoteVersion(available, this.adapter, signal) } catch { /* Revision checks remain useful when version metadata is unavailable. */ }
       }
       abort(signal)
-      const header = `Local TrajViz Obs ${safe(state.version)} · ${safe(provenance.root)}\nmain → origin/main\nConfigured origin: ${safe(state.remote)}\nEffective origin: ${state.effectiveRemote}\nVersion: ${safe(state.version)} → ${safe(availableVersion)}\nInstalled: ${state.current}\nAvailable: ${available}`
+      const header = [
+        `Local TrajViz Obs · ${safe(provenance.root)}`,
+        `Configured origin: ${safe(state.remote)}`,
+        ...(state.effectiveRemote === state.remote ? [] : [`Effective origin: ${safe(state.effectiveRemote)}`]),
+        `Version: ${safe(state.version)}${state.version === availableVersion ? '' : ' → ' + safe(availableVersion)}`,
+        `main: ${state.current.slice(0, 12)}${available === state.current ? '' : ' → origin/main: ' + available.slice(0, 12)}`,
+      ].join('\n')
       if (available === state.current) {
         const receipt = this.paths(provenance).receipt
         let finishedAt: number | undefined, previousVersion: string | undefined
@@ -398,7 +416,7 @@ export class LocalCheckoutUpdater {
         abort(options.signal)
         const executable = this.adapter === 'pi' ? process.execPath : 'bun'
         const argv = [...(this.adapter === 'pi' && !process.versions.bun ? ['--experimental-strip-types'] : []), path.join(directory, 'worker.ts'), '--trajviz-local-update-worker', path.join(directory, 'input.json')]
-        const child = spawn(executable, argv, { cwd: provenance.root, detached: true, windowsHide: true, stdio: 'ignore', env: { ...process.env, TRAJVIZ_OBS_LOCAL_UPDATE_WORKER: id } })
+        const child = spawn(executable, argv, { cwd: provenance.root, detached: true, windowsHide: true, stdio: 'ignore', env: { ...updateEnv(), TRAJVIZ_OBS_LOCAL_UPDATE_WORKER: id } })
         await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', () => reject(new Error('The standalone update worker could not start.'))) })
         try { await atomic(path.join(directory, 'started.json'), { pid: child.pid, createdAt: this.now() }) }
         catch { child.unref(); return { state: 'error', text: 'The independent update worker was dispatched, but its status could not be saved. It may still complete the update. Inspect .git/trajviz-obs-update before restarting or trying again.' } }

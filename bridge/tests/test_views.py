@@ -40,6 +40,19 @@ def test_view_payload_pages_and_writes_file(synthetic_run, tmp_artifacts):
     assert (tmp_artifacts / "views" / "steps.json").exists() and p["rows_total"] > 25 and "rows 1–25" in p["inline"]["table"]
 
 
+def test_issues_table_prioritizes_explanations_without_changing_json(run_cli, fixture_session, tmp_artifacts):
+    argv = ["view", "--transcript", str(fixture_session), "--artifacts", str(tmp_artifacts), "issues"]
+    code, result = run_cli(argv)
+    assert code == 0
+    table = result["inline"]["table"]
+    assert table.splitlines()[0] == "| kind | title | detail | why | steps |"
+    saved = json.loads(Path(result["path"]).read_text())["data"]
+    assert saved[0]["source_id"] and saved[0]["judgment"] is None
+    assert saved[0]["why"] in table
+    assert run_cli([*argv, "--json"])[1]["inline"]["data"] == saved
+    assert run_cli([*argv, "--json-rows"])[1]["inline"]["data"] == saved
+
+
 def test_cli_export_defaults_to_a_reloadable_trajectory_and_can_skip_it(run_cli, fixture_session, tmp_path):
     common = ["json", "--transcript", str(fixture_session), "--view", "health"]
     full, only = tmp_path / "full", tmp_path / "views"
@@ -126,9 +139,35 @@ def test_chart_views_draw_series_and_bars(synthetic_run, tmp_artifacts):
 def test_view_payload_inline_json_and_size_cap(fixture_run, tmp_artifacts, monkeypatch):
     p = view_payload(fixture_run, "health", {}, limit=25, offset=0, out_dir=tmp_artifacts, inline_json=True)
     assert p["inline"] == {"data": project_view(fixture_run, fixture_run.view("health")).data}
+    assert "page" not in p
     monkeypatch.setattr(views_cmd, "INLINE_JSON_BYTES", 100)
     p = view_payload(fixture_run, "health", {}, limit=25, offset=0, out_dir=tmp_artifacts, inline_json=True)
     assert set(p["inline"]) == {"table"} and p["bytes"] > 100
+
+
+@pytest.mark.parametrize("view_id", ["steps", "workflow", "token_usage", "context_pressure"])
+def test_mcp_rows_page_before_the_file_size_cap(run_cli, tmp_path, tmp_artifacts, view_id):
+    session = make_session(tmp_path, steps=700 if view_id == "workflow" else 40, agents=1)
+    code, payload = run_cli(["view", "--transcript", str(session), "--artifacts", str(tmp_artifacts),
+                             view_id, "--json-rows", "--limit", "5", "--offset", "2"])
+    assert code == 0
+    saved = json.loads(Path(payload["path"]).read_text())
+    rows = views_cmd._rows(view_id, saved["data"])
+    assert payload["rows_total"] == len(rows) > 7
+    assert payload["inline"]["data"] == rows[2:7]
+    assert payload["page"] == {"unit": "rows", "offset": 2, "count": 5, "total": len(rows)}
+    if view_id == "workflow":
+        assert payload["bytes"] > views_cmd.INLINE_JSON_BYTES
+        assert payload["inline"]["data"] == saved["data"]["steps"][2:7]
+
+
+def test_mcp_json_pages_never_split_a_row(monkeypatch):
+    first = {"message": "测试"}
+    rows = [first, {"message": "x" * 100}, {"message": "later"}]
+    monkeypatch.setattr(views_cmd, "INLINE_STDOUT_BYTES", len(json.dumps([first])))
+    assert views_cmd._json_page(rows, 3, 0) == [first]
+    assert views_cmd._json_page(rows, 3, 1) == []
+    assert views_cmd._json_page(rows, 3, 2) == rows[-1:]
 
 
 def test_view_payload_applies_options(synthetic_run, tmp_artifacts):
@@ -240,6 +279,7 @@ def test_sparkline_lines_page_by_limit(tmp_path, tmp_artifacts):
     lines = p["inline"]["series"].splitlines()
     assert [line.split()[:2] for line in lines[:2]] == [["Worker", "0"], ["Worker", "1"]]
     assert len(lines) == 3 and lines[-1].endswith(" · lines 2–3 of 6") and lines[-1].startswith(f"{p['rows_total']} points")
+    assert p["page"] == {"unit": "lines", "offset": 1, "count": 2, "total": 6}
 
 
 # The output-size rule: --limit is capped, and the inline part never passes INLINE_STDOUT_BYTES on stdout.
@@ -260,6 +300,7 @@ def test_inline_table_is_cut_to_the_byte_budget(synthetic_run, tmp_artifacts, mo
     shown = len(table) - 3  # the header, its rule and the blank line before the footer
     assert len(json.dumps(text)) <= 4096 and 0 < shown < page
     assert footer == f"rows 6–{5 + shown} of {p['rows_total']}"
+    assert p["page"] == {"unit": "rows", "offset": 5, "count": shown, "total": p["rows_total"]}
     assert marker.startswith(f"… {page - shown} more rows cut") and marker.endswith(p["path"])
 
 
@@ -270,6 +311,7 @@ def test_inline_series_is_cut_to_the_byte_budget(tmp_path, tmp_artifacts, monkey
     *lines, footer, marker = p["inline"]["series"].splitlines()
     assert len(json.dumps(p["inline"]["series"])) <= 900 and 0 < len(lines) < 6
     assert footer.endswith(f" · lines 1–{len(lines)} of 6") and marker.startswith(f"… {6 - len(lines)} more line")
+    assert p["page"] == {"unit": "lines", "offset": 0, "count": len(lines), "total": 6}
 
 
 def test_inline_json_needs_room_on_stdout(fixture_run, tmp_artifacts, monkeypatch):

@@ -205,6 +205,8 @@ def test_doctor_reports_missing_llm_extra(tmp_path):
     assert out["extras"]["llm"] is False and out["extras"]["app"] is False
     assert out["llm_env"]["available"] is False and out["llm_env"]["ready"] is False
     assert "llm" in out["llm_env"]["reason"]
+    assert "/obs setup" in out["llm_env"]["reason"]
+    assert "pip install" not in out["llm_env"]["reason"]
 
 
 def test_help_works_without_llm_extra(tmp_path):

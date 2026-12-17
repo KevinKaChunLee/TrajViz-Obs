@@ -11,7 +11,8 @@ import math
 from typing import Any
 
 #: Sparkline glyphs, lowest to highest; :data:`NULL_GLYPH` marks a bucket with no value.
-GLYPHS, NULL_GLYPH = "▁▂▃▄▅▆▇█", "·"
+UNKNOWN = "—"
+GLYPHS, NULL_GLYPH = "▁▂▃▄▅▆▇█", UNKNOWN
 #: Longest overview line, issue title, warning and table cell; most step numbers listed per issue.
 LINE_CHARS, TITLE_CHARS, WARNING_CHARS, CELL_CHARS = 240, 100, 80, 80
 ISSUE_STEPS, TOP_HINTS, TOP_WARNINGS = 5, 3, 3
@@ -24,9 +25,11 @@ def _clip(text: str, limit: int) -> str:
 
 
 def _num(value: Any) -> str:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return "?"
-    return f"{value:,}" if isinstance(value, int) else f"{value:,.4g}" if abs(value) < 1000 else f"{value:,.0f}"
+    if type(value) is int:
+        return f"{value:,}"
+    if type(value) is not float or not math.isfinite(value):
+        return UNKNOWN
+    return f"{value:,.4g}" if abs(value) < 1000 else f"{value:,.0f}"
 
 
 def _plural(count: Any, noun: str) -> str:
@@ -34,18 +37,30 @@ def _plural(count: Any, noun: str) -> str:
 
 
 def _duration(seconds: Any) -> str:
-    if not isinstance(seconds, int | float):
-        return "?"
-    if seconds < 59.95:
+    if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0:
+        return UNKNOWN
+    if seconds < 9.95:
         return f"{seconds:.1f}s"
-    s = round(seconds)
+    s = math.floor(seconds + 0.5)
+    if s < 60:
+        return f"{s}s"
     if s < 3600:
-        return f"{s // 60}m {s % 60:02d}s"
-    return f"{s // 3600}h {s % 3600 // 60:02d}m"
+        return f"{s // 60}m{s % 60:02d}s"
+    if s < 86400:
+        return f"{s // 3600}h{s % 3600 // 60:02d}m"
+    return f"{s // 86400}d{s % 86400 // 3600:02d}h"
 
 
 def _health(snap: dict) -> str:
-    pairs = [f"{h.get('metric')} {h.get('status') or '?'} ({h.get('label')})" for h in snap.get("health") or []]
+    pairs = []
+    for row in snap.get("health") or []:
+        metric, label = row.get("metric"), row.get("label")
+        if metric in ("Cache Efficiency", "Tool Success"):
+            metric = metric.capitalize()
+        if label is None or str(label).strip().lower() in {"", "n/a", "unknown", "unavailable", "?", "—"}:
+            pairs.append(f"{metric} unavailable")
+        else:
+            pairs.append(f"{metric} {row.get('status') or UNKNOWN} ({label})")
     return "Health: " + (" · ".join(pairs) if pairs else "none")
 
 
@@ -59,23 +74,24 @@ def _numbers(snap: dict) -> str:
     return " · ".join([
         _plural(counts.get("assistant_steps"), "assistant step"), _plural(counts.get("prompts"), "prompt"),
         _plural(counts.get("agents"), "agent"), f"{_num(tokens.get('total'))} tokens ({split})", calls,
-        f"wall clock {timing.get('wall_clock_fmt') or _duration(timing.get('wall_clock_s'))}",
+        f"Elapsed {_duration(timing.get('wall_clock_s'))}",
     ])
 
 
-def _context(snap: dict) -> str:
+def _context(snap: dict) -> list[str]:
     ctx = snap.get("context") or {}
     pct, window = ctx.get("current_pct"), ctx.get("window")
     if pct is None or not window:
-        line = "Context: ctx ?"
+        line = f"Context: {UNKNOWN}"
     else:
         assumed = " (assumed)" if ctx.get("window_source") == "default" else ""
         line = f"Context: {_num(pct)}% of {_num(window)}{assumed}"
-    if ctx.get("window_note"):
-        line += f" ({_clip(ctx['window_note'], LINE_CHARS)})"
     if ctx.get("peak_pct") is not None:
         line += f" · peak {_num(ctx['peak_pct'])}%"
-    return line + f" · {_plural(ctx.get('compaction_count'), 'compaction')}"
+    lines = [line + f" · {_plural(ctx.get('compaction_count'), 'compaction')}"]
+    if ctx.get("window_note"):
+        lines.append(f"Window: {ctx['window_note']}")
+    return lines
 
 
 def _steps(steps: list) -> str:
@@ -103,7 +119,7 @@ def _bottlenecks(snap: dict) -> list[str]:
     rows = snap.get("bottlenecks") or []
     if not rows:
         return ["Bottlenecks: none"]
-    return ["Bottlenecks:", *(f"- step {b.get('step')} ({_duration(b.get('duration_s'))}, {b.get('cause') or '?'}): "
+    return ["Bottlenecks:", *(f"- step {b.get('step')} ({_duration(b.get('duration_s'))}, {b.get('cause') or UNKNOWN}): "
                               f"{_clip(b.get('title') or '', TITLE_CHARS)}" for b in rows)]
 
 
@@ -127,21 +143,21 @@ def _warnings(snap: dict) -> list[str]:
 def render_overview(snap: dict) -> str:
     """The compact markdown diagnosis of a snapshot: health, headline numbers, context, issues with their
     steps and evidence, bottlenecks, hints (the top issues' ``why``) and TrajViz's load warnings."""
-    lines = [_health(snap), _numbers(snap), _context(snap), *_issues(snap), *_bottlenecks(snap), *_hints(snap),
+    lines = [_health(snap), _numbers(snap), *_context(snap), *_issues(snap), *_bottlenecks(snap), *_hints(snap),
              *_warnings(snap)]
     if snap.get("auto_fix_comparison"):
         lines.insert(0, snap["auto_fix_comparison"]["summary"])
     return "\n".join(_clip(line, LINE_CHARS) for line in lines)
 
 
-def _cell(value: Any) -> str:
+def _cell(value: Any, limit: int = CELL_CHARS) -> str:
     if value is None:
-        return "Unknown"
+        return UNKNOWN
     text = json.dumps(value, ensure_ascii=False, default=str) if isinstance(value, dict | list) else str(value)
-    return _clip(text, CELL_CHARS).replace("|", "\\|")
+    return _clip(text, limit).replace("|", "\\|")
 
 
-def render_table(rows: list[dict], *, limit: int, offset: int) -> str:
+def render_table(rows: list[dict], *, limit: int, offset: int, view_id: str | None = None) -> str:
     """Rows ``offset`` to ``offset + limit`` as a markdown table over the union of their keys (first-seen order),
     nested values as JSON, then a ``rows N–M of T`` footer."""
     if limit < 1 or offset < 0:
@@ -150,14 +166,24 @@ def render_table(rows: list[dict], *, limit: int, offset: int) -> str:
     if not page:
         return f"rows 0 of {len(rows)}"
     keys = list(dict.fromkeys(k for row in page for k in row))
+    # Keep internal identifiers in the saved view and JSON responses. Only show
+    # the judgment column when at least one issue on this page has a judgment.
+    if view_id == "issues":
+        hidden = {"source_id"}
+        if all(row.get("judgment") in (None, "", "Unknown") for row in page):
+            hidden.add("judgment")
+        keys = [key for key in keys if key not in hidden]
     lines = ["| " + " | ".join(_cell(k) for k in keys) + " |", "|" + "---|" * len(keys)]
-    lines += ["| " + " | ".join(_cell(row.get(k, "")) for k in keys) + " |" for row in page]
+    widths = {"why": LINE_CHARS} if view_id == "issues" else {}
+    for row in page:
+        cells = (_cell(row.get(key, ""), widths.get(key, CELL_CHARS)) for key in keys)
+        lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + f"\n\nrows {offset + 1}–{offset + len(page)} of {len(rows)}"
 
 
 def render_series(values: list[float | None], *, width: int = 60) -> str:
     """A text sparkline of at most *width* glyphs (each the maximum of its bucket), scaled from the lowest value
-    to the highest; ``·`` where a bucket holds no value."""
+    to the highest. ``—`` marks a bucket with no value."""
     from .snapshot import downsample  # snapshot imports this module
 
     clean = [v if isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) else None

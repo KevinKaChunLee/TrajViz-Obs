@@ -16,7 +16,7 @@ type Installation = { id: string; scope: 'user' | 'project' | 'local' | 'managed
 type Marketplace = { source?: { source?: unknown; repo?: unknown; ref?: unknown; path?: unknown }; installLocation?: unknown; autoUpdate?: unknown }
 type PluginEntry = { name?: unknown; version?: unknown }
 type Target = { installation: Installation; marketplace: string; metadata: Marketplace }
-type Available = { version?: string; source: string }
+type Available = { version?: string; source: string; remote?: boolean }
 let running = false
 
 /** Strip terminal controls from host diagnostics; no native command text is ever executed. */
@@ -45,11 +45,21 @@ function json(text: string): unknown {
 
 /** Native mutation commands print their structured result after any progress lines. */
 function nativeDocument(result: ProcessRunResult): Record<string, unknown> | undefined {
-  if (result.isStdoutTruncated || result.isStderrTruncated) return undefined
-  try {
-    const value = json(result.stdout.trim().split('\n').at(-1) ?? '')
-    return object(value) ? value : undefined
-  } catch { return undefined }
+  if (result.isStdoutTruncated || result.isStderrTruncated || result.stdout.length > MAX_JSON) return undefined
+  function parse(text: string): Record<string, unknown> | undefined {
+    try {
+      const value = json(text)
+      return object(value) ? value : undefined
+    } catch { return undefined }
+  }
+  const output = result.stdout.trim()
+  const doc = parse(output)
+  if (doc) return doc
+  // Skip text and complete JSON progress lines, parsing the remaining suffix just once.
+  const lines = output.split('\n')
+  const start = lines.findIndex((line, index) =>
+    line.trimStart().startsWith('{') && (index === lines.length - 1 || !parse(line)))
+  return start > 0 ? parse(lines.slice(start).join('\n')) : undefined
 }
 
 function nativeMessage(result: ProcessRunResult): string {
@@ -176,12 +186,38 @@ async function target($: EngineInterface, rows: Installation[], configuration: s
   return { installation: first.row, marketplace, metadata: known[marketplace] as Marketplace }
 }
 
+/** Explicit checks include prereleases. Build metadata has no effect on SemVer precedence. */
+function versionParts(version: string): string[] | undefined {
+  if (version.length >= 128) return
+  const match = /^(\d+\.\d+\.\d+)(?:-([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$/.exec(version)
+  if (!match) return
+  const parts = [...match[1]!.split('.'), ...(match[2]?.split('.') ?? [])]
+  return parts.some(part => /^0\d+$/.test(part)) ? undefined : parts
+}
+
+function newerVersion(installed: string, available: string): boolean {
+  const from = versionParts(installed), to = versionParts(available)
+  if (!from || !to) return false
+  for (let i = 0; i < Math.min(from.length, to.length); i++) {
+    const a = from[i]!, b = to[i]!
+    if (a === b) continue
+    const numericA = /^\d+$/.test(a), numericB = /^\d+$/.test(b)
+    if (numericA !== numericB) return numericA
+    // Comparing lengths first avoids losing precision on large numeric identifiers.
+    if (numericA && a.length !== b.length) return b.length > a.length
+    return b > a
+  }
+  // Stable outranks every prerelease of the same core. A longer prerelease wins a prefix tie.
+  if (from.length === 3 || to.length === 3) return to.length < from.length
+  return to.length > from.length
+}
+
 function catalogVersion(value: unknown, marketplace: string): string | undefined {
   if (!object(value) || value.name !== marketplace || !Array.isArray(value.plugins)) return undefined
   const entries = value.plugins.filter((entry): entry is PluginEntry => object(entry) && entry.name === NAME)
   if (entries.length !== 1) return undefined
   const version = entries[0]!.version
-  return typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(version) && version.length < 128 ? version : undefined
+  return typeof version === 'string' && versionParts(version) ? version : undefined
 }
 
 /** A remote check reads the configured ref, including pins; it never refreshes a marketplace. */
@@ -190,16 +226,18 @@ async function remoteCatalog($: EngineInterface, found: Target, timeoutMs = 10_0
   if (source?.source !== 'github' || typeof source.repo !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(source.repo)) return undefined
   if (source.ref !== undefined && (typeof source.ref !== 'string' || !source.ref || source.ref.length > 256)) return undefined
   const ref = typeof source.ref === 'string' ? source.ref : 'HEAD'
-  const url = `https://raw.githubusercontent.com/${source.repo}/${encodeURIComponent(ref)}/.claude-plugin/marketplace.json`
+  const segments = ref.split('/')
+  if ([...source.repo.split('/'), ...segments].some(part => !part || part === '.' || part === '..')) return undefined
   let expire = () => {}
   const deadline = new Promise<undefined>(resolve => { expire = () => resolve(undefined) })
   let timer: { cancel(): void } | undefined
   try {
+    const url = `https://raw.githubusercontent.com/${source.repo}/${segments.map(encodeURIComponent).join('/')}/.claude-plugin/marketplace.json`
     timer = $.clock.after(timeoutMs, expire)
     const response = await Promise.race([$.http.fetch(url), deadline])
     if (!response?.ok) return undefined
     const version = catalogVersion(json(response.text), found.marketplace)
-    return version ? { version, source: `remote catalog (${clean(ref)})` } : undefined
+    return version ? { version, source: `remote catalog (${clean(ref)})`, remote: true } : undefined
   } catch { return undefined }
   finally { timer?.cancel() }
 }
@@ -316,8 +354,16 @@ export async function updatePlugin($: EngineInterface, ctx: CommandContext): Pro
     const localDirectory = row.readFromFolder ?? (typeof found.metadata.source?.path === 'string' ? found.metadata.source.path : typeof found.metadata.installLocation === 'string' ? found.metadata.installLocation : $.plugin.root)
     if (check) {
       const latest = await available($, found)
-      if (local && row.scope !== 'managed') return { text: `${header}\nAvailable: ${latest.version ?? 'unknown'} · ${latest.source}\n${await sourceGuidance($, false, configuration, localDirectory, !row.readFromFolder)}` }
-      return { text: `${header}\nAvailable: ${latest.version ?? 'unknown'} · ${latest.source}\nNo installation was changed.${row.scope === 'managed' ? '\nThis installation is managed by your administrator.' : '\nRun /obs update to ask Claude Code to update this installation.'}` }
+      const info = `${header}\nAvailable: ${latest.version ?? 'unknown'} · ${latest.source}`
+      if (local && row.scope !== 'managed') return { text: `${info}\n${await sourceGuidance($, false, configuration, localDirectory, !row.readFromFolder)}` }
+      let next = ''
+      if (row.scope === 'managed') next = 'This installation is managed by your administrator.'
+      else if (latest.remote && latest.version === row.version) {
+        next = currentVersion === row.version ? 'TrajViz Obs is up to date.' : RELOAD_GUIDANCE
+      } else if (latest.remote && latest.version && newerVersion(row.version, latest.version)) {
+        next = 'Run /obs update to ask Claude Code to update this installation.'
+      }
+      return { text: `${info}\nNo installation was changed.${next ? '\n' + next : ''}` }
     }
     if (row.scope === 'managed') return { text: markOutcome(ctx.telemetry, 'rejected', `${header}\nThis installation is managed by your administrator. No installation was changed.`) }
     if (local) return { text: `${header}\n${await sourceGuidance($, false, configuration, localDirectory, !row.readFromFolder)}` }

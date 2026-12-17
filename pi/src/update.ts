@@ -123,7 +123,7 @@ async function localUpdate(ctx: Pick<ExtensionContext, 'cwd' | 'isProjectTrusted
   if (!options.confirm) return { text: `${inspected.text}\nUse the direct /obs update command in an interactive Pi session to review and confirm this update.`, outcome: 'rejected' }
   const plan = inspected.plan
   const transport = plan.effectiveRemote && plan.effectiveRemote !== plan.remote ? `\nTransport: ${plan.effectiveRemote}` : ''
-  const accepted = await options.confirm({ title: 'Update the local TrajViz Obs checkout?', message: `Checkout: ${plan.root}\nBranch: ${plan.branch} → origin/main\nOrigin: ${plan.remote}${transport}\nVersion: ${plan.currentVersion} → ${plan.availableVersion}\nInstalled: ${plan.current.slice(0, 12)}\nReviewed revision: ${plan.available}\n\nFast-forward this shared repository, including other coding-agent adapters.\nReload Pi when idle; other Pi sessions also need /reload.` }, signal)
+  const accepted = await options.confirm({ title: 'Update the local TrajViz Obs checkout?', message: `Checkout: ${plan.root}\nBranch: ${plan.branch} → origin/main\nOrigin: ${plan.remote}${transport}\nVersion: ${plan.currentVersion} → ${plan.availableVersion}\nRevision: ${plan.current.slice(0, 12)} → ${plan.available.slice(0, 12)}\n\nFast-forward this shared repository, including other coding-agent adapters.\nPi reloads when idle. Run /reload in other Pi sessions.` }, signal)
   signal.throwIfAborted()
   if (!accepted) return { text: 'Local Obs update cancelled. No checkout files were changed.', outcome: 'cancelled' }
   return { text: `Applying the reviewed local Obs revision ${plan.available.slice(0, 12)}. Let it finish before exiting Pi.`, applyUpdate: async () => {
@@ -227,7 +227,7 @@ export async function prepareUpdate(ctx: Pick<ExtensionContext, 'cwd' | 'isProje
     if (!/^[a-f0-9]{40,64}$/.test(available)) throw new Error('Unknown remote revision')
   } catch { signal.throwIfAborted(); return { text: `${header}\nAvailable revision: unknown (remote check failed). No update performed.`, outcome: 'error' } }
   const changed = available !== current
-  const text = `${header}\nAvailable revision: ${available.slice(0, 12)}${changed ? ' · update available' : ' · up to date'}. Available version: ${changed ? 'unknown until installed' : version}.`
+  const text = changed ? `${header}\nAvailable revision: ${available.slice(0, 12)} · update available. Available version: unknown until installed.` : `${header} · up to date.`
   if (check || !changed) return { text }
   await clean(root, run, signal)
   signal.throwIfAborted()

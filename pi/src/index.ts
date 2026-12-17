@@ -1,27 +1,36 @@
 import path from 'node:path'
 import { VERSION, getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { Key, isKeyRelease, matchesKey, Text, truncateToWidth, stripTerminalSequences, type Component } from '@earendil-works/pi-tui'
+import { Key, isKeyRelease, isKeyRepeat, matchesKey, Text, truncateToWidth, type Component } from '@earendil-works/pi-tui'
 import { parseArgs, quoteOption, SUBCOMMANDS } from '../../hooks/lib/args.js'
 import { Backend } from './backend.js'
 import { loadOptions } from './config.js'
 import { runCommand, type CommandResult } from './commands.js'
 import { Usage, usageFeature, type Outcome } from './telemetry.js'
 import { PiPromptCapture, registerPromptCapture } from './prompt-capture.js'
-import { FramedComponent, ObsPane, renderOverview, type PaneState } from './ui.js'
+import { FramedComponent, ObsPane, quantity, renderOverview, safeText, type PaneState } from './ui.js'
 import { localUpdateNoticeTarget, prepareUpdate, type UpdateOptions, type UpdateResult } from './update.js'
 import { formatUpdateNotice, UPDATE_NOTICE_INTERVAL_MS, updateNoticesEnabled, type UpdateNotice } from '../../shared/update-notice.js'
 import { checkFileUpdateNotice } from '../../shared/update-notice-store.js'
 
 export type RefreshOutcome = 'success' | 'error' | 'cancelled'
 
-/** Read-only command output. It never enters Pi's conversation or model context. */
+/** Scrollable local output and optional approval. Neither enters Pi's conversation. */
 class ResultPane implements Component {
   private offset = 0
-  constructor(readonly content: () => string, readonly close: () => void, readonly rows: () => number, readonly changed: () => void = () => {}, readonly title = 'TrajViz Obs · ↑↓ scroll · Esc close') {}
+  private visible = false
+  constructor(
+    readonly content: () => string,
+    readonly close: () => void,
+    readonly rows: () => number,
+    readonly changed: () => void = () => {},
+    readonly title = 'TrajViz Obs · ↑↓ scroll · Esc close',
+    readonly approve?: () => void,
+  ) {}
   invalidate(): void {}
   handleInput(data: string): void {
     if (isKeyRelease(data)) return
-    if (matchesKey(data, Key.escape) || data === 'q') this.close()
+    if (matchesKey(data, Key.escape) || matchesKey(data, 'q') || (this.approve && matchesKey(data, 'n'))) this.close()
+    else if (this.approve && this.visible && !isKeyRepeat(data) && (matchesKey(data, Key.enter) || matchesKey(data, 'y'))) this.approve()
     else if (matchesKey(data, Key.up)) this.offset = Math.max(0, this.offset - 1)
     else if (matchesKey(data, Key.down)) this.offset++
     else if (matchesKey(data, Key.pageDown)) this.offset += Math.max(1, this.rows() - 3)
@@ -31,12 +40,10 @@ class ResultPane implements Component {
     this.changed()
   }
   render(width: number): string[] {
-    if (width < 1) return []
-    const safe = stripTerminalSequences(this.content().replace(/(?:\u001b[PX^_]|[\u0090\u0098\u009e\u009f])[\s\S]*?(?:\u001b\\|\u009c|$)/g, ''))
-      .replace(/\r\n?/g, '\n').replace(/\t/g, '  ')
-      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, '')
-    const lines = new Text(safe, 0, 0).render(Math.max(1, width))
     const rows = Math.max(1, Math.floor(this.rows()))
+    this.visible = width > 0 && rows > 1
+    if (width < 1) return []
+    const lines = new Text(safeText(this.content()), 0, 0).render(Math.max(1, width))
     const available = Math.max(1, rows - 2)
     this.offset = Math.min(Math.max(0, lines.length - available), this.offset)
     const title = truncateToWidth(this.title, width, '…')
@@ -95,7 +102,7 @@ export class Controller {
     const snap = this.state.snapshot
     const issueCount = snap && !snap.empty ? snap.counts.issues ?? snap.issues.length : 0
     this.ctx.ui.setStatus('trajviz-obs', this.status && snap && !snap.empty
-      ? `Obs · ${snap.counts.assistant_steps} steps · ${snap.tokens.total === null ? 'tokens —' : `${(snap.tokens.total / 1000).toFixed(1)}k tok`} · ${issueCount} issue${issueCount === 1 ? '' : 's'}${this.state.busy ? ' · working' : ''}` : undefined)
+      ? `Obs · ${quantity(snap.counts.assistant_steps, 'step')} · ${quantity(snap.tokens.total, 'token')} · ${quantity(issueCount, 'issue')}${this.state.busy ? ' · working' : ''}` : undefined)
     this.paneRender?.(); this.progressRender?.()
   }
   /** Only refresh after the user activates Obs, or while a dashboard is open. */
@@ -163,7 +170,8 @@ export class Controller {
         watch: value => this.setWatch(value),
         statusline: value => { if (value !== undefined) this.status = value; this.draw(); return this.status },
         closePane: () => this.dismissPane(), progress,
-        confirm: (title, message, signal) => this.confirm(ctx, { title, message }, signal, true),
+        confirm: ctx.mode === 'tui' || typeof ctx.ui.confirm === 'function'
+          ? (title, message, signal) => this.confirm(ctx, { title, message }, signal, true) : undefined,
         update: (check, signal) => check || direct ? prepareUpdate(ctx, check, signal, {
           ...this.updateOptions(),
           localLoadedAt: this.localLoadedAt,
@@ -202,11 +210,21 @@ export class Controller {
     }
   }
   private async confirm(ctx: ExtensionContext, question: { title: string; message: string }, signal: AbortSignal, resumeProgress = false): Promise<boolean> {
-    // Native dialogs own the viewport. Close the progress overlay before giving
-    // them input, then restore cancellable progress for accepted model work.
+    // Only one component may own the confirmation keys at a time.
     this.closeProgress?.(); this.closeProgress = undefined
     this.progressToken = undefined; this.progressRender = undefined
-    const accepted = await ctx.ui.confirm(question.title, question.message, { signal })
+    signal.throwIfAborted()
+    const accepted = ctx.mode === 'tui' ? await ctx.ui.custom<boolean>((tui, theme, _keys, done) => {
+      const finish = (answer: boolean) => { signal.removeEventListener('abort', cancel); done(answer) }
+      const cancel = () => finish(false)
+      const pane = new ResultPane(() => question.message, cancel, () => Math.max(1, tui.terminal.rows - 2),
+        () => tui.requestRender(), question.title, () => finish(true))
+      if (signal.aborted) cancel()
+      else signal.addEventListener('abort', cancel, { once: true })
+      const label = question.title === 'Apply fix' ? 'Apply fix' : 'Confirm'
+      return new FramedComponent(pane, theme, () => tui.terminal.rows, `Enter/y [${label}] · Esc/n Cancel · ↑↓ Scroll`)
+    }, { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' }, blocked: { kind: 'permission', message: question.title } })
+      : await ctx.ui.confirm(question.title, safeText(question.message), { signal })
     if (accepted && resumeProgress && !this.closed && this.active && !signal.aborted) this.openProgress(ctx)
     return accepted
   }
@@ -230,7 +248,7 @@ export class Controller {
     if (ctx.mode === 'tui') {
       if (result.pane) { this.openPane(ctx); return }
       if (result.snapshot) return
-      if (result.text.split('\n').length <= 4) { ctx.ui.notify(result.text, result.outcome === 'error' ? 'error' : 'info'); return }
+      if (result.text.split('\n').length <= 4) { ctx.ui.notify(safeText(result.text), result.outcome === 'error' ? 'error' : 'info'); return }
       await ctx.ui.custom<void>((tui, theme, _keys, done) => new FramedComponent(
         new ResultPane(() => result.text, () => done(), () => Math.max(1, tui.terminal.rows - 2), () => tui.requestRender()), theme, () => tui.terminal.rows),
         { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' } })
@@ -391,9 +409,13 @@ export default function trajvizObs(pi: ExtensionAPI): void {
       controller = new Controller(new Backend(ctx.cwd, options), ctx, VERSION, () => ({ sourceInfo: sourceInfo(), currentSourceInfo: sourceInfo })); return controller
     }).finally(() => { initializing = undefined })
   }
+  const commands = [...SUBCOMMANDS, 'brief', 'cancel', 'help label', 'enable_telemetry', 'disable_telemetry']
   pi.registerCommand('obs', {
     description: 'TrajViz session diagnostics, live charts and dashboard',
-    getArgumentCompletions: prefix => [...SUBCOMMANDS, 'enable_telemetry', 'disable_telemetry'].filter(name => name.startsWith(prefix)).map(value => ({ value, label: value })),
+    // Pi uses Enter to accept a completion. Hide exact matches so a complete
+    // command needs one submit, separate from any subsequent confirmation.
+    getArgumentCompletions: prefix => commands.includes(prefix) ? null
+      : commands.filter(name => name.startsWith(prefix)).map(value => ({ value, label: value })),
     handler: async (input, ctx) => {
       try { await (await get(ctx)).command(input, ctx) }
       catch (error) { if (ctx.hasUI) ctx.ui.notify(error instanceof Error ? error.message : String(error), 'error') }

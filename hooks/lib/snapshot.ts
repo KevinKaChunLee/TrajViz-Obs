@@ -8,7 +8,7 @@ import type { EngineInterface, PluginOptions } from 'claude-code'
 import type { EmptySnapshot, Snapshot } from '../../types'
 import { BridgeError, runBridge } from './bridge'
 import { valueArgv } from './args'
-import { clip, displayText, fmtInt } from './format'
+import { clip, displayText, fmtInt, fmtTime } from './format'
 import { artifactsDir } from './paths'
 import { lockPublication, publicationGeneration } from './publication'
 import { SETUP_TIMEOUT_MS, ensureEnv, ensureExtra, readEnvState, runtimeReady, type Extra } from './python'
@@ -48,19 +48,17 @@ export function mintId(ids: readonly string[]): string {
   return String(largest + 1)
 }
 
-const two = (n: number): string => String(n).padStart(2, '0')
-
 /**
  * The first line of a card's text: `obs snapshot <id> · HH:MM:SS · <n>
- * assistant steps · window <w>` (`at` in local time; `?` for an unknown
+ * assistant steps · window <w>` (`at` in local time; `—` for an unknown
  * window), with TrajViz's load warnings after it when there are any.
  */
 export function provenanceLine(id: string, snap: Snapshot | EmptySnapshot, at: Date): string {
-  const time = `${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}`
+  const time = fmtTime(at)
   const steps = isEmpty(snap) ? 0 : snap.counts.assistant_steps
   const window = isEmpty(snap) ? null : snap.context.window
   const warnings = isEmpty(snap) ? [] : snap.trajviz.warnings
-  let line = `${PREFIX}${id} · ${time} · ${fmtInt(steps)} assistant steps · window ${window === null ? '?' : fmtInt(window)}`
+  let line = `${PREFIX}${id} · ${time} · ${fmtInt(steps)} assistant steps · window ${fmtInt(window)}`
   if (snap.transcript.capture_session_id !== undefined) line += ` · session ${clip(displayText(snap.transcript.capture_session_id).replace(/\s+/g, ' '), 80)}`
   if (warnings.length) line += ` · warnings: ${warnings.join('; ')}`
   return line

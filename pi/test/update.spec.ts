@@ -187,7 +187,7 @@ describe('Pi plugin update inspection and native management', () => {
     env('PI_OFFLINE', '1'); expect((await prepareUpdate(h.context, true, signal(), h.options)).text).toContain('unknown (Pi offline mode)')
     env('PI_OFFLINE', undefined); h.next(h.current)
     const current = await prepareUpdate(h.context, false, signal(), h.options)
-    expect(current.text).toContain('up to date'); expect(current.text).toContain('Available version: 0.1.0.')
+    expect(current.text).toContain('up to date'); expect(current.text.match(/0\.1\.0/g)).toHaveLength(1)
     expect(current.text).not.toContain('unknown until installed')
     expect(h.state().updates).toBe(0)
   })
@@ -376,7 +376,8 @@ describe('Pi local checkout update review', () => {
     const h = await fixture(), local = await localFixture(h)
     const result = await prepareUpdate(h.context, false, signal(), h.options)
     expect(local.questions).toHaveLength(1)
-    for (const value of [h.root, 'main', 'https://github.com/rshu/TrajViz-Obs.git', NEXT, 'other coding-agent adapters']) expect(local.questions[0]!.message).toContain(value)
+    for (const value of [h.root, 'main', 'https://github.com/rshu/TrajViz-Obs.git', NEXT.slice(0, 12), 'other coding-agent adapters']) expect(local.questions[0]!.message).toContain(value)
+    expect(local.questions[0]!.message).not.toContain(NEXT)
     expect(local.updates).toBe(0); expect(result.applyUpdate).toBeDefined()
     const applied = await result.applyUpdate!()
     expect(local.updates).toBe(1); expect(applied.reload).toBe(true); expect(h.state().updates).toBe(0)
@@ -713,20 +714,23 @@ describe('Pi direct update command lifecycle', () => {
     expect(h.notifications.at(-1)).toContain('cancelled'); expect((await h.controller.execute('help')).text).toContain('/obs')
   })
 
-  test('local confirmation dismisses the progress overlay before the native dialog opens', async () => {
+  test('local confirmation dismisses the progress overlay before the review dialog opens', async () => {
     const h = await controllerFixture(true); let overlayOpen = false, confirmations = 0
     h.context.mode = 'tui'
     Object.assign(h.context.ui, {
       setWidget() {}, setStatus() {},
-      custom: (factory: any) => new Promise(resolve => {
+      custom: (factory: any, options: { blocked?: { kind: string } }) => new Promise(resolve => {
+        expect(overlayOpen).toBe(false)
         overlayOpen = true
-        factory({ terminal: { rows: 24, columns: 80 }, requestRender() {} }, { fg: (_name: string, text: string) => text }, {}, (value: unknown) => { overlayOpen = false; resolve(value) })
+        const view = factory({ terminal: { rows: 24, columns: 80 }, requestRender() {} }, { fg: (_name: string, text: string) => text }, {}, (value: unknown) => { overlayOpen = false; resolve(value) })
+        if (options.blocked?.kind === 'permission') {
+          const message = view.render(80).join('\n')
+          expect(message).toContain(NEXT.slice(0, 12))
+          expect(message).not.toContain(NEXT)
+          confirmations++
+          view.handleInput('n')
+        }
       }),
-      confirm: async (_title: string, message: string, options: { signal: AbortSignal }) => {
-        expect(overlayOpen).toBe(false); expect(options.signal.aborted).toBe(false)
-        expect(message.split('\n').length).toBeLessThan(12); expect(message).toContain(NEXT)
-        confirmations++; return false
-      },
     })
     await h.controller.command('update', h.context)
     expect(confirmations).toBe(1); expect(h.local!.updates).toBe(0); expect(h.lifecycle().closed).toBe(false)

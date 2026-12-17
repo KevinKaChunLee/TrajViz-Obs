@@ -14,6 +14,17 @@ function fixture() {
   return { calls, backend }
 }
 
+test('help lists one supported diagnostic per line and does not offer labeling or auto-fix', async () => {
+  const { backend, calls } = fixture()
+  const help = await runCommand(backend, '', 'help')
+  expect(help).toContain('Start here:')
+  for (const line of help.split('\n')) expect(line.length).toBeLessThanOrEqual(80)
+  for (const sub of ['issues', 'health', 'agents', 'context', 'timeline']) expect(help).toContain(`\n  ${sub} `)
+  expect(help).not.toContain('auto_fix')
+  await expect(runCommand(backend, '', 'help label')).rejects.toThrow('supported DevEco obs commands')
+  expect(calls).toEqual([])
+})
+
 test('prompt request selection forwards one literal view option with pagination and cancellation', async () => {
   const { backend, calls } = fixture()
   const signal = new AbortController().signal

@@ -5,12 +5,9 @@
 // `$` is a function declaration (validate follows `$` into one); the
 // environment is read only through paths.ts, whose env names are literals.
 import type { EngineInterface, PluginOptions } from 'claude-code'
-import { configuredSource, ENV_REVISION, runtimeMatches, VERSION_PROBE } from '../../opencode/src/runtime-version'
+import { configuredSource, ENV_REVISION, PYTHON_CANDIDATES, runtimeMatches, VERSION_PROBE } from '../../opencode/src/runtime-version'
 import { cacheRoot, isWindows } from './paths'
 import { readSession, updateSession } from './state'
-
-/** The interpreters tried on PATH, in order, when no override is set. */
-export const PYTHON_CANDIDATES: readonly string[] = ['python3.13', 'python3.12', 'python3.11', 'python3', 'python']
 
 const MIN_MAJOR = 3
 const MIN_MINOR = 11
@@ -296,9 +293,8 @@ const parseVersion = (text: string): { major: number; minor: number; version: st
 }
 
 /**
- * The first interpreter whose `--version` is 3.11 or newer: the override when
- * non-empty, then `python3.13`, `python3.12`, `python3.11`, `python3`,
- * `python`. `looked`, when given, receives one entry per candidate tried.
+ * Try the override first, then the shared PATH candidates until Python 3.11+
+ * is found. `looked`, when given, records each unsuccessful attempt.
  */
 export async function findPython(
   $: EngineInterface,
@@ -327,8 +323,13 @@ async function runBootstrap($: EngineInterface, argv: readonly string[], options
     if (text.trim()) { last = text; report(text) }
   }
   const child = $.process.spawn({ argv, cwd: await $.session.cwd() })
-  const timer = new AbortController()
-  const expired = $.clock.sleep(BOOTSTRAP_TIMEOUT_MS, { signal: timer.signal }).then(() => { throw new Error('obs setup: installation exceeded 10 minutes; try /obs again.') })
+  // A clock.sleep consumes the hook's own time budget. Schedule a watchdog
+  // while the hook waits on the child's (budget-exempt) stream instead.
+  let expire!: () => void
+  const expired = new Promise<never>((_, reject) => {
+    expire = () => reject(new Error('obs setup: installation exceeded 10 minutes; try /obs again.'))
+  })
+  const timer = $.clock.after(BOOTSTRAP_TIMEOUT_MS, expire)
   let code: number | null = null
   let done = false
   try {
@@ -345,9 +346,11 @@ async function runBootstrap($: EngineInterface, argv: readonly string[], options
       }
     }
   } finally {
-    timer.abort()
+    timer.cancel()
     if (!done) {
-      try { await child.return({ code: null, signal: null }) } catch { /* Preserve the setup failure. */ }
+      // A stuck pull can also delay return(). Request shutdown without
+      // extending the timeout or masking the original failure.
+      void child.return({ code: null, signal: null }).catch(() => {})
     }
   }
   emit(pending)
@@ -380,15 +383,14 @@ async function setupEnvironment($: EngineInterface, options: PluginOptions, extr
 }
 
 /** Reuses a ready immutable interpreter without spawning, otherwise asks the locked worker to build or find one. */
-export async function ensureEnv($: EngineInterface, options: PluginOptions, report: (line: string) => void): Promise<EnvState> {
+export async function ensureEnv($: EngineInterface, options: PluginOptions, report: (line: string) => void, extras: readonly Extra[] = []): Promise<EnvState> {
   const existing = await readEnvState($)
-  if (existing && await runtimeReady($, existing, options)) return pinEnv($, existing)
-  return setupEnvironment($, options, BASE_EXTRAS, report)
+  if (existing && extras.every(extra => existing.extras.includes(extra)) && await runtimeReady($, existing, options)) return pinEnv($, existing)
+  const installed = existing && !needsSetup(existing, options) ? existing.extras : []
+  return setupEnvironment($, options, [...new Set([...BASE_EXTRAS, ...installed, ...extras])], report)
 }
 
 /** Extra installs publish a new generation; running analyses keep their existing interpreter. */
 export async function ensureExtra($: EngineInterface, options: PluginOptions, extra: Extra, report: (line: string) => void): Promise<void> {
-  const existing = await readEnvState($)
-  if (existing && existing.extras.includes(extra) && await runtimeReady($, existing, options)) { await pinEnv($, existing); return }
-  await setupEnvironment($, options, [...BASE_EXTRAS, ...(existing && !needsSetup(existing, options) ? existing.extras : []), extra], report)
+  await ensureEnv($, options, report, [extra])
 }

@@ -144,9 +144,30 @@ describe('shared measured chart data', () => {
       { id: '__user__', label: 'User', segments: [{ start: 0, end: 0 }] },
     ] }
     const model = charts(snapshot, 3)
-    expect(model.agents[0]).toMatchObject({ kind: 'agent', segments: [{ start: 0, end: 5 }], bins: [3, 3, 0] })
+    expect(model.agents[0]).toMatchObject({ segments: [{ start: 0, end: 5 }], bins: [3, 3, 0] })
     expect(model.agents[1]?.bins).toEqual([1, 0, 0])
-    expect(model.agents[2]).toMatchObject({ kind: 'user', bins: [1, 0, 0] })
+    expect(model.agents).toHaveLength(2)
+    expect(model.omittedLanes).toBe(0)
+  })
+
+  test('older snapshots skip user placeholders but keep assistant zeros and unknowns inside compressed lanes', () => {
+    const snapshot = source()
+    snapshot.agents = [{ ...SNAPSHOT.agents[0]!, id: '', label: 'main' }]
+    snapshot.swimlane = { total_steps: 6, lanes: [
+      { id: '', label: 'build', segments: [{ start: 1, end: 4 }] },
+      { id: '__user__', label: 'User', segments: [{ start: 0, end: 0 }, { start: 2, end: 5 }] },
+    ] }
+    snapshot.timeline = [2, 5].map(step => ({ ...SNAPSHOT.timeline[0]!, step, role: 'user' }))
+    const steps = [0, 1, 2, 3, 4, 5]
+    snapshot.series.tokens = { steps, fresh: steps, cache_read: steps, cache_write: steps, output: steps }
+    snapshot.series.durations = { steps, seconds: [null, 0, null, 2, null, null], outliers: [0, 3] }
+    const model = charts(snapshot)
+    expect(model.agents.map(row => row.label)).toEqual(['main'])
+    expect(model.axis).toEqual({ start: 0, end: 5 })
+    expect(model.tokens.bins.map(bin => bin.samples)).toEqual([0, 1, 0, 1, 1, 0])
+    expect(model.durations.bins.map(bin => bin.unknown)).toEqual([0, 0, 0, 0, 1, 0])
+    expect(model.durations.bins[1]?.seconds).toBe(0)
+    expect(charts(snapshot, 1).durations.bins[0]).toMatchObject({ samples: 3, unknown: 1, outliers: [3] })
   })
 
   test('large sparse step ids, lane counts, and segment metadata stay bounded without dense allocation', () => {

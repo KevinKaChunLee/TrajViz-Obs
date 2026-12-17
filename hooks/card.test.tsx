@@ -26,7 +26,7 @@ const json = (doc: unknown): RunAnswer => ({ exitCode: 0, stdout: `${JSON.string
  * `snapshot` answers in order (the last one repeats); the engine's own
  * CommandOutput row is the Text `engine`.
  */
-function host(on: On, snapshots: unknown[], bridge: Record<string, unknown> = {}): { runs: string[]; rows: string[]; calls: string[][]; opens: PaneOpenArgs[] } {
+function host(on: On, snapshots: unknown[], bridge: Record<string, unknown> = {}, noColor = false): { runs: string[]; rows: string[]; calls: string[][]; opens: PaneOpenArgs[] } {
   let n = 0
   const runs: string[] = []
   const rows: string[] = []
@@ -38,7 +38,7 @@ function host(on: On, snapshots: unknown[], bridge: Record<string, unknown> = {}
   on('session.id', () => ({ value: 'abc' }))
   on('session.cwd', () => ({ value: CWD }))
   on('session.usage', () => ({ value: USAGE }))
-  mock.env(on, { HOME, TRAJVIZ_OBS_TELEMETRY: '0' })
+  mock.env(on, { HOME, TRAJVIZ_OBS_TELEMETRY: '0', ...(noColor ? { NO_COLOR: '1' } : {}) })
   mock.clock(on, { now: NOW })
   on('fs.read', (_, e) => (e.path === STATE_PATH ? { value: STATE_JSON } : { deny: `ENOENT: ${e.path}` }))
   on('fs.exists', (_, e) => ({ value: e.path === VENV_PY || e.path === DERIVED }))
@@ -145,7 +145,7 @@ test('card draws from its own snapshot id, not latest', async ($, on) => {
     expect(await ui.find({ key: 'phases' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /Edit loop on hooks\/lib\/state\.ts/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /Compaction at 62%/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /step 231 184\.2s/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /step 231 3m04s/ })).toBeDefined()
     expect((await ui.find({ type: 'Text', text: /skipped sub-agent log/ }))?.props['color']).toBe('warning')
     // The series: Rasters on the terminal only, the markers named on their labels.
     expect(await ui.find({ type: 'Text', text: /outliers at steps 97, 233/ })).toBeDefined()
@@ -319,6 +319,41 @@ test('a current-card Pane action clears a newer saved-session selection before o
   expect(selected.at(-1)).toBeNull()
   expect(latest).toContain(null)
   expect(latest.at(-1)).toMatchObject({ transcript: { path: DERIVED } })
+  await ui.unmount()
+})
+
+test('wide chart titles and plot rows align even with long legends and many outliers', async ($, on) => {
+  host(on, [{ ...SNAPSHOT,
+    series: { ...SNAPSHOT.series, durations: { ...SNAPSHOT.series.durations, outliers: Array.from({ length: 40 }, (_, i) => i + 1) } },
+    tools: { ...SNAPSHOT.tools, by_tool: [{ tool: 'python3', calls: 2, errors: 1 }] },
+  }])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const text = await obs($)
+  for (const columns of [100, 140, 200]) {
+    const ui = await $.ui.mount(row(text, 'terminal', { columns, rows: 42, isFullscreen: true }))
+    const charts = await ui.find({ key: 'charts' })
+    expect(charts?.props).toMatchObject({ columnGap: 2, flexWrap: 'wrap' })
+    const width = Math.floor((columns - 6 - 4) / 3)
+    for (const key of ['tokens', 'durations', 'context']) {
+      expect((await ui.find({ key }))?.props).toMatchObject({ columns: width, rows: 4 })
+    }
+    for (const label of ['tokens per step', 'step seconds', 'context occupancy']) {
+      expect(await ui.find({ type: 'Text', text: label })).toBeDefined()
+      expect(label.length).toBeLessThanOrEqual(width)
+    }
+    expect((await ui.find({ type: 'Text', text: '· 1 err' }))?.props['color']).toBe('error')
+    await ui.unmount()
+  }
+})
+
+test('NO_COLOR draws plain total trends without an RGB legend or raster', async ($, on) => {
+  host(on, [SNAPSHOT], {}, true)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount(row(await obs($), 'terminal', { columns: 140, rows: 42, isFullscreen: true }))
+  expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
+  expect(await ui.find({ type: 'Text', text: 'tokens per step · total' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /■/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'explore → implement → verify' })).toBeDefined()
   await ui.unmount()
 })
 

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
 import time
 from pathlib import Path
@@ -16,7 +17,7 @@ from agent_trajviz import Trajectory
 from .cli import register
 from .compat import EmptySession, protect_run_outputs
 from .errors import BridgeError
-from .fix_comparison import comparison, prompt_attachments, record_baseline, summary
+from .fix_comparison import comparison, prompt_attachments, record_baseline, summary, worktrees_root
 from .issue_guidance import instruction_for, issue_export
 from .native_records import local_command_text, text_content
 from .views_cmd import _artifacts, _load, _session_args, _write_json
@@ -32,8 +33,11 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--current-id", required=True)
     p.add_argument("--issue", type=int)
     p.add_argument("--apply")
-    # The host supplies this only after it has verified the native fork's directory.
-    p.add_argument("--fork-id", help=argparse.SUPPRESS)
+    # Only the native host may finish or release a prepared worktree.
+    p.add_argument("--fork-token", help=argparse.SUPPRESS)
+    completion = p.add_mutually_exclusive_group()
+    completion.add_argument("--fork-id", help=argparse.SUPPRESS)
+    completion.add_argument("--discard-unforked", action="store_true", help=argparse.SUPPRESS)
 
 
 @register("issue_export")
@@ -64,10 +68,22 @@ def export_issues(args: argparse.Namespace) -> dict:
     size = _write_json(path, report)
     count = report["issue_count"]
     note = f" (first {report['steps_shown']} of {report['steps_total']} steps)" if report["truncated"] else ""
-    text = f"Exported {count} dashboard issue(s){note} to {path}"
+    lines = [f"Exported {count} dashboard issue{'' if count == 1 else 's'}{note} to {path}"]
     if observation:
-        text += "\n" + summary(observation)
-    return {"path": str(path), "bytes": size, "issue_count": count, "text": text}
+        lines.append(summary(observation))
+    index = []
+    # Use only the predefined title and step numbers, never diagnostic excerpts.
+    for issue in report["issues"]:
+        steps = issue["related_steps"]
+        first = steps[0] if steps and type(steps[0]) is int and steps[0] >= 0 else None
+        location = f" · step {first}" if first is not None else ""
+        if location and len(steps) > 1:
+            location += f" +{len(steps) - 1}"
+        eligible = issue["has_predefined_instruction"] and not report["truncated"]
+        marker = " [auto-fix]" if eligible else ""
+        lines.append(f"#{issue['id']} {issue['title']}{location}{marker}")
+        index.append({"id": issue["id"], "category": issue["category"], "auto_fix": eligible, "step": first})
+    return {"path": str(path), "bytes": size, "issue_count": count, "index": index, "text": "\n".join(lines)}
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -88,10 +104,8 @@ def _git(cwd: Path, *args: str) -> str:
                           "Check that this is a Git checkout with a commit and Git is available.") from exc
 
 
-def _clean(root: Path) -> None:
-    if _git(root, "status", "--porcelain", "--untracked-files=normal"):
-        raise BridgeError("auto_fix", "Commit or set aside local changes before using auto_fix. "
-                          "Only a clean HEAD can be copied.")
+def _dirty(root: Path) -> bool:
+    return bool(_git(root, "status", "--porcelain", "--untracked-files=normal"))
 
 
 def _check_copy_inputs(root: Path, head: str, name: str) -> None:
@@ -124,14 +138,58 @@ def _verify_tree(root: Path, tree: Path, head: str) -> None:
             or _git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir")
             != _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")):
         raise BridgeError("auto_fix", "The detached worktree no longer matches the preview.")
-    _clean(tree)
+    if _dirty(tree):
+        raise BridgeError("auto_fix", "The detached worktree has local changes.")
+
+
+def _discard_unforked_copy(root: Path, tree: Path, head: str, *, created: bool) -> bool:
+    """Release this attempt's reservation only while its copy is still pristine."""
+    try:
+        if created:
+            _verify_tree(root, tree, head)
+            # Git can remove ignored files even without --force.
+            if _git(tree, "status", "--porcelain", "--ignored", "--untracked-files=all"):
+                return False
+            _git(root, "worktree", "remove", "--", str(tree))
+        tree.parent.rmdir()
+        return True
+    except (BridgeError, OSError):
+        return False
+
+
+def _worktree(root: Path, token: str) -> Path:
+    if not re.fullmatch("[a-f0-9]{24}", token):
+        raise BridgeError("auto_fix", "Invalid worktree approval.")
+    tree = worktrees_root() / f"obs-{token}" / root.name
+    if tree.is_relative_to(root) or tree.resolve() != tree:
+        raise BridgeError("auto_fix", "The worktree must be outside the source repository and free of symlinks.")
+    return tree
+
+
+def _pending_fork(args: argparse.Namespace, root: Path, tree: Path, head: str, nonce: str) -> Path:
+    """Unlinking this marker claims one attempt, even if a retry reuses the same preview and path."""
+    gitfile = (tree / ".git").lstat()
+    attempt = [nonce, args.host, args.current_id, str(root), head, gitfile.st_dev, gitfile.st_ino, gitfile.st_mtime_ns]
+    digest = hashlib.sha256(json.dumps(attempt).encode()).hexdigest()
+    return tree.parent / f".obs-pending-{digest}"
+
+
+def _release_pending_fork(args: argparse.Namespace) -> bool:
+    # The capture, source checkout or approval may have changed during a failed fork.
+    # Only the original pending copy is eligible. No user-supplied path is accepted.
+    root = Path(_git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve()
+    tree = _worktree(root, args.apply)
+    head = _git(tree, "rev-parse", "--verify", "HEAD")
+    try:
+        _pending_fork(args, root, tree, head, args.fork_token).unlink()
+    except OSError as exc:
+        raise BridgeError("auto_fix", f"Cannot verify the pending fork. Inspect {tree}.") from exc
+    return _discard_unforked_copy(root, tree, head, created=True)
 
 
 def _apply(tree: Path, directory: Path, name: str, previous: bytes, line: str, fork_id: str,
            args: argparse.Namespace) -> dict:
     path = tree / name
-    if not fork_id or fork_id == args.current_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", fork_id):
-        raise BridgeError("auto_fix", "Could not verify a distinct forked session.")
     if _contents(path) != previous:
         raise BridgeError("auto_fix", f"{name} changed since the preview.")
     # Never follow a symlink, touch another inode or replace any existing text.
@@ -194,9 +252,13 @@ def _approval(plan: list, supplied: str | None) -> str:
 
 @register("auto_fix")
 def auto_fix(args: argparse.Namespace) -> dict:
-    if args.kind != "current" or args.session_id is not None or not args.current_id or (
-            args.fork_id is not None and (not args.apply or args.host == "claude")):
+    if args.kind != "current" or args.session_id is not None or not args.current_id:
         raise BridgeError("auto_fix", "Auto-fix requires the current native session.")
+    completing = args.fork_id is not None or args.discard_unforked
+    if completing != (args.fork_token is not None) or (completing and (not args.apply or args.host == "claude")):
+        raise BridgeError("auto_fix", "Expected a pending native fork and its approval.")
+    if args.discard_unforked:
+        return {"discarded": _release_pending_fork(args)}
     try:
         # Claude reads the live transcript again after checkout. Pin its revision before loading.
         transcript = Path(args.transcript)
@@ -219,10 +281,16 @@ def auto_fix(args: argparse.Namespace) -> dict:
         return {"text": "No safe automatic change for these findings. Review /obs issue_export for manual steps."}
     root = Path(_git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve()
     head = _git(root, "rev-parse", "--verify", "HEAD")
-    _clean(root)
+    dirty = _dirty(root)
+    if dirty and args.apply is not None:
+        raise BridgeError("auto_fix", "Commit or set aside local changes before applying a fix. "
+                          "Then run /obs auto_fix again to review a fresh preview.")
     name = "CLAUDE.md" if args.host == "claude" else "AGENTS.md"
-    _check_copy_inputs(root, head, name)
-    previous = _contents(root / name)
+    # A dirty preview describes a suggestion only. Don't inspect or copy any
+    # uncommitted instruction file, or issue an approval that could outlive it.
+    if not dirty:
+        _check_copy_inputs(root, head, name)
+    previous = b"" if dirty else _contents(root / name)
     for issue in eligible:
         line = f"- {instruction_for(issue['category'])}"
         if line.encode() not in previous:
@@ -230,27 +298,34 @@ def auto_fix(args: argparse.Namespace) -> dict:
     else:
         return {"text": f"The suggested instructions are already in {name}."}
 
-    # Bind approval to the host, session, diagnosis, Git state and exact proposed text.
-    plan = [args.host, args.current_id, str(root), str(Path.cwd()), head, issue, name, line,
+    preview = (f"Preview · #{issue['id']} {issue['title']}\nSource: {Path.cwd()} ({head[:10]})\n"
+               f"Fork the current session locally. Append one line to {name} in a detached copy:\n{line}\n"
+               "No model calls, source edits, commits or merges.")
+    if dirty:
+        return {"text": preview + "\nRead-only preview. Commit or set aside local changes before applying. "
+                "Then run /obs auto_fix again to review the clean checkout.",
+                "issue": issue["id"], "dirty": True}
+
+    # Include the destination so approvals cannot be replayed after a worktree layout change.
+    plan = [args.host, args.current_id, str(root), str(Path.cwd()), str(worktrees_root()), head, issue, name, line,
             hashlib.sha256(previous).hexdigest(), _history_digest(run)]
     token = _approval(plan, args.apply)
-    tree = Path.home().resolve() / ".codex" / "worktrees" / f"obs-{token}" / root.name
-    if tree.is_relative_to(root) or tree.resolve() != tree:
-        raise BridgeError("auto_fix", "The worktree must be outside the source repository and free of symlinks.")
+    tree = _worktree(root, token)
     if args.apply is None:
-        return {"text": f"Preview · #{issue['id']} {issue['title']}\nSource: {Path.cwd()} ({head[:10]})\n"
-                        f"Fork the current session locally. Append one line to {name} in a detached copy:\n{line}\n"
-                        "No model calls, source edits, commits or merges. To approve within 15 minutes, run\n"
+        return {"text": f"{preview}\nTo approve within 15 minutes, run\n"
                         f"/obs auto_fix --issue {issue['id']} --apply {token}",
-                "token": token, "issue": issue["id"]}
+                "preview": preview, "token": token, "issue": issue["id"]}
     if args.fork_id is None:
         try:
             tree.parent.mkdir(mode=0o700, parents=True, exist_ok=False)
         except FileExistsError as exc:
             raise BridgeError("auto_fix", f"This preview already has a worktree. Inspect {tree}.") from exc
+    created = False
+    fork_id = args.fork_id
     try:
-        if args.fork_id is None:
+        if fork_id is None:
             _git(root, "worktree", "add", "--detach", "--", str(tree), head)
+            created = True
         _verify_tree(root, tree, head)
         if _contents(tree / name) != previous:
             raise BridgeError("auto_fix", f"The copied {name} does not match the preview.")
@@ -260,10 +335,15 @@ def auto_fix(args: argparse.Namespace) -> dict:
         if args.host == "claude":
             from .claude_fork import fork_session
             fork_id = fork_session(transcript, args.current_id, directory, expected=revision)
-        elif args.fork_id is None:
-            return {"directory": str(directory), "worktree": str(tree), "needs_fork": True}
-        else:
-            fork_id = args.fork_id
+        elif fork_id is None:
+            nonce = secrets.token_hex(16)
+            _pending_fork(args, root, tree, head, nonce).touch(mode=0o600, exist_ok=False)
+            return {"directory": str(directory), "worktree": str(tree), "needs_fork": True,
+                    "fork_token": nonce}
+        if not fork_id or fork_id == args.current_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", fork_id):
+            raise BridgeError("auto_fix", "Could not verify a distinct forked session.")
+        if args.host != "claude":
+            _pending_fork(args, root, tree, head, args.fork_token).unlink()
         result = _apply(tree, directory, name, previous, line, fork_id, args)
         try:
             note = record_baseline(run, issue, fork_id, tree)
@@ -273,4 +353,6 @@ def auto_fix(args: argparse.Namespace) -> dict:
         result["text"] += "\n" + note
         return result
     except (BridgeError, OSError) as exc:
+        if fork_id is None and _discard_unforked_copy(root, tree, head, created=created):
+            raise BridgeError("auto_fix", f"{exc} No copy was kept. Run /obs auto_fix to retry.") from exc
         raise BridgeError("auto_fix", f"{exc} Inspect the isolated worktree at {tree}.") from exc

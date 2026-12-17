@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
-import { DEFAULT_SOURCE, ENV_REVISION, runtimeMatches, VERSION_PROBE } from './runtime-version.js'
+import { DEFAULT_SOURCE, ENV_REVISION, PYTHON_CANDIDATES, runtimeMatches, VERSION_PROBE } from './runtime-version.js'
 
 export type Options = {
   python?: string; trajvizSource?: string; cacheRoot?: string; serverUrl?: string; serverPasswordEnv?: string
@@ -13,6 +13,17 @@ export type Options = {
   openBrowser?: boolean; watch?: boolean; statusline?: boolean; dashboardPort?: number
 }
 type Environment = { python: string; source: string; trajviz: string; revision: number; extras: string[]; pythonOption?: string; sourceCwd?: string }
+/** Desktop launchers can omit user-local Python and uv. Keep the host's PATH first. */
+function runtimeEnv(): NodeJS.ProcessEnv {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return process.env
+  const dirs = (process.env.PATH || '/usr/bin:/bin').split(path.delimiter)
+  const home = homedir()
+  if (path.isAbsolute(home) && !home.includes(path.delimiter)) dirs.push(path.join(home, '.local/bin'))
+  if (process.platform === 'darwin') dirs.push('/opt/homebrew/bin')
+  dirs.push('/usr/local/bin')
+  return { ...process.env, PATH: [...new Set(dirs)].join(path.delimiter) }
+}
+
 /** Installer progress is captured, so a failed setup must carry its useful cause. */
 function setupFailure(message: string, stderr: string): string {
   const clean = stderr
@@ -68,7 +79,7 @@ export class Runtime {
   spawn(argv: readonly string[]): ChildProcessWithoutNullStreams {
     if (this.closed) throw new Error('The obs plugin is unloading.')
     if (!argv[0]) throw new Error('Missing executable')
-    const child = spawn(argv[0], argv.slice(1), { cwd: this.cwd, env: process.env, detached: process.platform !== 'win32', windowsHide: true, stdio: 'pipe' })
+    const child = spawn(argv[0], argv.slice(1), { cwd: this.cwd, env: runtimeEnv(), detached: process.platform !== 'win32', windowsHide: true, stdio: 'pipe' })
     this.children.add(child)
     child.once('close', () => this.children.delete(child))
     return child
@@ -149,9 +160,11 @@ export class Runtime {
         try { await this.execute(['uv', '--version'], signal, 10_000, 65536, true); host = ['uv', 'run', '--no-project', '--python', '>=3.11', '--', 'python', '-I'] } catch { signal?.throwIfAborted() }
       }
       if (!host) {
-        for (const candidate of this.options.python ? [this.options.python] : ['python3.13', 'python3.12', 'python3.11', 'python3', 'python']) {
+        for (const candidate of this.options.python ? [this.options.python] : PYTHON_CANDIDATES) {
           try {
-            await this.execute([candidate, '-c', 'import json,sys; print(json.dumps({"ok": sys.version_info >= (3,11)}))'], signal, 10_000, 65536).then(v => { if (!(v as {ok:boolean}).ok) throw new Error('Old Python') })
+            const probe = await this.execute<{ ok: boolean }>(
+              [candidate, '-I', '-c', 'import json,sys; print(json.dumps({"ok": sys.version_info >= (3,11)}))'], signal, 10_000, 65536)
+            if (!probe.ok) continue
             host = [candidate, '-I']; break
           } catch { signal?.throwIfAborted() }
         }
@@ -176,7 +189,7 @@ export class Runtime {
     if (this.environment) return this.environment.python
     const configured = this.options.python && findExecutable(this.options.python, this.cwd)
     if (configured) return configured
-    for (const name of ['python3.14', 'python3.13', 'python3.12', 'python3.11', 'python3', 'python']) {
+    for (const name of PYTHON_CANDIDATES) {
       const interpreter = findExecutable(name, homedir())
       if (interpreter) return interpreter
     }
@@ -187,7 +200,7 @@ export class Runtime {
 /** Resolve interpreters on Node and Bun without invoking a shell. */
 function findExecutable(name: string, cwd: string): string | undefined {
   const suffixes = process.platform === 'win32' ? ['', ...(process.env.PATHEXT ?? '.EXE;.CMD').split(';')] : ['']
-  const candidates = name.includes('/') || name.includes('\\') ? [path.resolve(cwd, name)] : (process.env.PATH ?? '').split(path.delimiter).filter(Boolean).map(dir => path.resolve(cwd, dir, name))
+  const candidates = name.includes('/') || name.includes('\\') ? [path.resolve(cwd, name)] : (runtimeEnv().PATH ?? '').split(path.delimiter).filter(Boolean).map(dir => path.resolve(cwd, dir, name))
   for (const candidate of candidates) for (const suffix of suffixes) {
     const file = candidate + suffix
     try { accessSync(file, constants.X_OK); return file } catch { /* Try the next interpreter. */ }

@@ -1,8 +1,18 @@
 /** Presentation-only facts shared by the terminal and Desktop renderers. */
 import type { Agent, EmptySnapshot, HealthRow, Snapshot } from './types.js'
-import { safeText } from './tui-model.js'
+import { metricName, safeText } from './tui-model.js'
 
 export type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'agent'
+export function comparisonTone(status: string | undefined): Tone {
+  switch (status) {
+    case 'improved': return 'success'
+    case 'regressed': return 'danger'
+    case 'pending': return 'info'
+    case 'inconclusive': return 'warning'
+    default: return 'neutral'
+  }
+}
+
 export type Fragment = { text: string; tone?: Tone; emphasis?: 'key' | 'value' }
 const measured = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 const name = (value: string) => value.toLowerCase().replace(/[\s_]/g, '')
@@ -34,7 +44,7 @@ export function failureTone(failed: number | null | undefined, unknown = 0, call
 }
 
 export function healthRowTone(snapshot: Snapshot, row: HealthRow): Tone {
-  if (!row.label || ['n/a', 'unknown', 'unavailable', '—'].includes(row.label.toLowerCase())) return 'neutral'
+  if (!row.label || ['', 'n/a', 'unknown', 'unavailable', '—', '?'].includes(row.label.trim().toLowerCase())) return 'neutral'
   const metric = name(row.metric)
   if (metric === 'toolsuccess' || metric === 'errors') {
     const outcome = failureTone(snapshot.tools.failed, snapshot.tools.unknown, snapshot.tools.calls)
@@ -43,6 +53,12 @@ export function healthRowTone(snapshot: Snapshot, row: HealthRow): Tone {
   if (metric === 'cacheefficiency' && (!measured(snapshot.tokens.input) || !measured(snapshot.tokens.cache_read) || !measured(snapshot.tokens.cache_write) || snapshot.tokens.input + snapshot.tokens.cache_read + snapshot.tokens.cache_write === 0)) return 'neutral'
   if (metric === 'throughput' && !measured(snapshot.timing.output_tokens_per_sec)) return 'neutral'
   return healthTone(row.status)
+}
+
+/** Some metrics carry a placeholder verdict even when there was no evidence. */
+export function healthRowLabel(snapshot: Snapshot, row: HealthRow): string {
+  return healthRowTone(snapshot, row) === 'neutral' && healthTone(row.status) !== 'neutral'
+    ? 'Unavailable' : healthStatusLabel(row.status)
 }
 
 export function metricTone(snapshot: Snapshot, label: string): Tone {
@@ -104,7 +120,10 @@ export function resultFragments(input: string, snapshot?: Snapshot | EmptySnapsh
       if (line === 'Issues:') inIssues = true
       else if (['Health:', 'Context:', 'Bottlenecks:', 'Hints:', 'Warnings:'].some(key => line.startsWith(key))) inIssues = false
       for (const key of ['Health:', 'Context:', 'Issues:', 'Bottlenecks:']) if (line.startsWith(key)) mark(key, 'info', 'key')
-      if (line.startsWith('Health:')) for (const row of facts.health) mark(`${safeText(row.metric)} ${row.status}`, healthRowTone(facts, row), 'value')
+      if (line.startsWith('Health:')) for (const row of facts.health) {
+        const label = metricName(row.metric)
+        mark(`${line.includes(label) ? label : safeText(row.metric)} ${row.status}`, healthRowTone(facts, row), 'value')
+      }
       if (line.startsWith(`${facts.counts.assistant_steps.toLocaleString('en-US')} assistant step`)) mark(line, 'info', 'value')
       if (line.startsWith('Context:')) {
         const occupancy = line.slice('Context:'.length).match(/^\s*(\S+)/)?.[1]
