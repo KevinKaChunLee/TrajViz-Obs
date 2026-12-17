@@ -9,7 +9,7 @@ import { Obs, type CommandResult, type UsageInteraction } from './rpc.js'
 import { analyzeSelection, parseArgs, passArgs, quoteOption } from './shared/args.js'
 import { isSessionlessCommand, needsSessionSource, validateArguments } from './command-args.js'
 import { usageFeature } from './usage-features.js'
-import { TABS, commandText, compact as compactNumber, duration, errorMessage as errorText, failures, metrics, safeText, sections, statusText, type Section } from './tui-model.js'
+import { TABS, commandText, duration, errorMessage as errorText, failures, metrics, quantity, safeText, sections, statusText, type Section } from './tui-model.js'
 import { agentFailureTone, healthRowTone, healthStatusLabel, metricTone, resultFragments, type Tone } from './presentation.js'
 import { TerminalCharts, TerminalText, terminalPalette } from './tui-charts.js'
 import { updatePlugin } from './update.js'
@@ -513,7 +513,7 @@ export function setup(context: Plugin.Context): () => void {
           <For each={props.snapshot?.agents??[]} fallback={<Text>No agent activity recorded.</Text>}>{agent=><box flexDirection="column" flexShrink={0}>
             <Text tone="agent">{`${agent.label}${agent.type?` (${agent.type})`:''}`}</Text>
             <Show when={typeof agent.spawned_by_step==='number' && Number.isSafeInteger(agent.spawned_by_step) && agent.spawned_by_step>=0}><Text tone="info">{`Spawned at step #${agent.spawned_by_step}`}</Text></Show>
-            <Text>{`${agent.steps} steps · ${compactNumber(agent.tokens)} tokens · ${agent.tool_calls} tools · ${duration(agent.duration_s)}`}</Text>
+            <Text>{`${quantity(agent.steps, 'step')} · ${quantity(agent.tokens, 'token')} · ${quantity(agent.tool_calls, 'tool')} · ${duration(agent.duration_s)}`}</Text>
             <Text tone={agentFailureTone(agent)}>{failures(agent.unknown_outcomes?agent.observed_errors??agent.errors:agent.errors,agent.unknown_outcomes)}</Text>
             <Show when={agent.description}><Text muted>{agent.description!}</Text></Show>
           </box>}</For>
@@ -586,9 +586,9 @@ export function setup(context: Plugin.Context): () => void {
           </box>
         </Show>
         <Show when={known() && [1,4,5].includes(state.tab)}><TerminalCharts snapshot={known()!} width={props.panel.width-4} palette={palette()} mode={state.tab===1?'tools':state.tab===4?'agents':'context'} compact={compact()}/></Show>
-        <For each={sections(snapshot(), state.tab, props.panel.width - 4)}>{section => <DiagnosticSection section={section} snapshot={known()} width={props.panel.width-4} compact={compact()}/>}</For>
+        <For each={sections(snapshot(), state.tab, props.panel.width - 4, 'terminal')}>{section => <DiagnosticSection section={section} snapshot={known()} width={props.panel.width-4} compact={compact()}/>}</For>
       </scrollbox>
-      <Text muted>{snapshot() && !snapshot()!.empty ? `Updated ${localTime((snapshot() as Snapshot).generated_at)} · ${(snapshot() as Snapshot).counts.assistant_steps} steps · watch ${settings.watch ? 'on' : 'off'} · ↑↓ scroll` : 'Dashboard provides the full interactive workflow.'}</Text>
+      <Text muted>{snapshot() && !snapshot()!.empty ? `Updated ${localTime((snapshot() as Snapshot).generated_at)} · ${quantity((snapshot() as Snapshot).counts.assistant_steps, 'step')} · watch ${settings.watch ? 'on' : 'off'} · ↑↓ scroll` : 'Dashboard provides the full interactive workflow.'}</Text>
     </box>
   }
 

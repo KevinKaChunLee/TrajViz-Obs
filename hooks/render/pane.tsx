@@ -14,6 +14,7 @@ import { clip, failureSummary, fmtCompact, fmtInt, fmtPct, qualitySummary, unava
 import { isEmpty } from '../lib/snapshot'
 import { toggleWatch, writePaneTab } from '../lib/state'
 import { reportTelemetry, telemetryConsentAtStart, type OutcomeTracker } from '../lib/telemetry'
+import { patternSections } from './patterns'
 import {
   ContextBlock,
   DataQualityNote,
@@ -68,26 +69,8 @@ export type PaneExtras = {
 /** How many issues the overview tab lists; the Issues tab lists them all. */
 const OVERVIEW_ISSUES = 3
 
-/** How many rows a pattern's table shows (each list holds at most 8). */
-const PATTERN_ROWS = 8
-
 /** Rows a table of agents or timeline steps shows before counting the rest. */
 const TABLE_ROWS = 20
-
-/** The pattern lists in drawing order, each with its heading. */
-const PATTERN_SECTIONS: readonly { key: keyof Snapshot['patterns']; title: string }[] = [
-  { key: 'tool_sequences', title: 'tool sequences' },
-  { key: 'failure_patterns', title: 'failure patterns' },
-  { key: 'error_clusters', title: 'error clusters' },
-  { key: 'failure_chains', title: 'failure chains' },
-  { key: 'fruitless_streaks', title: 'fruitless streaks' },
-  { key: 'tool_selection', title: 'tool selection' },
-  { key: 'edit_thrash', title: 'edit thrash' },
-  { key: 'repeated_searches', title: 'repeated searches' },
-  { key: 'phase_regressions', title: 'phase regressions' },
-  { key: 'premature_compactions', title: 'premature compactions' },
-  { key: 'hotspots', title: 'hotspots' },
-]
 
 const AGENT_COLUMNS = ['label', 'type', 'steps', 'tokens', 'tool_calls', 'errors', 'duration_s', 'cache_pct'] as const
 const TIMELINE_COLUMNS = ['step', 'role', 'category', 'agent', 'tool_calls', 'errors', 'duration_s', 'tokens', 'preview'] as const
@@ -147,9 +130,6 @@ function timeOf(iso: string): string {
   if (Number.isNaN(at.getTime())) return '?'
   return `${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}`
 }
-
-/** A table's columns: the first row's keys. */
-const keysOf = (rows: Record<string, unknown>[]): string[] => Object.keys(rows[0] ?? {})
 
 // --- tab bodies -------------------------------------------------------------
 
@@ -236,26 +216,19 @@ function issuesBody({ els, snap }: Body): RenderElement {
   )
 }
 
-/** Pattern views can be lists or named groups (clusters, chains, hotspots). */
-export function patternRows(data: Snapshot['patterns'][keyof Snapshot['patterns']]): Record<string, unknown>[] {
-  if (Array.isArray(data)) return data
-  return Object.entries(data).flatMap(([group, value]) =>
-    Array.isArray(value) ? value.map(row => ({ group, ...row })) : [],
-  )
-}
-
-/** Tab 4: one table per non-empty pattern view, TrajViz's rows as given. */
-function patternsBody({ els, snap, columns }: Body): RenderElement {
+/** Tab 4: curated pattern summaries that wrap in a narrow dock. */
+function patternsBody({ els, snap }: Body): RenderElement {
   const { Box, Text } = els
-  const sections = PATTERN_SECTIONS.map(s => ({ ...s, rows: patternRows(snap.patterns[s.key]) })).filter(s => s.rows.length > 0)
-  const missing = PATTERN_SECTIONS.filter(section => unavailableView(snap, section.key))
+  const patterns = patternSections(snap.patterns)
+  const sections = patterns.filter(section => section.lines.length > 0)
+  const missing = patterns.filter(section => unavailableView(snap, section.key))
   if (sections.length === 0) return <Text dimColor>{missing.length ? 'Patterns unavailable: required evidence was not recorded. /obs view data_quality' : 'No patterns found.'}</Text>
   return (
     <Box flexDirection="column" gap={1}>
       {sections.map(s => (
         <Box flexDirection="column">
-          <Text weight="semibold">{s.title.replace(/^./, c => c.toUpperCase())}</Text>
-          {MdTable({ els, rows: s.rows, columns: keysOf(s.rows), limit: PATTERN_ROWS, width: columns })}
+          <Text weight="semibold">{s.title}</Text>
+          {s.lines.map(line => <Text wrap="wrap">{line}</Text>)}
         </Box>
       ))}
       {missing.length ? <Text dimColor wrap="wrap">{`Unavailable: ${missing.map(section => section.title).join(', ')}. /obs view data_quality`}</Text> : null}

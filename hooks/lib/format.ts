@@ -10,6 +10,14 @@ export function fmtInt(n: number | null | undefined): string {
   return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }
 
+/** A short step list for issue and pattern rows. */
+export function stepsText(steps: (number | null)[]): string {
+  if (steps.length === 0) return ''
+  const shown = steps.slice(0, 6).map(fmtInt).join(', ')
+  const more = steps.length - 6
+  return `${steps.length === 1 ? 'step' : 'steps'} ${shown}${more > 0 ? ` +${more}` : ''}`
+}
+
 /** A count in at most four characters: `999`, `1.2k`, `12k`, `3.4M`, `2.5G`; `?` when not finite. */
 export function fmtCompact(n: number | null | undefined): string {
   if (typeof n !== 'number' || !Number.isFinite(n)) return UNKNOWN

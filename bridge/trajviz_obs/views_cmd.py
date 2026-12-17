@@ -279,7 +279,8 @@ def view_payload(run: Trajectory, view_id: str, options: dict, *, limit: int, of
         inline = {"series": _fit(lambda n: _bars(rows, *_BARS[view_id], limit=n, offset=offset), len(rows),
                                  unit="row", **paging)}
     else:
-        inline = {"table": _fit(lambda n: render_table(rows, limit=n, offset=offset), len(rows), unit="row", **paging)}
+        inline = {"table": _fit(lambda n: render_table(rows, view_id=view_id, limit=n, offset=offset),
+                                len(rows), unit="row", **paging)}
     availability = dict(view.availability) if view.availability is not None else None
     status = (availability or {}).get("status")
     notice = ("Evidence unavailable; an empty view does not mean no activity." if status == "unavailable" else

@@ -61,9 +61,12 @@ test('native charts preserve gaps, zeroes, colors and cell bounds across termina
       expect(item.frame.replace(/\s/g,'').match(/Latestphase:verifyfix/g)).toHaveLength(1)
       if(item.mode==='color')expect(item.colors).toContain('0,0,255,255')
     }
-    if(item.chart==='tools')expect(item.frame.replace(/\s/g,'')).toContain('1calls')
+    if(item.chart==='tools')expect(item.frame.replace(/\s/g,'')).toContain('1call·')
     if(item.chart!=='overview')expect(item.frame).not.toContain('Latest phase:')
-    if(item.chart==='agents')expect(item.frame.replace(/\s/g,'')).toContain('work-stepactivity')
+    if(item.chart==='agents'){
+      expect(item.frame.replace(/\s/g,'')).toContain('work-stepactivity')
+      expect(item.frame.replace(/\s/g,'').split('/obsviewagent_swimlane')).toHaveLength(2)
+    }
     if(item.mode==='dumb')expect(item.frame).not.toMatch(/[█▁▂▃▄▅▆▇━]/)
   }
 })

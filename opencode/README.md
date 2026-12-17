@@ -68,9 +68,13 @@ In `~/.config/opencode/opencode.json` or your existing `opencode.jsonc`, add thi
 2. Complete a task. Type `/obs` or `/obs overview` for metrics up to the start of this command. If Enter selects the command in the picker, press Enter again to send it.
 3. Run `/obs dashboard` and open the localhost link for charts, step details, and Prompt Evolution. Run `/obs dashboard stop` to close the server for that session.
 
-**Desktop 1.x uses chat.** The plugin computes the result locally and gives your selected model a short summary, status, or localhost link to display. Each command adds a turn to the session and may incur model charges. Later snapshots include these turns. Run `/obs issue_export` to save `issues.json` in the session folder. Chat receives only a status message. Use the terminal for model-free diagnostics, custom export paths, the live sidebar and updates.
+**Desktop 1.x uses chat.** Each command adds a turn and may incur model charges. Obs computes results locally and sends a short response through your selected model. Later snapshots include these turns.
 
-`/obs help` lists Desktop commands. `/obs telemetry` shows the local setting. Use `/obs disable_telemetry` or `/obs enable_telemetry` to change it. The first diagnostic prepares the private runtime and requires network access.
+- `/obs` shows health, tool failures and up to three issue categories with affected steps.
+- `/obs issue_export` saves `issues.json` locally and shows its location under `~/.cache` or `$XDG_CACHE_HOME`. The export contents stay on your machine.
+- `/obs telemetry` shows the current setting, queued events and delivery status. Use `/obs disable_telemetry` or `/obs enable_telemetry` to change the setting.
+
+Run `/obs help` for all Desktop commands. Use the terminal for model-free diagnostics, custom export paths, the live sidebar and updates. The first diagnostic prepares the private runtime and requires network access.
 
 ### OpenCode 2 terminal and Desktop
 

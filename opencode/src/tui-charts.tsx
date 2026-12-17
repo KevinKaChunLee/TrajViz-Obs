@@ -2,7 +2,7 @@ import { For, Show, createMemo } from 'solid-js'
 import type { ResolvedTheme } from '@opencode/theme/tui'
 import type { RGBA } from '@opentui/core'
 import { charts, type TokenBin } from './charts.js'
-import { compact, duration, latestPhaseLabel, safeText } from './tui-model.js'
+import { compact, duration, latestPhaseLabel, percent, quantity, safeText } from './tui-model.js'
 import type { Fragment, Tone } from './presentation.js'
 import type { Snapshot } from './types.js'
 
@@ -126,7 +126,7 @@ export function TerminalCharts(props: { snapshot: Snapshot; width: number; palet
     <Show when={model().durations.bins.some(bin=>bin.outlier)}>{text(`Outlier steps: ${model().durations.bins.flatMap(bin=>bin.outliers).join(', ')}`)}</Show>
   </box>
   const Context = () => <box flexDirection="column" flexShrink={0}>
-    {text(`Context occupancy · peak per bin ${model().context.max===null?'unknown':`${model().context.max!.toFixed(1)}%`}`, 'info')}
+    {text(`Context occupancy · peak per bin ${model().context.max===null?'unknown':percent(model().context.max)}`, 'info')}
     <Row label="% window" cells={model().context.bins.map(bin=>({text:!bin.samples?' ':bin.max===null?'?':level(bin.max,model().context.max,props.palette.ascii),color:props.palette.tone(bin.max===null?'neutral':'info')}))} />
     <Row label="C / ?" cells={model().context.bins.map(bin=>({text:bin.compactions.length?bin.unknown?'*':'C':bin.unknown?'?':' ',color:props.palette.tone(bin.compactions.length?'agent':'neutral')}))} />
     {text('C compaction · ? incomplete · * both')}
@@ -148,7 +148,7 @@ export function TerminalCharts(props: { snapshot: Snapshot; width: number; palet
         return {text:state==='neutral'?'?':props.palette.ascii?state==='danger'?'x':'#':'█',color:props.palette.tone(state)}
       })
       return <box flexDirection="column" flexShrink={0}><Row label={tool.name} cells={cells}/><TerminalText palette={props.palette} fragments={[
-        {text:`${compact(tool.calls)} calls · `},
+        {text:`${quantity(tool.calls, 'call')} · `},
         {text:`${compact(tool.errors)} failed`,tone:tool.errors!==null && tool.errors>0?'danger':'neutral'},
         {text:` · ${compact(tool.unknown)} unknown`},
       ]}/></box>
@@ -159,7 +159,7 @@ export function TerminalCharts(props: { snapshot: Snapshot; width: number; palet
     {text('Agent work-step activity', 'info')}
     <For each={model().agents} fallback={text('No recorded activity lanes.')} >{(lane,index)=><Row label={lane.label} cells={lane.bins.map(value=>({text:value>0?props.palette.ascii?'#':'━':' ',color:props.palette.category(index())}))}/>}</For>
     {text('Active work steps; blank means no recorded activity.')}
-    <Show when={model().omittedLanes}>{text(`${model().omittedLanes} more lanes · /obs view agent_swimlane`)}</Show>
+    {text(`${model().omittedLanes ? quantity(model().omittedLanes, 'more lane') + ' · ' : ''}/obs view agent_swimlane`)}
   </box>
   return <box id={`obs-charts-${props.mode}`} flexDirection="column" gap={1} flexShrink={0}>
     <Show when={props.mode!=='tools'}>{axis()}</Show>

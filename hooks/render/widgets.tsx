@@ -8,7 +8,7 @@
 // on the Text beside it.
 import type { ElementTable, RenderElement, RenderSurface, ThemeKey } from 'claude-code'
 import type { HealthRow, Issue, Phase, Segment, Snapshot, Tokens, ToolRow } from '../../types'
-import { clip, failureSummary, fmtCompact, fmtInt, fmtPct, fmtSecs, qualitySummary, sumMeasured } from '../lib/format'
+import { clip, failureSummary, fmtCompact, fmtInt, fmtPct, fmtSecs, qualitySummary, stepsText, sumMeasured } from '../lib/format'
 import { bar, sparkline } from '../lib/sparkline'
 import { sparklineRaster, stackedRaster, swimlaneRaster } from '../lib/raster'
 
@@ -562,17 +562,6 @@ export function Swimlane({ els, surface, lanes, total, columns }: { els: Els; su
 }
 
 // --- issues and warnings ----------------------------------------------------
-
-/** How many step numbers an issue line lists before `+n`. */
-const STEPS_SHOWN = 6
-
-/** `steps 140, 142, 144 +3`, or '' with none. */
-function stepsText(steps: number[]): string {
-  if (steps.length === 0) return ''
-  const shown = steps.slice(0, STEPS_SHOWN).map(s => fmtInt(s)).join(', ')
-  const more = steps.length - STEPS_SHOWN
-  return `${steps.length === 1 ? 'step' : 'steps'} ${shown}${more > 0 ? ` +${more}` : ''}`
-}
 
 /** The top `limit` issues, each its title with its steps, its evidence and, dim, its `why`. */
 export function IssuesList({ els, issues, limit, total = issues.length, summary = false, emptyText = 'No observed issues.' }: { els: Els; issues: Issue[]; limit: number; total?: number; summary?: boolean; emptyText?: string }): RenderElement {

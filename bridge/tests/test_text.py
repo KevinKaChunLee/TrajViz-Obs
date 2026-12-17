@@ -63,6 +63,17 @@ def test_table_distinguishes_unknown_values_from_measured_zero():
     assert table.splitlines()[2:4] == ["| Unknown |", "| 0 |"]
 
 
+def test_issues_keep_judgments_only_on_pages_with_evidence():
+    rows = [{"title": "First", "source_id": "private", "judgment": "Unknown"},
+            {"title": "Second", "source_id": "private", "judgment": None},
+            {"title": "Third", "source_id": "private", "judgment": {"fix": "Try Read"}}]
+    first = render_table(rows, view_id="issues", limit=2, offset=0)
+    assert first.splitlines()[0] == "| title |" and first.endswith("rows 1–2 of 3")
+    mixed = render_table(rows, view_id="issues", limit=2, offset=1)
+    assert mixed.splitlines()[0] == "| title | judgment |" and "Try Read" in mixed and "Unknown" in mixed
+    assert "source_id" in render_table(rows, view_id="other", limit=2, offset=0)
+
+
 def test_series_glyphs(): assert render_series([0, 1, None, 8], width=4) == "▁▂·█"
 
 

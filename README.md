@@ -251,7 +251,7 @@ The **Attribution workspace** opens saved results, evidence graphs, and reports.
 
 ## Data and model use
 
-Diagnostics and exports are computed locally. OpenCode 1 Desktop sends a short summary, status, or local link through your chat model. DevEco invokes Obs through an agent tool. `/obs analyze`, `/obs fixes`, and `/obs label` send redacted prompts to a model and may incur usage charges. They show a call plan first; interactive sessions ask before more than four calls. Labeling defaults to at most 50 steps.
+Diagnostics and exports are computed locally. OpenCode 1 Desktop sends a short summary, status, local link or abbreviated export path through your chat model. DevEco invokes Obs through an agent tool. `/obs analyze`, `/obs fixes`, and `/obs label` send redacted prompts to a model and may incur usage charges. They show a call plan first. Interactive sessions ask before more than four calls. Labeling defaults to at most 50 steps.
 
 In the live `/obs dashboard`, go to **Overview → Summary → Issues** and choose **Analyze issue with AI** on a finding to send a focused question to the analysis panel. Saved HTML exports are for offline review.
 

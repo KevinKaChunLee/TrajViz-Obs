@@ -134,14 +134,14 @@ def render_overview(snap: dict) -> str:
     return "\n".join(_clip(line, LINE_CHARS) for line in lines)
 
 
-def _cell(value: Any) -> str:
+def _cell(value: Any, limit: int = CELL_CHARS) -> str:
     if value is None:
         return "Unknown"
     text = json.dumps(value, ensure_ascii=False, default=str) if isinstance(value, dict | list) else str(value)
-    return _clip(text, CELL_CHARS).replace("|", "\\|")
+    return _clip(text, limit).replace("|", "\\|")
 
 
-def render_table(rows: list[dict], *, limit: int, offset: int) -> str:
+def render_table(rows: list[dict], *, limit: int, offset: int, view_id: str | None = None) -> str:
     """Rows ``offset`` to ``offset + limit`` as a markdown table over the union of their keys (first-seen order),
     nested values as JSON, then a ``rows N–M of T`` footer."""
     if limit < 1 or offset < 0:
@@ -150,8 +150,18 @@ def render_table(rows: list[dict], *, limit: int, offset: int) -> str:
     if not page:
         return f"rows 0 of {len(rows)}"
     keys = list(dict.fromkeys(k for row in page for k in row))
+    # Keep internal identifiers in the saved view and JSON responses. Only show
+    # the judgment column when at least one issue on this page has a judgment.
+    if view_id == "issues":
+        hidden = {"source_id"}
+        if all(row.get("judgment") in (None, "", "Unknown") for row in page):
+            hidden.add("judgment")
+        keys = [key for key in keys if key not in hidden]
     lines = ["| " + " | ".join(_cell(k) for k in keys) + " |", "|" + "---|" * len(keys)]
-    lines += ["| " + " | ".join(_cell(row.get(k, "")) for k in keys) + " |" for row in page]
+    widths = {"why": LINE_CHARS} if view_id == "issues" else {}
+    for row in page:
+        cells = (_cell(row.get(key, ""), widths.get(key, CELL_CHARS)) for key in keys)
+        lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + f"\n\nrows {offset + 1}–{offset + len(page)} of {len(rows)}"
 
 

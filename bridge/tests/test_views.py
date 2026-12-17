@@ -40,6 +40,19 @@ def test_view_payload_pages_and_writes_file(synthetic_run, tmp_artifacts):
     assert (tmp_artifacts / "views" / "steps.json").exists() and p["rows_total"] > 25 and "rows 1–25" in p["inline"]["table"]
 
 
+def test_issues_table_prioritizes_explanations_without_changing_json(run_cli, fixture_session, tmp_artifacts):
+    argv = ["view", "--transcript", str(fixture_session), "--artifacts", str(tmp_artifacts), "issues"]
+    code, result = run_cli(argv)
+    assert code == 0
+    table = result["inline"]["table"]
+    assert table.splitlines()[0] == "| kind | title | detail | why | steps |"
+    saved = json.loads(Path(result["path"]).read_text())["data"]
+    assert saved[0]["source_id"] and saved[0]["judgment"] is None
+    assert saved[0]["why"] in table
+    assert run_cli([*argv, "--json"])[1]["inline"]["data"] == saved
+    assert run_cli([*argv, "--json-rows"])[1]["inline"]["data"] == saved
+
+
 def test_cli_export_defaults_to_a_reloadable_trajectory_and_can_skip_it(run_cli, fixture_session, tmp_path):
     common = ["json", "--transcript", str(fixture_session), "--view", "health"]
     full, only = tmp_path / "full", tmp_path / "views"

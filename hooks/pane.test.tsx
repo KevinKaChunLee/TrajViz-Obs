@@ -281,6 +281,41 @@ async function openTab($: Engine, n: number, bodyColumns = 80) {
   return ui
 }
 
+test('Patterns shows commands, recovery and growth without detector syntax or raw fields', async ($, on) => {
+  const patterns = {
+    ...SNAPSHOT.patterns,
+    tool_selection: [{ step: 0, command: 'cat src/index.ts', pattern: '^cat\\s+["\']?[/\\a-zA-Z]' }],
+    failure_patterns: [{ cluster_label: 'Read: missing', steps: [2], count: 1, recovery_path: ['ToolSearch', 'Read'] }],
+    error_clusters: { reliable: true, clusters: [
+      { tool: 'Read', pattern: 'missing', steps: [2], count: 1 },
+      { tool: 'Read', pattern: 'missing', steps: [9], count: 1 },
+    ] },
+    failure_chains: { metrics: {}, chains: [{ start: 2, end: 4, steps: [2, 4] }] },
+    phase_regressions: [{ from_phase: 'report', to_phase: 'understand', step_idx: 4, span_fraction: 0.1429 }],
+    repeated_searches: [{ signature: 'internal-signature', display: 'router', count: 3, steps: [0, 5, 9] }],
+    hotspots: { top_growth: [{ index: 0, growth: 2850 }], lowest_cache_read: [{ index: 1, cache_ratio: 0 }] },
+  }
+  host(on, [{ ...SNAPSHOT, patterns }])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  for (const columns of [32, 56, 140]) {
+    const ui = await openTab($, 4, columns)
+    const output = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('\n')
+    expect(output).toContain('Step 0 · cat src/index.ts · try Read')
+    expect(output).toContain('step 2 · recovery via ToolSearch → Read')
+    expect(output).toContain('step 9')
+    expect(output.match(/Read: missing/g)).toHaveLength(2)
+    expect(output).toContain('steps 2, 4')
+    expect(output).toContain('Step 4 · report → understand · 14.3% of steps')
+    expect(output).toContain('router · 3× · steps 0, 5, 9')
+    expect(output).toContain('Context growth · #0 +2.9k')
+    expect(output).toContain('Lowest cache read · #1 0%')
+    expect(output).not.toMatch(/\^cat|cluster.label|recovery.path|group:|step.idx|span.fraction|internal-signature|\["ToolSearch"/i)
+    expect(await ui.findAll({ type: 'Markdown' })).toHaveLength(0)
+    await ui.unmount()
+  }
+})
+
 test('partial captured evidence remains explicit across compact pane tabs', async ($, on) => {
   const original = JSON.stringify(PARTIAL_SNAPSHOT)
   host(on, [PARTIAL_SNAPSHOT])
@@ -334,11 +369,13 @@ test('the hotkeys switch tabs, and each tab draws its own rows', async ($, on) =
   expect((await ui.find({ type: 'Markdown' }))?.text).toContain('| hooks/lib/state.ts | 4 | 7 |')
   await ui.unmount()
 
-  // Patterns: one table per non-empty list, named, the empty ones left out.
+  // Patterns: readable summaries work in a narrow dock and keep distinct failures.
   ui = await openTab($, 4)
-  const tables = await ui.findAll({ type: 'Markdown' })
-  expect(tables.length).toBe(8)
-  expect(tables.some(t => t.text?.includes('| sequence | count |'))).toBe(true)
+  expect(await ui.find({ type: 'Text', text: 'Read → Edit → Bash · 23×' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Bash: validate refused/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Bash: Found 1 error/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /hooks\/lib\/state.ts · 6 edits/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Step 208 · 62% full/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^Hotspots$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^Failure chains$/ })).toBeUndefined()
   await ui.unmount()

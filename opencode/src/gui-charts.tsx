@@ -118,5 +118,21 @@ function Agents(props: { model: Model }) {
 
 export function DesktopCharts(props: { snapshot: Snapshot; tab: number }) {
   const model = createMemo(() => charts(props.snapshot, 64))
-  return <><div class="obs-charts"><Show when={props.tab === 0}><Tokens model={model()} /><Durations model={model()} /><Context model={model()} /></Show><Show when={props.tab === 1}><Tools model={model()} /></Show><Show when={props.tab === 4}><Agents model={model()} /></Show><Show when={props.tab === 5}><Context model={model()} /></Show></div><Show when={props.tab === 0 && latestPhaseLabel(props.snapshot)}>{label => <p class="obs-line obs-tone-agent">{label()}</p>}</Show></>
+  return <>
+    <div class="obs-charts">
+      <Show when={props.tab === 0}><Tokens model={model()} /><Durations model={model()} /></Show>
+      <Show when={props.tab === 0 || props.tab === 5}><Context model={model()} /></Show>
+      <Show when={props.tab === 1}><Tools model={model()} /></Show>
+      <Show when={props.tab === 4}><Agents model={model()} /></Show>
+    </div>
+    <Show when={props.tab === 0 && latestPhaseLabel(props.snapshot)}>{label =>
+      <p class="obs-line obs-tone-agent">{label()}</p>
+    }</Show>
+    <Show when={props.tab === 1 && props.snapshot.tools.by_tool.length > model().tools.length}>
+      <p class="obs-line obs-small obs-muted">Full ranking · /obs view tool_usage</p>
+    </Show>
+    <Show when={props.tab === 4}>
+      <p class="obs-line obs-small obs-muted">Full activity · /obs view agent_swimlane</p>
+    </Show>
+  </>
 }

@@ -3,6 +3,16 @@ import type { Agent, EmptySnapshot, HealthRow, Snapshot } from './types.js'
 import { safeText } from './tui-model.js'
 
 export type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'agent'
+export function comparisonTone(status: string | undefined): Tone {
+  switch (status) {
+    case 'improved': return 'success'
+    case 'regressed': return 'danger'
+    case 'pending': return 'info'
+    case 'inconclusive': return 'warning'
+    default: return 'neutral'
+  }
+}
+
 export type Fragment = { text: string; tone?: Tone; emphasis?: 'key' | 'value' }
 const measured = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 const name = (value: string) => value.toLowerCase().replace(/[\s_]/g, '')

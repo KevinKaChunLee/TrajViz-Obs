@@ -40,12 +40,29 @@ function fixture(responses: Record<string, unknown> = {}, options: Options = {})
 }
 
 describe('OpenCode obs command contract', () => {
-  test('doctor reports the connected host version', async () => {
-    expect((await fixture().execute('doctor')).text).toContain('OpenCode 2.5.1')
-    const v1 = fixture()
+  test('doctor aligns runtime details and mode for each host while keeping the structured document', async () => {
+    const doctor = {
+      python: '3.14.0', trajviz: { version: '0.7.1', path: '/runtime/trajviz' },
+      plugins: { loaded: ['native'], error: null }, extras: { charts: true, llm: true, app: false },
+      attribution: { available: true, reason: null }, reference_root: null,
+      llm_env: { available: true, ready: false, missing: ['ANALYZE_MODEL'], reason: null },
+    }
+    const v2 = fixture({ doctor })
+    const result = await v2.execute('doctor')
+    expect(result.data).toEqual(doctor)
+    expect(v2.calls).toEqual([{ argv: ['doctor', '--cwd', '/tmp/controlled project'], timeout: 120_000 }])
+    expect(result.text.split('\n')).toEqual([
+      'obs doctor', '  python        3.14.0', '  trajviz       0.7.1 at /runtime/trajviz',
+      '  plugins       native', '  extras        llm, charts installed; app not installed (/obs setup --extras app)',
+      '  attribution   available', '  llm env       not ready: ANALYZE_MODEL unset (names only)',
+      '  reference     TRAJVIZ_REFERENCE_ROOT unset', '  llm mode      session', '  host          OpenCode 2.5.1',
+    ])
+    const v1 = fixture({ doctor })
     Object.assign(v1.backend, { isV1: true })
     Object.assign(v1.backend.ctx.app, { version: '' })
-    expect((await v1.execute('doctor')).text).toEndWith('OpenCode terminal')
+    expect((await v1.execute('doctor')).text).toEndWith('  llm mode      off\n  host          OpenCode terminal')
+    v1.backend.options.llm = 'env'
+    expect((await v1.execute('doctor')).text).toContain('  llm mode      env')
   })
 
   test('only native live dashboards receive trusted Prompt Explorer arguments, excluding imports, exports and comparisons', async () => {
@@ -167,6 +184,26 @@ describe('OpenCode obs command contract', () => {
     const reference = await fixture({ attribution: { available: true, mode: 'reference', blame_status: 'primary', primary: 'code_editing' } }).execute('attribution --reference-root /controlled/reference')
     expect(reference.text).toContain('Attribution (reference): primary')
     expect(reference.text).toContain('Primary failure: code_editing')
+  })
+
+  test('reference attribution shows the verdict and evidence without serializing nested objects', async () => {
+    const attribution = {
+      available: true, mode: 'reference', agent: 'opencode', instance_id: 'task-1', blame_status: 'blamed',
+      primary: { capability: 'editing', error_type: 'wrong_file', internal: 'raw evidence' },
+      scorecard: [{ capability: 'editing', blamed: true, weight: 0.8, tier: 'deductive' }, { capability: 'planning', blamed: false }],
+      faults: [{ capability: 'editing', error_type: 'wrong_file', confidence: 0.9 }], notes: ['Check the patch.'],
+    }
+    for (const isV1 of [true, false]) {
+      const h = fixture({ attribution })
+      Object.assign(h.backend, { isV1 })
+      const result = await h.execute('attribution --reference-root /refs --agent opencode --instance task-1')
+      expect(result.data).toEqual(attribution)
+      expect(result.text.split('\n')).toEqual([
+        'Attribution (reference) of opencode/task-1: blamed', 'Primary failure: editing · wrong_file',
+        'Blamed capabilities: editing (weight 0.8, deductive)', 'Faults:', '- editing · wrong_file (confidence 0.9)',
+        'Notes:', '- Check the patch.',
+      ])
+    }
   })
 
   test('diagnostic shortcuts and full views preserve paging, options and selection', async () => {

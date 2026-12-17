@@ -53,6 +53,26 @@ describe('native pane data', () => {
     expect(sections(SNAPSHOT, 5, 32)[0]?.lines.join('\n')).toContain('71%')
   })
 
+  test('only the text-only terminal needs replacement plots and chart metadata', () => {
+    const snapshot = structuredClone(SNAPSHOT)
+    snapshot.context.window_note = 'Approximate window.'
+    const lines = (tab: number, layout: 'text' | 'terminal') =>
+      sections(snapshot, tab, 42, layout).flatMap(section => section.lines).join('\n')
+    expect(lines(1, 'text')).toContain('━')
+    expect(lines(4, 'text')).toContain('/obs view agent_swimlane')
+    expect(lines(5, 'text')).toContain('Approximate window.')
+    const tools = lines(1, 'terminal'), agents = lines(4, 'terminal'), context = lines(5, 'terminal')
+    expect(tools).not.toContain('━')
+    expect(tools).toContain('196 calls')
+    expect(tools).toContain('reads')
+    expect(agents).not.toContain('/obs view agent_swimlane')
+    expect(agents).toContain(snapshot.agents[0]!.label)
+    expect(context).not.toMatch(/Window source|Approximate window|[▁▂▃▄▅▆▇█]/)
+    expect(context).toContain('tokens in context')
+    expect(context).toContain('largest drop')
+    expect(context).toContain('cache write')
+  })
+
   test('agent spawn origins retain step zero and omit unknown origins', () => {
     const snapshot = structuredClone(SNAPSHOT)
     for (const step of [0, 6]) {
@@ -186,6 +206,9 @@ describe('bounded terminal figures', () => {
   })
 
   test('formats thresholds without impossible clock values', () => {
+    expect(percent(0)).toBe('0%')
+    expect(percent(0.01)).toBe('<0.1%')
+    expect(percent(0.12)).toBe('0.1%')
     expect(compact(999)).toBe('999')
     expect(compact(999.5)).toBe('1k')
     expect(compact(1_200_000)).toBe('1.2M')

@@ -6,6 +6,7 @@ import type { CommandResult, RunInput } from './rpc.js'
 import type { EmptySnapshot } from './types.js'
 import { atomicFile, exists } from './runtime.js'
 import { autoFix } from './shared/auto-fix.js'
+import { attributionText, doctorText, type AttributionDoc, type DoctorDoc } from './shared/diagnostics.js'
 import { autoFixArgs, dashboardPortValue, flagValues, parseArgs, passArgs, quoteOption, valueArgv } from './shared/args.js'
 import { isDashboardPortCommand, pageArguments, parseExtras, validateArguments } from './command-args.js'
 import { dashboardPortPreference, defaultDashboardPort } from './dashboard-port.js'
@@ -76,19 +77,6 @@ function valueOptions(flags: Record<string, string | true>, names: readonly stri
     if (typeof value === 'string') args.push(`--${name}`, value)
   }
   return args
-}
-
-function attributionText(doc: Doc): string {
-  if (doc.mode === 'trajectory_only' && typeof doc.text === 'string') return doc.text
-  // Availability messages are plugin prose; source exports retain native content.
-  const publicText = (value: unknown) => (typeof value === 'string' ? value : json(value) ?? '').replace(/\bdecaf(?:[-_]attribution)?\b/gi, 'attribution')
-  if (!doc.available) return publicText(doc.reason || 'Attribution is not available for this session.')
-  const lines = [`Attribution (${string(doc.mode)}): ${string(doc.blame_status || 'no verdict')}`]
-  if (doc.primary) lines.push(`Primary failure: ${publicText(doc.primary)}`)
-  if (Array.isArray(doc.scorecard)) lines.push(...doc.scorecard.filter(row => row?.blamed).map(row => `${row.capability}: weight ${row.weight}`))
-  if (Array.isArray(doc.faults) && doc.faults.length) lines.push('Faults:', ...doc.faults.map(publicText))
-  if (Array.isArray(doc.notes)) lines.push(...doc.notes.map(publicText))
-  return lines.join('\n')
 }
 
 const COLLECT_HELP = [
@@ -282,7 +270,9 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     if (typeof extras === 'string') return rejected(extras)
     const source = await session(), doc = await run<Doc>([sub, ...source.argv, ...extras])
     if (empty(doc)) return usageOutcome({ text: EMPTY, data: doc, sessionID: source.sessionID }, 'empty')
-    return { text: sub === 'attribution' ? attributionText(doc) : typeof doc.brief === 'string' ? doc.brief : string(doc.text ?? json(doc)), data: doc, sessionID: source.sessionID }
+    const text = sub === 'attribution' ? attributionText(doc as AttributionDoc)
+      : typeof doc.brief === 'string' ? doc.brief : string(doc.text ?? json(doc))
+    return { text, data: doc, sessionID: source.sessionID }
   }
   if (sub === 'setup') {
     const extras = parseExtras(flags.extras), source = flags.source
@@ -291,9 +281,10 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     return { text: `TrajViz ready: ${env.python}\nSource: ${env.source}\nExtras: ${env.extras.join(', ') || 'none'}${env.source !== backend.runtime.source ? '\nThis source applies to setup only; set trajvizSource in plugin options to keep it.' : ''}` }
   }
   if (sub === 'doctor') {
-    const doc = await run<Doc>(['doctor', '--cwd', backend.ctx.location.directory], 120_000)
+    const doc = await run<DoctorDoc>(['doctor', '--cwd', backend.ctx.location.directory], 120_000)
     const host = ['OpenCode', backend.ctx.app.version, backend.isV1 && 'terminal'].filter(Boolean).join(' ')
-    return { text: `obs doctor\n${json(doc)}\nModel mode: ${backend.options.llm ?? (backend.isV1 ? 'off' : 'session')}; ${host}`, data: doc }
+    const llmMode = backend.options.llm ?? (backend.isV1 ? 'off' : 'session')
+    return { text: doctorText(doc, { llmMode, host }), data: doc }
   }
   return { text: 'Unknown command. /obs help lists the supported commands.' }
 }
