@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from trajviz_obs.claude_fork import _project_key, fork_session
+from trajviz_obs.claude_fork import _fork_rows, _project_key, fork_session
 from trajviz_obs.errors import BridgeError
 
 
@@ -55,6 +55,17 @@ def test_local_fork_preserves_history_without_leaking_source_state(fork_source):
     assert assistant["parentUuid"] == user["uuid"] and "slug" not in assistant
     assert boundary["logicalParentUuid"] == assistant["uuid"] and boundary["timestamp"].endswith("Z")
     assert replacement == {"type": "content-replacement", "sessionId": session, "replacements": [{"toolUseId": "a"}]}
+
+
+def test_fork_preserves_elapsed_time_before_retry(fixture_session, tmp_path):
+    from agent_trajviz.insight.formats.claude_code import convert_claude_code_events
+
+    original = [json.loads(line) for line in fixture_session.read_bytes().splitlines()]
+    fork = _fork_rows(fixture_session, original[-1]["sessionId"], str(uuid4()), tmp_path, fixture_session.stat())
+    source = next(row for row in original if row.get("uuid") == fork[-1]["forkedFrom"]["messageUuid"])
+    assert fork[-1]["timestamp"] == source["timestamp"]
+    assert convert_claude_code_events(fork, source_path=str(fixture_session))["timing"] == (
+        convert_claude_code_events(original, source_path=str(fixture_session))["timing"])
 
 
 @pytest.mark.parametrize("problem", ["malformed", "sidechain_only", "other_session", "duplicate", "missing_parent",

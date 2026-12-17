@@ -160,7 +160,7 @@ test('the selected interpreter stays pinned when another session replaces the gl
 })
 
 test('legacy Claude defaults migrate without changing compatible custom requirements or checkout paths', async () => {
-  for (const old of ['agent-trajviz==0.5.1', 'agent-trajviz==0.5.0', 'agent-trajviz==0.4.2', '']) {
+  for (const old of ['agent-trajviz==0.7.1', 'agent-trajviz==0.5.1', 'agent-trajviz==0.5.0', 'agent-trajviz==0.4.2', '']) {
     expect(trajvizSource({ trajvizSource: old })).toBe(OPTIONS.trajvizSource)
   }
   for (const source of ['agent-trajviz==0.7.2', 'agent-trajviz>=0.7.1,<0.8', 'agent-trajviz[app]==0.5.1', '/tmp/agent-trajviz==0.5.1']) {

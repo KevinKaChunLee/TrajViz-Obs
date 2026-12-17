@@ -231,6 +231,24 @@ def test_all_eligible_categories_use_native_detectors():
         assert _affected(category, turn(3)) == set()
 
 
+def test_compaction_resets_repeated_reads_without_changing_model_or_totals(tree):
+    category = "redundant_reread"
+    (tree / "CLAUDE.md").write_text(f"- {instruction_for(category)}\n")
+    read = call(file_path="log.txt")
+    parent = turn(0)[:1] + [tool_step(i, read) for i in (1, 2)] + turn(1)[2:]
+    run = SimpleNamespace(format="claude_code", raw={"metadata": {"session_id": "fork"}}, steps=parent)
+    record_baseline(run, {"category": category, "related_steps": [2]}, "fork", tree)
+    run.steps.extend([turn(4)[0], tool_step(5, read), {"role": "compaction", "index": 6},
+                      tool_step(7, read), turn(6)[2], {"role": "compaction", "index": 9}])
+    report = observe_retry(run)
+    assert report["status"] == "improved"
+    assert report["before"]["affected_steps"] == 1
+    assert report["after"] == {**report["before"], "affected_steps": 0}
+    assert report["after"]["total_tokens"] == 299 and report["after"]["step_seconds"] == .7
+    run.steps[-2]["finish"] = "aborted"
+    assert observe_retry(run)["reason"] == "incomplete"
+
+
 def test_changing_the_order_of_empty_searches_is_not_an_improvement(tree):
     category = "repeated_search"
     (tree / "AGENTS.md").write_text(f"- {instruction_for(category)}\n")

@@ -66,6 +66,19 @@ def test_localize_only_authored_kpi_verdicts():
     assert localize_kpis(unknown) == unknown
 
 
+@pytest.mark.parametrize("detail, expected", [
+    (("12.5 gen tok/s — moderate throughput; tool wait excluded from denominator. "
+      "Based on 9/23 assistant steps with measured output and generation time."),
+     "每秒生成 12.5 个 Token，吞吐量中等，已扣除工具等待时间，23 个助手步骤中有 9 个记录了输出量和生成时间"),
+    ("Throughput unavailable. 0/23 assistant steps with measured output and generation time.",
+     "吞吐量不可用，23 个助手步骤中有 0 个记录了输出量和生成时间"),
+])
+def test_localize_throughput_coverage(detail, expected):
+    translated = localize_kpis(f"<div title='{detail}' data-status='good'><p>{detail}</p></div>")
+    assert f"data-tv-i18n-en='{detail}'" in translated
+    assert translated.count(expected) == 2
+
+
 def test_standalone_language_switch_without_storage(tmp_path):
     browser = os.getenv("TRAJVIZ_OBS_TEST_CHROME") or shutil.which("google-chrome") or shutil.which("chromium")
     if not browser:

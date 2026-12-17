@@ -114,6 +114,9 @@ _KPI_DETAILS = {
     r"(\d+) issues? — review Overview Issues": r"共 \1 个问题，点击查看详情",
     r"No major workflow issues detected": "未发现主要工作流问题",
     r"No timing/output-token data": "缺少计时或输出 Token 数据",
+    r"Throughput unavailable": "吞吐量不可用",
+    r"(?:Based on )?(\d+)/(\d+) assistant steps with measured output and generation time\.":
+        r"\2 个助手步骤中有 \1 个记录了输出量和生成时间",
     r"([\d.]+) gen tok/s — strong throughput": r"每秒生成 \1 个 Token，吞吐量较高",
     r"([\d.]+) gen tok/s — moderate throughput": r"每秒生成 \1 个 Token，吞吐量中等",
     r"([\d.]+) gen tok/s — low throughput": r"每秒生成 \1 个 Token，吞吐量较低",
@@ -134,7 +137,7 @@ def localize_kpis(markup: str) -> str:
         return None
 
     for detail in re.findall(r" title='([^']+)' data-status=", markup):
-        parts = [translate(part) for part in detail.split("; ")]
+        parts = [translate(part) for part in re.split(r"; |\. ", detail)]
         if not all(parts):
             continue
         translated = "，".join(parts)

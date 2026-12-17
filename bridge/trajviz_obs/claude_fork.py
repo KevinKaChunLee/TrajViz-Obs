@@ -89,7 +89,11 @@ def _fork_rows(transcript: Path, session_id: str, fork_id: str, directory: Path,
             raise BridgeError("auto_fix", "Claude is still writing the session. Retry when the turn has finished.")
     if not any(row["type"] == "user" for row in rows) or not any(row["type"] == "assistant" for row in rows):
         raise ValueError
-    rows[-1]["timestamp"] = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    # The new file's mtime records the fork. Re-dating a historical message
+    # would charge the entire gap before the fork to the original session.
+    if not rows[-1].get("timestamp"):
+        last_time = next((row["timestamp"] for row in reversed(rows) if row.get("timestamp")), None)
+        rows[-1]["timestamp"] = last_time or datetime.now(UTC).isoformat().replace("+00:00", "Z")
     if replacements:
         rows.append({"type": "content-replacement", "sessionId": fork_id, "replacements": replacements})
     return rows

@@ -80,23 +80,29 @@ def _turns(run) -> list[tuple[str, list[dict]]]:
             if not attachments and (not prompt or local):
                 continue
             turns.append((_hash([prompt, attachments] if attachments else prompt), [step]))
-        elif turns and step.get("role") == "assistant":
+        elif turns and step.get("role") in {"assistant", "compaction"}:
+            # TrajViz resets read history at compaction. Keep those boundaries
+            # for the detectors, but only count assistant replies in metrics.
             turns[-1][1].append(step)
     return turns
 
 
-def _complete(turn: list[dict]) -> bool:
-    last = turn[-1]
-    return (last["role"] == "assistant" and last.get("finish") in {"end_turn", "stop", "stop_sequence"}
+def _last_response(turn: list[dict]) -> dict:
+    return next((s for s in reversed(turn) if s.get("role") == "assistant"), {})
+
+
+def _complete(last: dict) -> bool:
+    return (last.get("finish") in {"end_turn", "stop", "stop_sequence"}
             and not last.get("tool_calls") and bool(text_content(last.get("parts")).strip()))
 
 
 def _models(turn: list[dict]) -> str:
-    return _hash(sorted({(s.get("provider_id") or "", s.get("model_id") or "") for s in turn[1:]}))
+    return _hash(sorted({(s.get("provider_id") or "", s.get("model_id") or "")
+                         for s in turn if s.get("role") == "assistant"}))
 
 
 def _measure(category: str, turn: list[dict]) -> dict:
-    responses = turn[1:]
+    responses = [s for s in turn if s.get("role") == "assistant"]
     calls = [call for s in responses for call in s.get("tool_calls", [])]
     observed = all(tool_field_observed(c, "tool_outcomes") and
                    (c.get("status") in {"success", "completed", "complete", "done", "ok"} or tool_call_failed(c))
@@ -133,7 +139,7 @@ def record_baseline(run, issue: dict, fork_id: str, tree: Path) -> str:
     baseline = {
         "schema": _SCHEMA, "fork_id": fork_id, "format": run.format, "category": category,
         "turn_count": len(turns), "turn": index + 1, "prefix": _hash([key for key, _ in turns]),
-        "models": _models(turn), "complete": _complete(turn), "before": before,
+        "models": _models(turn), "complete": _complete(_last_response(turn)), "before": before,
     }
     fd = os.open(tree.parent / _MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as out:
@@ -208,8 +214,9 @@ def _compare(run, baseline: dict) -> dict:
             continue
         report["after_turn"] = number
         report["after_prompt_step"] = turn[0]["index"]
-        if not _complete(turn):
-            if number == len(turns) and turn[-1].get("finish") in {None, "", "tool_use", "toolUse", "tool-calls"}:
+        last = _last_response(turn)
+        if not _complete(last):
+            if number == len(turns) and last.get("finish") in {None, "", "tool_use", "toolUse", "tool-calls"}:
                 return finish("running", "pending")
             return finish("incomplete")
         after = _measure(category, turn)

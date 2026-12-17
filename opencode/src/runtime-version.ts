@@ -7,7 +7,7 @@ export const VERSION_PROBE = 'import agent_trajviz; print(agent_trajviz.__versio
 // exact former defaults. New manifests use a blank field to follow the plugin.
 const OLD_DEFAULTS = [
   'agent-trajviz>=0.2.0,<0.3', 'agent-trajviz==0.3.1', 'agent-trajviz==0.4.1',
-  'agent-trajviz==0.4.2', 'agent-trajviz==0.5.0', 'agent-trajviz==0.5.1',
+  'agent-trajviz==0.4.2', 'agent-trajviz==0.5.0', 'agent-trajviz==0.5.1', 'agent-trajviz==0.7.1',
 ]
 
 export function configuredSource(value: unknown): string {
