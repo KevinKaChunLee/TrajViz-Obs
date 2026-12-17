@@ -49,8 +49,7 @@ function promptCommand(focused: object): string | false | undefined {
     } catch { return false }
   }
   if (!obs.test(text)) return
-  if (!text.startsWith('/obs') || /[\r\n]/.test(text)) return false
-  return text.slice(4).trim()
+  return /[\r\n]/.test(text) ? false : text
 }
 
 /** In 1.x the palette handles bare names only. A slash command with arguments
@@ -71,15 +70,16 @@ export function registerCommands(api: TuiPluginApi, run: (args: string) => void)
         if (!focused || !['home', 'session'].includes(api.route.current.name) || api.ui.dialog.open) return false
         const traits = record('traits' in focused ? focused.traits : undefined)
         if (traits.owner !== 'opencode' || traits.role !== 'prompt' || traits.status === 'SHELL') return false
-        const args = promptCommand(focused)
-        if (args === undefined) return false
-        if (args === false) {
+        const command = promptCommand(focused)
+        if (command === undefined) return false
+        if (command === false || !command.startsWith('/obs')) {
           api.ui.toast({ title: 'TrajViz Obs', variant: 'warning',
-            message: 'Draft kept. Type /obs and its arguments on one visible line.' })
+            message: command === false ? 'Draft kept. Type /obs and its arguments on one visible line.'
+              : 'Draft kept. Use lowercase /obs to run this command.' })
           return true
         }
         api.keymap.dispatchCommand('prompt.clear')
-        run(args)
+        run(command.slice(4).trim())
         return true
       },
     })),

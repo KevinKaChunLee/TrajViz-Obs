@@ -58,6 +58,7 @@ type Host = {
   asked: string[]
   timeline: string[]
   rows: string[]
+  progress: string[]
 }
 
 /** What every answered completion costs. */
@@ -72,6 +73,7 @@ function host(on: On, world: World = {}): Host {
   const asked: string[] = []
   const timeline: string[] = []
   const rows: string[] = []
+  const progress: string[] = []
   const files: Record<string, string> = { [STATE_PATH]: STATE_JSON }
   const answers = bridgeOf(world.bridge ?? {})
   const replies = [...(world.replies ?? ['ok'])]
@@ -94,7 +96,10 @@ function host(on: On, world: World = {}): Host {
     return { value: undefined }
   })
   on('fs.exists', (_, e) => ({ value: e.path === VENV_PY || e.path === DERIVED }))
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', (_, e) => {
+    if (e.key === 'obs-label' && e.place === 'bar') progress.push(e.isRemoval ? 'cleared' : e.text)
+    return { value: undefined }
+  })
   on('ui.status', () => ({ value: undefined }))
   on('ui.log', (_, e) => {
     if (e.to === 'transcript') rows.push(e.text)
@@ -138,11 +143,11 @@ function host(on: On, world: World = {}): Host {
     if (a.stderr) yield { stream: 'stderr' as const, text: a.stderr }
     // In pieces, as a long run's output arrives.
     const cut = Math.floor(a.stdout.length / 2)
-    yield { stream: 'stdout' as const, text: a.stdout.slice(0, cut) }
-    yield { stream: 'stdout' as const, text: a.stdout.slice(cut) }
+    if (cut) yield { stream: 'stdout' as const, text: a.stdout.slice(0, cut) }
+    if (a.stdout) yield { stream: 'stdout' as const, text: a.stdout.slice(cut) }
     return { value: { code: a.exitCode, signal: null } }
   })
-  return { clock, ran, spawned, files, completions, asked, timeline, rows }
+  return { clock, ran, spawned, files, completions, asked, timeline, rows, progress }
 }
 
 const json = (doc: unknown): RunAnswer => ({ exitCode: 0, stdout: `${JSON.stringify(doc)}\n` })
@@ -186,7 +191,7 @@ const replyFile = (files: Record<string, string>, feature: string): string => Ob
 test('native AI card buttons reach the configured provider without command re-entry and print multiline results', { options: { llm: 'env' } }, async ($, on) => {
   const { ran, completions, rows } = host(on, { bridge: {
     'llm-prompt': [json(planOf('fixes', 1)), json(planOf('analyze', 1))],
-    fixes: json({ issues: [], errors: [], text: 'First fix.\nSecond fix.' }),
+    fixes: json({ issues: [], errors: [], text: 'First fix.\n\nSecond fix.' }),
     ask: json({ reply: 'Analysis answer.', history_path: null }),
   } })
   on('command.run', (_, e) => {
@@ -201,6 +206,7 @@ test('native AI card buttons reach the configured provider without command re-en
   expect(bridgeCalls(ran).map(call => call[0])).toEqual(['llm-prompt', 'fixes', 'llm-prompt', 'ask'])
   expect(completions).toEqual([])
   expect(rows).toContain('First fix.')
+  expect(rows[rows.indexOf('First fix.') + 1]).toBe(' ')
   expect(rows).toContain('Second fix.')
   expect(rows).toContain('Analysis answer.')
   expect(rows.every(line => !line.includes('\n'))).toBe(true)
@@ -376,11 +382,12 @@ test("analysisModel 'session' uses the session's model", { options: { analysisMo
 
 test('label takes its flags, labels with labelModel (or --model), and names the sidecar', async ($, on) => {
   const labelled = { path: '/tmp/l.json', summary: { classification_rate: 0.9 }, text: 'Labels: 3 steps\nphases: understand 2, build 1', errors: [] }
-  const { ran, completions, asked, files } = host(on, { bridge: { 'llm-prompt': json(planOf('label', 3)), 'llm-apply': json(labelled) } })
+  const { ran, completions, asked, files, progress } = host(on, { bridge: { 'llm-prompt': json(planOf('label', 3)), 'llm-apply': json(labelled) } })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const out = await obs($, 'label -o /tmp/l.json --assistant-only --max-steps 3')
   expect(bridgeCalls(ran)[0]).toEqual(['llm-prompt', ...SESSION_ARGV, '--feature', 'label', '--max-steps', '3', '--assistant-only', '--out', '/tmp/l.json'])
   expect(completions.map(c => c.model)).toEqual(['haiku', 'haiku', 'haiku'])
+  expect(progress).toEqual(['Labeling step 1 of 3…', 'Labeling step 2 of 3…', 'Labeling step 3 of 3…', 'cleared'])
   expect(completions[0]).toEqual({ model: 'haiku', system: 'SYS', prompt: 'P0', maxTokens: 4096, effort: undefined, timeoutMs: 120_000 })
   expect(asked).toEqual([])
   expect(bridgeCalls(ran)[1]).toEqual([
@@ -420,13 +427,14 @@ for (const feature of ['analyze', 'fixes'] as const) {
 
 test('a headless label is capped at labelMaxSteps, an interactive one asks', { options: { labelMaxSteps: 2 } }, async ($, on) => {
   const labelled = { path: `${ARTIFACTS}/labels.json`, summary: {}, text: 'Labels', errors: [] }
-  const { ran, completions, asked } = host(on, { bridge: { 'llm-prompt': [json(planOf('label', 2)), json(planOf('label', 50))], 'llm-apply': json(labelled) } })
+  const { ran, completions, asked, progress } = host(on, { bridge: { 'llm-prompt': [json(planOf('label', 2)), json(planOf('label', 50))], 'llm-apply': json(labelled) } })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
   await obs($, 'label')
   // The bridge plans only the cap, so it expects no more replies than were made.
   expect(bridgeCalls(ran)[0]).toEqual(['llm-prompt', ...SESSION_ARGV, '--feature', 'label', '--max-steps', '2'])
   expect(completions).toHaveLength(2)
   expect(asked).toEqual([])
+  expect(progress).toEqual([])
   // No `-o`: the sidecar's path is the bridge's default (<artifacts>/labels.json), nothing passed.
   expect(bridgeCalls(ran)[1]?.slice(-4)).toEqual(['--max-steps', '2', '--model', 'haiku'])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
@@ -435,6 +443,7 @@ test('a headless label is capped at labelMaxSteps, an interactive one asks', { o
   expect(bridgeCalls(ran)[2]).toEqual(['llm-prompt', ...SESSION_ARGV, '--feature', 'label'])
   expect(asked).toEqual(['Run 50 model calls?'])
   expect(completions).toHaveLength(52)
+  expect(progress.slice(-2)).toEqual(['Labeling step 50 of 50…', 'cleared'])
 })
 
 test('custom label options reach capture and replay and use the requested reply limit', async ($, on) => {
@@ -500,6 +509,16 @@ test('a changed prompts file is refused before sending model calls', async ($, o
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   expect((await obs($, 'analyze')).text).toContain('prompt plan changed')
   expect(completions).toEqual([])
+})
+
+test('the label progress bar clears on a direct provider failure', { options: { llm: 'env' } }, async ($, on) => {
+  const { progress } = host(on, { bridge: {
+    'llm-prompt': json(planOf('label', 3)),
+    label: { exitCode: 1, stdout: '', stderr: 'provider unavailable' },
+  } })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  expect((await obs($, 'label --max-steps 3')).text).toContain('provider unavailable')
+  expect(progress).toEqual(['Labeling 3 steps…', 'cleared'])
 })
 
 test('env mode plans first, then runs ask, fixes and label through the bridge and no completion', { options: { llm: 'env' } }, async ($, on) => {

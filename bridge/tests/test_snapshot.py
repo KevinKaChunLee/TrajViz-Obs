@@ -138,6 +138,19 @@ def test_snapshot_enrichment(tmp_session):  # title, prompts, agent label from m
     assert snap["transcript"]["session_id"] == tmp_session.id and snap["text"].startswith("Health: ")
 
 
+def test_opencode_charts_keep_real_zeros_but_skip_prompt_placeholders(native_cost_source):
+    raw, write = native_cost_source
+    raw["messages"].insert(0, {"id": "prompt", "type": "user", "content": [{"type": "text", "text": "Check"}],
+                               "time": {"created": 1790000000000}})
+    snap = _snapshot(str(write()))
+    assert snap["timeline"][0]["role"] == "user"
+    assert any(lane["id"] == "__user__" for lane in snap["swimlane"]["lanes"])
+    for series in ("tokens", "durations"):
+        assert 0 not in snap["series"][series]["steps"]
+        assert 1 in snap["series"][series]["steps"]
+    assert snap["series"]["tokens"]["fresh"][0] == 0
+
+
 @pytest.mark.parametrize("spawned_by_step", [0, 6, None])
 def test_snapshot_keeps_observed_agent_spawn_origin(tmp_session, monkeypatch, spawned_by_step):
     from trajviz_obs import snapshot as module

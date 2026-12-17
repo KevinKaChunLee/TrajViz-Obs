@@ -382,7 +382,12 @@ def build_snapshot(run: Trajectory, *, transcript_path: str, facts: TranscriptFa
     lanes = views["agent_swimlane"]["lanes"]
     lane_cap = min(max_points, max(10, LANE_BUDGET * max_points // max(1, len(lanes))))
     plan = views["plan"]["metrics"]
-    token_points = _sample_rows(tokens, max_points, ("fresh_input", "cache_read", "cache_write", "output"))
+    # A prompt is a timeline event, not an inference with zero usage and missing
+    # latency. Exclude it before downsampling, keeping the original step numbers.
+    prompts = {row["step"] for row in views["workflow"]["steps"] if row["role"] == "user"}
+    usage = [row for row in tokens if row["step"] not in prompts]
+    durations = [row for row in durations if row["step"] not in prompts]
+    token_points = _sample_rows(usage, max_points, ("fresh_input", "cache_read", "cache_write", "output"))
     duration_points = _sample_rows(durations, max_points, ("duration_s",))
     snap = {
         "schema_version": SCHEMA_VERSION,

@@ -6,7 +6,7 @@ import { Obs, type CommandResult, type RunInput, type UsageInteraction } from '.
 import { analyzeSelection, parseArgs, passArgs, quoteOption } from './shared/args.js'
 import { isSessionlessCommand, needsSessionSource, validateArguments } from './command-args.js'
 import { usageFeature } from './usage-features.js'
-import { commandText, errorMessage as message, safeText, TABS } from './tui-model.js'
+import { commandDisplay, errorMessage as message, safeText, TABS } from './tui-model.js'
 import { updatePlugin } from './update.js'
 import { UpdateNotices, type UpdateNoticeStorage } from './update-notice.js'
 import type { Snapshot, EmptySnapshot } from './types.js'
@@ -265,7 +265,8 @@ export class GuiController {
       if (result.sessionID) target = { ...target, id: result.sessionID }
       if (needsSource) { view.selected = target; job.target = target }
       if (result.snapshot && key && this.generations.get(key) === generation) { view.snapshots[target.id] = result.snapshot; delete view.errors[target.id] }
-      job.text = display(commandText(result)); job.url = result.url; job.path = result.path; job.data = result.data; job.snapshot = result.snapshot
+      const visible = commandDisplay(result)
+      job.text = display(visible.text); job.url = result.url; job.path = result.path; job.data = visible.data; job.snapshot = result.snapshot
       if (result.tab) { const tab = TABS.findIndex(name => name.toLowerCase() === result.tab?.toLowerCase()); if (tab >= 0) view.tab = tab }
       if (parsed.sub === 'label' && result.path) void this.refresh(origin)
     } catch (error) {

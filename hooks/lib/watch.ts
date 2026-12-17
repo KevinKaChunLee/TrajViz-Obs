@@ -8,7 +8,7 @@
 import type { EngineInterface, PluginOptions, SessionUsage, Timer } from 'claude-code'
 import type { EmptySnapshot, RefreshState, Snapshot } from '../../types'
 import { BridgeError } from './bridge'
-import { fmtInt, fmtPct } from './format'
+import { fmtInt, fmtPct, quantity } from './format'
 import { lockPublication, publicationGeneration } from './publication'
 import { resolveTranscript } from './session'
 import { BUSY_STALE_MS, captureSnapshot, isEmpty } from './snapshot'
@@ -26,7 +26,7 @@ export const DEBOUNCE_FACTOR = 10
 export const TOO_LARGE_BYTES = 32 * 1024 * 1024
 
 /** The status line (and the one toast) of a session too large to watch. */
-export const LARGE_SESSION_TEXT = 'obs · large session · /obs to refresh'
+export const LARGE_SESSION_TEXT = 'Large session · /obs to refresh'
 
 export type RefreshReason = 'busy' | 'debounce' | 'unchanged' | 'too-large'
 
@@ -56,13 +56,13 @@ export function shouldRefresh(now: number, refresh: RefreshState, stat: { size: 
 }
 
 /**
- * The pinned summary: `obs · ctx 24% · 49 tools 100% · 2 issues`, the
+ * The pinned summary: `ctx 24% · 49 tools 100% · 2 issues`, the
  * context figure the engine's (`$.session.usage()`), else TrajViz's.
  */
 export function statusLine(snap: Snapshot, usage: SessionUsage | null): string {
   const ctx = usage?.context.percent ?? snap.context.current_pct
   const issues = snap.counts.issues ?? snap.issues.length
-  return `obs · ctx ${fmtPct(ctx)} · ${fmtInt(snap.tools.calls)} tools ${fmtPct(snap.tools.success_rate)}${snap.tools.unknown ? ` · ${fmtInt(snap.tools.unknown)} unknown outcome${snap.tools.unknown === 1 ? '' : 's'}` : ''} · ${issues} issue${issues === 1 ? '' : 's'}`
+  return `ctx ${fmtPct(ctx)} · ${quantity(snap.tools.calls, 'tool')} ${fmtPct(snap.tools.success_rate)}${snap.tools.unknown ? ` · ${fmtInt(snap.tools.unknown)} unknown outcome${snap.tools.unknown === 1 ? '' : 's'}` : ''} · ${issues} issue${issues === 1 ? '' : 's'}`
 }
 
 /** A later draw supersedes an older one still waiting for live usage. */

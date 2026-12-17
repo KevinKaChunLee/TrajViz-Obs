@@ -179,7 +179,7 @@ test('summary and pane show TrajViz wall-clock formatting alongside per-step tim
   await ui.unmount()
 })
 
-test('pane metrics reduce inline rows and wrap large values without dropping unknown cost', async ($, on) => {
+test('pane metrics reduce inline rows and wrap large values without inventing cost when absent', async ($, on) => {
   let compact = true
   let usage: typeof USAGE | undefined = USAGE
   on('ui.render', { component: 'Pane', requestId: 'widgets-probe' }, ($, e) =>
@@ -200,7 +200,8 @@ test('pane metrics reduce inline rows and wrap large values without dropping unk
   usage = undefined
   ui = await $.ui.mount({ ...pane(56), surface: 'terminal' })
   const cells = kids(await ui.find({ key: 'pane-metric-rows' })).flatMap(kids)
-  expect(treeText(cells.find(cell => treeText(kids(cell)[0]) === 'Cost'))).toBe('Cost?')
+  expect(cells).toHaveLength(7)
+  expect(await ui.find({ type: 'Text', text: 'Cost' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -283,7 +284,8 @@ test('missing measurements stay unknown while observed zeros remain visible', as
   const ui = await $.ui.mount({ ...pane(80), surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: '0' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /100% ok · 0 failed/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /capture completeness unknown/ })).toBeDefined()
+  expect(await ui.find({ key: 'data-quality' })).toBeUndefined()
+  expect(qualitySummary({ ...ZERO_SNAPSHOT, data_quality: { ...ZERO_SNAPSHOT.data_quality!, capture_complete: false } })).toBe('Data quality: capture incomplete')
   expect(await ui.find({ type: 'Text', text: /fields unavailable|usage incomplete/ })).toBeUndefined()
   expect(treeText(await ui.find({ key: 'trend:tokens' }))).toMatch(/max 0$/)
   await ui.unmount()
@@ -399,23 +401,25 @@ test('seriesOf draws the three series the card and the pane share, in order', as
     const ui = await $.ui.mount({ ...pane(56), surface })
     // The labels, in order, each the dim line over its series; the markers named from the snapshot.
     const labels = (await ui.findAll({ type: 'Text', text: /^(tokens per step|step seconds|context occupancy)/ })).map(t => t.text)
-    expect(labels).toEqual(['tokens per step', 'step seconds · outliers at steps 97, 233', 'context occupancy · compactions at turns 209'])
-    // The stacked legend: the four segments in their colours.
-    for (const [name, color] of [['fresh', '#3b82f6'], ['cache', '#10b981'], ['write', '#14b8a6'], ['out', '#a855f7']] as const) {
-      expect((await ui.find({ type: 'Text', text: `■ ${name}` }))?.props['color']).toBe(color)
-    }
+    expect(labels).toEqual([surface === 'terminal' ? 'tokens per step' : 'tokens per step · total', 'step seconds', 'context occupancy'])
+    expect(await ui.find({ type: 'Text', text: 'outliers at steps 97, 233' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'compactions at turns 209' })).toBeDefined()
     if (surface === 'terminal') {
+      for (const [name, color] of [['fresh', '#3779db'], ['cache', '#12865d'], ['write', '#c65e28'], ['out', '#9654dd']] as const) {
+        expect((await ui.find({ type: 'Text', text: `■ ${name}` }))?.props['color']).toBe(color)
+      }
       // Three Rasters at the given columns, keyed as both renderers address them.
       expect((await ui.find({ key: 'tokens' }))?.props).toMatchObject({ columns: 56, rows: 4 })
-      expect((await ui.find({ key: 'durations' }))?.props).toMatchObject({ columns: 56, rows: 3 })
-      expect((await ui.find({ key: 'context' }))?.props).toMatchObject({ columns: 56, rows: 3 })
+      expect((await ui.find({ key: 'durations' }))?.props).toMatchObject({ columns: 56, rows: 4 })
+      expect((await ui.find({ key: 'context' }))?.props).toMatchObject({ columns: 56, rows: 4 })
       expect(await ui.findAll({ type: 'Raster' })).toHaveLength(3)
     } else {
-      // Elsewhere block glyphs, the two single series in their colours.
+      // A total line gets no per-segment legend.
+      expect(await ui.find({ type: 'Text', text: /^■/ })).toBeUndefined()
       expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
       const glyphs = await ui.findAll({ type: 'Text', text: /^[▁▂▃▄▅▆▇█·]{20,}$/ })
       expect(glyphs).toHaveLength(3)
-      expect(glyphs.map(g => g.props['color'])).toEqual([undefined, '#f59e0b', '#ec4899'])
+      expect(glyphs.map(g => g.props['color'])).toEqual(['success', 'warning', 'permission'])
     }
     await ui.unmount()
   }

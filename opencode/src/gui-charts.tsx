@@ -14,7 +14,7 @@ const axisNumber = (value: number) => Math.abs(value) >= 1000 ? compact(value) :
 const range = (bin: { start: number; end: number; step: number | null }) => `${bin.start === bin.end ? `Step ${bin.start}` : `Steps ${bin.start}–${bin.end}`}${bin.step != null && bin.start !== bin.end ? ` · sample at step ${bin.step}` : ''}`
 const shorten = (value: string, length = 16) => { const chars = Array.from(safeText(value)); return chars.length > length ? chars.slice(0, length - 1).join('') + '…' : chars.join('') }
 
-function Frame(props: { title: string; description: string; height?: number; legend?: { label: string; color: string }[]; empty?: string; children(g: Geometry): JSX.Element; axis?: Model['axis'] }) {
+function Frame(props: { title: string; description: string; caption?: string; height?: number; legend?: { label: string; color: string }[]; empty?: string; children(g: Geometry): JSX.Element; axis?: Model['axis'] }) {
   const [width, setWidth] = createSignal(480)
   const id = createUniqueId()
   let host: HTMLDivElement | undefined
@@ -38,7 +38,12 @@ function Frame(props: { title: string; description: string; height?: number; leg
     <h4>{props.title}</h4>
     <div ref={host} class="obs-chart-plot"><Show when={!props.empty} fallback={<p class="obs-chart-empty">{props.empty}</p>}><svg width="100%" height={props.height ?? 156} viewBox={`0 0 ${width()} ${props.height ?? 156}`} role="img" aria-labelledby={`${id}-title ${id}-description`}><title id={`${id}-title`}>{props.title}</title><desc id={`${id}-description`}>{props.description}</desc>{props.children(geometry())}</svg></Show></div>
     <Show when={props.legend?.length}><div class="obs-chart-legend"><For each={props.legend}>{item => <span><span class="obs-chart-swatch" style={{ 'background-color': item.color }} aria-hidden="true" />{item.label}</span>}</For></div></Show>
-    <p class="obs-chart-caption">{props.description}</p>
+    <Show when={!props.empty}>
+      <details class="obs-chart-caption">
+        <summary>{props.caption ?? 'How to read this chart'}</summary>
+        <p>{props.description}</p>
+      </details>
+    </Show>
   </section>
 }
 
@@ -56,9 +61,14 @@ function Tokens(props: { model: Model }) {
   const bins = () => props.model.tokens.bins
   const maximum = () => Math.max(1, props.model.tokens.max ?? 0)
   const partial = () => bins().some(bin => bin.samples > 0 && (bin.unknown > 0 || bin.total === null))
-  return <Frame title="Tokens per step" axis={props.model.axis} description={`Input, cache, and output from one recorded sample per bin; reasoning is shown in Context details. ${partial() ? '× marks missing or partial usage; visible segments are observed counts only.' : 'Colors distinguish fresh input, cache, and output.'}`} legend={[...channels.map(channel => ({ label: channelNames[channel], color: colors[channel] })), ...(partial() ? [{ label: '× Missing / partial', color: colors.unknown }] : [])]} empty={props.model.tokens.max === null ? 'Token usage was not recorded.' : undefined}>{g => <>
+  return <Frame title="Tokens per step" axis={props.model.axis}
+    description={`Each bar shows the largest recorded token sample in its step range. See Context for reasoning tokens.${partial() ? ' × marks partial or missing usage. Only recorded counts are shown.' : ''}`}
+    legend={[...channels.map(channel => ({ label: channelNames[channel], color: colors[channel] })),
+      ...(partial() ? [{ label: '× Missing / partial', color: colors.unknown }] : [])]}
+    empty={props.model.tokens.max === null ? 'Token usage was not recorded.' : undefined}>{g => <>
     <Axes g={g} axis={props.model.axis} maximum={maximum()} unit="tokens" />
     <For each={bins()}>{bin => {
+      if (!bin.samples) return
       const x = () => g.x((bin.start + bin.end) / 2), width = () => barWidth(g, bins().length)
       let sum = 0
       const stack = channels.flatMap(channel => { const value = bin[channel]; if (value === null) return []; const start = sum; sum += value; return [{ channel, value, start }] })
@@ -70,9 +80,15 @@ function Tokens(props: { model: Model }) {
 
 function Durations(props: { model: Model }) {
   const bins = () => props.model.durations.bins, maximum = () => Math.max(0.001, props.model.durations.max ?? 0)
-  return <Frame title="Step time" axis={props.model.axis} description="Engine step timing excludes recorded subagent waits when available; Timeline shows full recorded step duration. Each bin keeps its slowest observed sample. △ marks a bin containing source-reported outliers; × marks missing timing." legend={[{ label: 'Step time', color: colors.fresh }, { label: '△ Outlier in bin', color: colors.cache_write }, { label: '× Unknown', color: colors.unknown }]} empty={props.model.durations.max === null ? 'Step timing was not recorded.' : undefined}>{g => <>
+  return <Frame title="Step time" axis={props.model.axis}
+    description="Each bar shows the slowest measured step in its range. Recorded subagent waits are excluded when available. Timeline shows the full duration."
+    legend={[{ label: 'Step time', color: colors.fresh },
+      ...(bins().some(bin => bin.outlier) ? [{ label: '△ Outlier in range', color: colors.cache_write }] : []),
+      ...(bins().some(bin => bin.unknown) ? [{ label: '× Unknown', color: colors.unknown }] : [])]}
+    empty={props.model.durations.max === null ? 'Step timing was not recorded.' : undefined}>{g => <>
     <Axes g={g} axis={props.model.axis} maximum={maximum()} unit="seconds" />
     <For each={bins()}>{bin => {
+      if (!bin.samples) return
       const x = () => g.x((bin.start + bin.end) / 2), width = () => barWidth(g, bins().length)
       return <g><title>{range(bin)} · {number(bin.seconds)} seconds{bin.outlier ? ` · outlier steps ${bin.outliers.join(', ')}` : ''}{bin.unknown ? ` · ${bin.unknown} unknown timing samples` : ''}</title><Show when={bin.seconds !== null} fallback={bin.samples ? <path d={marker(x(), g.bottom - 4)} stroke={colors.unknown} stroke-width={1.4} fill="none" /> : undefined}><rect x={x() - width() / 2} y={g.y(bin.seconds ?? 0, maximum())} width={width()} height={Math.max(0, g.bottom - g.y(bin.seconds ?? 0, maximum()))} fill={bin.outlier ? colors.cache_write : colors.fresh} /><Show when={bin.seconds === 0}><circle cx={x()} cy={g.bottom} r={2} fill={colors.fresh} /></Show><Show when={bin.outlier}><path d={`M${x()},${g.y(bin.seconds ?? 0, maximum()) - 7}l-3,5h6z`} fill={colors.cache_write} /></Show><Show when={bin.unknown > 0}><path d={marker(x(), g.bottom - 4)} stroke={colors.unknown} stroke-width={1.4} fill="none" /></Show></Show></g>
     }}</For>
@@ -92,27 +108,42 @@ function Context(props: { model: Model }) {
       return `${command}${g.x(bin.step)},${g.y(bin.percent, maximum())}`
     }).join(' ')
   }
-  return <Frame title="Context occupancy" axis={props.model.axis} description={`Observed context / ${number(props.model.context.window)}-token window (${props.model.context.windowSource === 'default' ? 'assumed' : safeText(props.model.context.windowSource)}). Lines stop at missing samples; vertical marks show compactions. Ranges retain observed minima and maxima.${props.model.context.windowNote ? ' ' + safeText(props.model.context.windowNote) : ''}`} legend={[{ label: 'Occupancy', color: colors.output }, { label: 'Compaction', color: colors.cache_write }, { label: '× Unknown', color: colors.unknown }]} empty={props.model.context.max === null ? 'Context occupancy or its window was not recorded.' : undefined}>{g => <>
+  const source = () => props.model.context.windowSource === 'default' ? 'assumed' : safeText(props.model.context.windowSource)
+  return <Frame title="Context occupancy" axis={props.model.axis}
+    caption={`Window · ${compact(props.model.context.window)} tokens (${source()})`}
+    description={`Context used out of ${number(props.model.context.window)} tokens. Each range shows its last sample and its minimum and maximum. Lines stop at missing samples.${props.model.context.windowNote ? ' ' + safeText(props.model.context.windowNote) : ''}`}
+    legend={[{ label: 'Occupancy', color: colors.output },
+      ...(bins().some(bin => bin.compactions.length) ? [{ label: 'Compaction', color: colors.cache_write }] : []),
+      ...(bins().some(bin => bin.unknown) ? [{ label: '× Unknown', color: colors.unknown }] : [])]}
+    empty={props.model.context.max === null ? 'Context occupancy or its window was not recorded.' : undefined}>{g => <>
     <Axes g={g} axis={props.model.axis} maximum={maximum()} unit="% of window" />
-    <For each={bins()}>{bin => <g><title>{range(bin)} · context {number(bin.percent)}% · observed range {number(bin.min)}–{number(bin.max)}%{bin.unknown ? ` · ${bin.unknown} unknown samples` : ''}</title><For each={bin.compactions}>{step => <line x1={g.x(step)} x2={g.x(step)} y1={g.top} y2={g.bottom} stroke={colors.cache_write} stroke-width={1} stroke-dasharray="3 3"><title>Compaction at step {step}</title></line>}</For><Show when={bin.min !== null && bin.max !== null}><line x1={g.x((bin.start + bin.end) / 2)} x2={g.x((bin.start + bin.end) / 2)} y1={g.y(bin.min ?? 0, maximum())} y2={g.y(bin.max ?? 0, maximum())} stroke={colors.output} stroke-width={2} /></Show><Show when={bin.percent !== null && bin.step !== null}><circle cx={g.x(bin.step ?? 0)} cy={g.y(bin.percent ?? 0, maximum())} r={2} fill={colors.output} /></Show><Show when={bin.samples > 0 && (bin.percent === null || bin.unknown > 0)}><path d={marker(g.x((bin.start + bin.end) / 2), g.bottom - 4)} stroke={colors.unknown} stroke-width={1.4} fill="none" /></Show></g>}</For><path d={path(g)} fill="none" stroke={colors.output} stroke-width={2} />
+    <For each={bins()}>{bin => (bin.samples || bin.compactions.length) ? <g><title>{range(bin)} · context {number(bin.percent)}% · observed range {number(bin.min)}–{number(bin.max)}%{bin.unknown ? ` · ${bin.unknown} unknown samples` : ''}</title><For each={bin.compactions}>{step => <line x1={g.x(step)} x2={g.x(step)} y1={g.top} y2={g.bottom} stroke={colors.cache_write} stroke-width={1} stroke-dasharray="3 3"><title>Compaction at step {step}</title></line>}</For><Show when={bin.min !== null && bin.max !== null}><line x1={g.x((bin.start + bin.end) / 2)} x2={g.x((bin.start + bin.end) / 2)} y1={g.y(bin.min ?? 0, maximum())} y2={g.y(bin.max ?? 0, maximum())} stroke={colors.output} stroke-width={2} /></Show><Show when={bin.percent !== null && bin.step !== null}><circle cx={g.x(bin.step ?? 0)} cy={g.y(bin.percent ?? 0, maximum())} r={2} fill={colors.output} /></Show><Show when={bin.samples > 0 && (bin.percent === null || bin.unknown > 0)}><path d={marker(g.x((bin.start + bin.end) / 2), g.bottom - 4)} stroke={colors.unknown} stroke-width={1.4} fill="none" /></Show></g> : undefined}</For><path d={path(g)} fill="none" stroke={colors.output} stroke-width={2} />
   </>}</Frame>
 }
 
 function Tools(props: { model: Model }) {
   const rows = () => props.model.tools, maximum = () => Math.max(1, ...rows().map(row => row.calls))
-  return <Frame title="Tool calls" height={Math.max(100, rows().length * 28 + 22)} description="Top 8 tools by recorded calls. Red segments are observed failures; unknown outcomes remain separate from successes." legend={[{ label: 'Calls', color: colors.fresh }, { label: 'Observed failures', color: 'var(--obs-danger)' }, { label: '? Unknown outcomes', color: colors.unknown }]} empty={!rows().length ? 'No tool calls recorded.' : undefined}>{g => <For each={rows()}>{(row, index) => {
+  return <Frame title="Tool calls" height={Math.max(100, rows().length * 28 + 22)}
+    description="Up to eight tools ranked by call count. Each bar includes every recorded call."
+    legend={[{ label: 'Calls', color: colors.fresh },
+      ...(rows().some(row => row.errors) ? [{ label: 'Observed failures', color: 'var(--obs-danger)' }] : []),
+      ...(rows().some(row => row.unknown !== 0 || row.errors === null) ? [{ label: '? Unknown outcomes', color: colors.unknown }] : [])]}
+    empty={!rows().length ? 'No tool calls recorded.' : undefined}>{g => <For each={rows()}>{(row, index) => {
     const left = Math.min(106, g.width * .36), right = g.width - 46, plot = right - left, top = 12 + index() * 28
     const width = () => row.calls / maximum() * plot
-    return <g><title>{safeText(row.name)} · {number(row.calls)} calls · {number(row.errors)} observed failures · {number(row.unknown)} unknown outcomes</title><text x={left - 7} y={top + 11} text-anchor="end">{shorten(row.name, Math.max(6, Math.floor((left - 10) / 9)))}</text><rect x={left} y={top} width={width()} height={14} rx={2} fill={colors.fresh} /><Show when={row.errors !== null && row.errors > 0}><rect x={left} y={top} width={Math.min(row.calls, row.errors ?? 0) / maximum() * plot} height={14} rx={2} fill="var(--obs-danger)" /></Show><text x={right + 7} y={top + 11}>{compact(row.calls)}{row.unknown === null || row.unknown > 0 || row.errors === null ? ' ?' : ''}</text></g>
+    return <g><title>{safeText(row.name)} · {number(row.calls)} {row.calls === 1 ? 'call' : 'calls'} · {number(row.errors)} observed {row.errors === 1 ? 'failure' : 'failures'} · {number(row.unknown)} unknown {row.unknown === 1 ? 'outcome' : 'outcomes'}</title><text x={left - 7} y={top + 11} text-anchor="end">{shorten(row.name, Math.max(6, Math.floor((left - 10) / 9)))}</text><rect x={left} y={top} width={width()} height={14} rx={2} fill={colors.fresh} /><Show when={row.errors !== null && row.errors > 0}><rect x={left} y={top} width={Math.min(row.calls, row.errors ?? 0) / maximum() * plot} height={14} rx={2} fill="var(--obs-danger)" /></Show><text x={right + 7} y={top + 11}>{compact(row.calls)}{row.unknown === null || row.unknown > 0 || row.errors === null ? ' ?' : ''}</text></g>
   }}</For>}</Frame>
 }
 
 function Agents(props: { model: Model }) {
   const rows = () => props.model.agents
-  return <Frame title="Agent activity" axis={props.model.axis} height={Math.max(100, rows().length * 28 + 36)} description={`Recorded activity on the canonical work-step axis, including recorded user messages. ${props.model.omittedLanes ? `${props.model.omittedLanes} additional lanes omitted.` : 'Empty intervals are gaps, not measured idle time.'}${rows().some(row => row.omittedSegments > 0) ? ' Dense lanes show bins with recorded activity.' : ''}`} legend={[{ label: 'Agent activity', color: colors.output }, { label: 'User messages', color: colors.unknown }]} empty={!rows().length ? 'No agent activity recorded.' : undefined}>{g => {
+  return <Frame title="Agent activity" axis={props.model.axis} height={Math.max(100, rows().length * 28 + 36)}
+    caption={props.model.omittedLanes ? `${props.model.omittedLanes} more in the full activity view` : undefined}
+    description="Bars mark steps with recorded agent activity. Gaps can include user messages. Dense ranges group several steps."
+    empty={!rows().length ? 'No agent activity recorded.' : undefined}>{g => {
     const left = Math.min(106, g.width * .36), right = g.width - 12, span = props.model.axis.end - props.model.axis.start + 1
     const x = (step: number) => left + (step - props.model.axis.start) / span * (right - left)
-    return <><For each={rows()}>{(row, index) => <g><title>{safeText(row.label)} · {row.segments.length} recorded activity ranges</title><text x={left - 7} y={index() * 28 + 23} text-anchor="end" fill={row.kind === 'user' ? colors.unknown : colors.output}>{shorten(row.label, Math.max(6, Math.floor((left - 10) / 9)))}</text><line x1={left} x2={right} y1={index() * 28 + 18} y2={index() * 28 + 18} class="obs-chart-grid" /><Show when={row.omittedSegments === 0} fallback={<For each={row.bins}>{(count, binIndex) => <Show when={count > 0}><rect x={x(props.model.tokens.bins[binIndex()]!.start)} y={index() * 28 + 11} width={Math.max(1, x(props.model.tokens.bins[binIndex()]!.end + 1) - x(props.model.tokens.bins[binIndex()]!.start))} height={12} rx={2} fill={row.kind === 'user' ? colors.unknown : colors.output}><title>{safeText(row.label)} · {count} recorded work steps in bin {props.model.tokens.bins[binIndex()]!.start}–{props.model.tokens.bins[binIndex()]!.end}</title></rect></Show>}</For>}><For each={row.segments}>{segment => <rect x={x(segment.start)} y={index() * 28 + 11} width={Math.max(1, x(segment.end + 1) - x(segment.start))} height={12} rx={2} fill={row.kind === 'user' ? colors.unknown : colors.output}><title>{safeText(row.label)} · steps {segment.start}–{segment.end}</title></rect>}</For></Show></g>}</For><text x={left} y={g.height - 5}>{props.model.axis.start}</text><text x={right} y={g.height - 5} text-anchor="end">{props.model.axis.end}</text><text x={(left + right) / 2} y={g.height - 5} text-anchor="middle">Work step</text></>
+    return <><For each={rows()}>{(row, index) => <g><title>{safeText(row.label)} · {row.segments.length} recorded activity ranges</title><text x={left - 7} y={index() * 28 + 23} text-anchor="end" fill={colors.output}>{shorten(row.label, Math.max(6, Math.floor((left - 10) / 9)))}</text><line x1={left} x2={right} y1={index() * 28 + 18} y2={index() * 28 + 18} class="obs-chart-grid" /><Show when={row.omittedSegments === 0} fallback={<For each={row.bins}>{(count, binIndex) => <Show when={count > 0}><rect x={x(props.model.tokens.bins[binIndex()]!.start)} y={index() * 28 + 11} width={Math.max(1, x(props.model.tokens.bins[binIndex()]!.end + 1) - x(props.model.tokens.bins[binIndex()]!.start))} height={12} rx={2} fill={colors.output}><title>{safeText(row.label)} · {count} recorded work steps in bin {props.model.tokens.bins[binIndex()]!.start}–{props.model.tokens.bins[binIndex()]!.end}</title></rect></Show>}</For>}><For each={row.segments}>{segment => <rect x={x(segment.start)} y={index() * 28 + 11} width={Math.max(1, x(segment.end + 1) - x(segment.start))} height={12} rx={2} fill={colors.output}><title>{safeText(row.label)} · steps {segment.start}–{segment.end}</title></rect>}</For></Show></g>}</For><text x={left} y={g.height - 5}>{props.model.axis.start}</text><text x={right} y={g.height - 5} text-anchor="end">{props.model.axis.end}</text><text x={(left + right) / 2} y={g.height - 5} text-anchor="middle">Work step</text></>
   }}</Frame>
 }
 

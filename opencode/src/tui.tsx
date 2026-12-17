@@ -1,5 +1,5 @@
 import { Plugin } from '@opencode/plugin/tui'
-import { ErrorBoundary, For, Match, Show, Switch, createEffect, createSignal, onMount } from 'solid-js'
+import { ErrorBoundary, For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js'
 import { useTerminalDimensions } from '@opentui/solid'
 import type { ScrollBoxRenderable } from '@opentui/core'
 import { captureSession } from './collect.js'
@@ -9,8 +9,8 @@ import { Obs, type CommandResult, type UsageInteraction } from './rpc.js'
 import { analyzeSelection, parseArgs, passArgs, quoteOption } from './shared/args.js'
 import { isSessionlessCommand, needsSessionSource, validateArguments } from './command-args.js'
 import { usageFeature } from './usage-features.js'
-import { TABS, commandText, duration, errorMessage as errorText, failures, metrics, quantity, safeText, sections, statusText, type Section } from './tui-model.js'
-import { agentFailureTone, healthRowTone, healthStatusLabel, metricTone, resultFragments, type Tone } from './presentation.js'
+import { TABS, commandDisplay, duration, errorMessage as errorText, failures, metrics, quantity, resultNavigation, type PageRequest, safeText, sections, statusText, type Section } from './tui-model.js'
+import { agentFailureTone, comparisonTone, healthRowLabel, healthRowTone, metricTone, resultFragments, type Tone } from './presentation.js'
 import { TerminalCharts, TerminalText, terminalPalette } from './tui-charts.js'
 import { updatePlugin } from './update.js'
 import { UpdateNotices } from './update-notice.js'
@@ -42,6 +42,7 @@ const localTime = (stamp: string): string => {
 
 /** Direct UI commands never submit an agent prompt or alter conversation history. */
 export function setup(context: Plugin.Context): () => void {
+  const [resultID, setResultID] = createSignal<string>()
   const [confirmation, setConfirmation] = createSignal<{ action: 'update' | 'model'; accept(): void; cancel(): void; move(amount: number): void; page(direction: number): void }>()
   const [settings, updateSettings] = context.storage.store('settings', { initial: { watch: context.options.watch !== false, statusline: context.options.statusline === true } })
   const [noticeStates, updateNoticeStates] = context.storage.store<{ values: Record<string, UpdateNoticeState> }>('update-notices', { initial: { values: {} } })
@@ -215,9 +216,9 @@ export function setup(context: Plugin.Context): () => void {
   const Action = (props: { label: string; run(): void }): ReturnType<typeof Text> => <text fg={palette().tone('info')} onMouseDown={props.run}>{`[${props.label}]`}</text>
   const Text = (props: { children: string; muted?: boolean; tone?: Tone }) => <TerminalText palette={palette()} muted={props.muted} tone={props.tone}>{props.children}</TerminalText>
 
-  function showResult(runID: string): void {
+  function showResult(runID: string, back?: PageRequest): void {
     context.ui.dialog.set({ size: 'large', centered: true })
-    context.ui.dialog.show(() => <Result runID={runID} />)
+    context.ui.dialog.show(() => <Result runID={runID} back={back} />)
   }
 
   // A native dialog.confirm() can remain pending after a command or its plugin
@@ -241,11 +242,27 @@ export function setup(context: Plugin.Context): () => void {
         context.ui.dialog.set({ size: 'large', centered: true }); visible = true; setConfirmation(controls)
         const Confirmation = () => {
           const terminal = useTerminalDimensions()
+          // Submit and confirm must be separate key presses. Bind only after
+          // this dialog mounts, and ignore repeats from a held Enter key.
+          const [ready, setReady] = createSignal(false)
+          onMount(() => {
+            const timer = setTimeout(() => setReady(true), 0)
+            onCleanup(() => clearTimeout(timer))
+          })
+          context.keymap.layer(() => ({
+            mode: 'global', priority: 10, enabled: () => ready() && confirmation() === controls,
+            commands: ['return', 'y'].map(bind => ({
+              bind, title: 'Accept confirmation',
+              run: (_, event) => {
+                if (ready() && confirmation() === controls && (!event?.eventType || event.eventType === 'press') && !event?.repeated) accept()
+              },
+            })),
+          }))
           return <box flexDirection="column" gap={1} padding={1}>
             <Text tone="info">{safeText(question.title)}</Text>
             <scrollbox ref={scroll} height={Math.max(3, Math.min(18, terminal().height - 12))} scrollX={false}><Text>{safeText(question.message)}</Text></scrollbox>
             <box flexDirection="row" flexWrap="wrap" gap={2}><Action label={action === 'update' ? 'u Update' : 'r Run'} run={accept} /><Action label="x Cancel" run={() => finish(false, true)} /></box>
-            <Text muted>↑↓ scroll · x/Esc cancel</Text>
+            <Text muted>Enter/y accept · x/Esc cancel · ↑↓ scroll</Text>
           </box>
         }
         context.ui.dialog.show(() => <Confirmation />, () => { visible = false; finish(false, false) })
@@ -253,8 +270,20 @@ export function setup(context: Plugin.Context): () => void {
     })
   }
 
-  function Result(props: { runID: string }) {
+  function Result(props: { runID: string; back?: PageRequest }) {
     const job = () => state.jobs[props.runID]
+    const page = createMemo(() => {
+      const current = job()
+      return current && !current.pending ? resultNavigation(current.args, current.data, props.back) : undefined
+    })
+    const changePage = (direction: 'previous' | 'next') => {
+      const current = job(), request = page()?.[direction]
+      if (request && current && resultID() === props.runID) return execute(request.args, current.sessionID, 'dialog', request.back)
+    }
+    // OpenCode leaves the pane focused behind the modal. Give only the
+    // topmost dialog the shared navigation keys, including during replacement.
+    onMount(() => setResultID(props.runID))
+    onCleanup(() => { if (resultID() === props.runID) setResultID(undefined) })
     const terminal = useTerminalDimensions()
     const [width, setWidth] = createSignal(24)
     const snapshot = () => { const value = job()?.snapshot; return value && !value.empty ? value : undefined }
@@ -266,10 +295,12 @@ export function setup(context: Plugin.Context): () => void {
       context.ui.dialog.clear(); void command('pane')
     }
     const browser = () => { const url = job()?.url; if (url) void openURL(url) }
-    context.keymap.layer(() => ({ mode: 'global', commands: [
+    context.keymap.layer(() => ({ mode: 'global', priority: 5, enabled: () => resultID() === props.runID && !confirmation(), commands: [
       { bind: 'c', title: 'Cancel obs command', enabled: () => !!job()?.pending, run: () => cancel(job()?.sessionID) },
       { bind: 'p', title: 'Open live pane', run: livePane },
       { bind: 'o', title: 'Open dashboard URL', enabled: () => !!job()?.url, run: browser },
+      { bind: 'b', title: 'Previous rows', enabled: () => !!page()?.previous, run: () => changePage('previous') },
+      { bind: 'n', title: 'Next rows', enabled: () => !!page()?.next, run: () => changePage('next') },
       { bind: 'x', title: 'Close result', run: () => context.ui.dialog.clear() },
       { bind: 'down', title: 'Scroll down', run: () => scroll?.scrollBy(1) },
       { bind: 'up', title: 'Scroll up', run: () => scroll?.scrollBy(-1) },
@@ -281,11 +312,14 @@ export function setup(context: Plugin.Context): () => void {
     return <box flexDirection="column" gap={1} padding={1}>
       <Text>{`TrajViz Obs · ${(job()?.args || 'overview').slice(0, 100)}`}</Text>
       <scrollbox ref={scroll} height={Math.max(3, Math.min(24, terminal().height - 14))} scrollX={false} contentOptions={{gap:1}} onSizeChange={() => setWidth(Math.max(8,(scroll?.width ?? 26)-2))}>
+        <Show when={page()?.previous || page()?.next}><Text muted>{page()!.label}</Text></Show>
         <TerminalText palette={palette()} fragments={resultFragments(job()?.text || 'Loading…',job()?.snapshot,job()?.data)}/>
         <Show when={snapshot()}><TerminalCharts snapshot={snapshot()!} width={width()} palette={palette()} mode="overview" compact/></Show>
       </scrollbox>
-      <box flexDirection="row" flexWrap="wrap" gap={2}>
+      <box flexDirection="row" flexWrap="wrap" columnGap={2} rowGap={0}>
         <Show when={job()?.pending}><Action label="c Cancel" run={() => { void cancel(job()?.sessionID) }} /></Show>
+        <Show when={page()?.previous}><Action label="b Prev" run={() => changePage('previous')} /></Show>
+        <Show when={page()?.next}><Action label="n Next" run={() => changePage('next')} /></Show>
         <Show when={job()?.url}><Action label="o Open URL" run={browser} /></Show>
         <Action label="p Live pane" run={livePane} />
         <Action label="x Close" run={() => context.ui.dialog.clear()} />
@@ -294,7 +328,7 @@ export function setup(context: Plugin.Context): () => void {
     </box>
   }
 
-  async function execute(args: string, base: string, presentation: 'dialog' | 'pane'): Promise<void> {
+  async function execute(args: string, base: string, presentation: 'dialog' | 'pane', back?: PageRequest): Promise<void> {
     const started = performance.now(), feature = presentation === 'dialog' ? usageFeature(args) : undefined
     if (state.running[base]) {
       if (feature) interaction(base, feature, 'rejected', started)
@@ -310,7 +344,7 @@ export function setup(context: Plugin.Context): () => void {
       draft.running[base] = runID
       draft.jobs[runID] = { args, sessionID: base, text: `Running /obs ${args || 'overview'}…`, pending: true }
     })
-    if (presentation === 'dialog') showResult(runID)
+    if (presentation === 'dialog') showResult(runID, back)
     let target = base
     let stopFork: (() => void) | undefined
     let generation: number | undefined
@@ -401,10 +435,11 @@ export function setup(context: Plugin.Context): () => void {
       check()
       target = result.sessionID ?? target
       if (disposed) return
+      const visible = commandDisplay(result)
       update(draft => {
         if (base !== 'home' && needsSource) draft.selected[base] = target
         if (result.snapshot && generations.get(target) === generation) { draft.snapshots[target] = result.snapshot; delete draft.errors[target] }
-        draft.jobs[runID] = { args, sessionID: base, ...(needsSource ? { targetID: target } : {}), text: displayResult(commandText(result)), pending: false, url: result.url, path: result.path, snapshot: result.snapshot, data: result.data }
+        draft.jobs[runID] = { args, sessionID: base, ...(needsSource ? { targetID: target } : {}), text: displayResult(visible.text), pending: false, url: result.url, path: result.path, snapshot: result.snapshot, data: visible.data }
         if (result.tab) { const tab = TABS.findIndex(name => name.toLowerCase() === result.tab?.toLowerCase()); if (tab >= 0) draft.tab = tab }
       })
       if (presentation === 'pane' && !result.snapshot) await refresh(target)
@@ -496,10 +531,15 @@ export function setup(context: Plugin.Context): () => void {
     const moreIssues = () => Math.max(0,(props.snapshot?.counts.issues ?? props.snapshot?.issues.length ?? 0)-shownIssues().length)
     return <box flexDirection="column" flexShrink={0}>
       <Show when={!trend()}><Text tone="info">{props.section.title}</Text></Show>
-      <Switch fallback={<Text muted={props.section.title==='Notes'}>{props.section.lines.join('\n')}</Text>}>
+      <Switch fallback={<Text muted={props.section.title==='Notes'} tone={props.section.title==='Before and after' ? comparisonTone(props.snapshot?.auto_fix_comparison?.status) : undefined}>{props.section.lines.join('\n')}</Text>}>
         <Match when={trend()}><TerminalCharts snapshot={props.snapshot!} width={props.width} palette={palette()} mode="overview" compact={props.compact}/></Match>
         <Match when={props.snapshot && props.section.title==='Health'}>
-          <For each={props.snapshot?.health??[]}>{row=><Text tone={healthRowTone(props.snapshot!,row)}>{`${row.metric}: ${row.label} · ${healthStatusLabel(row.status)}`}</Text>}</For>
+          <box flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={0}>
+            <For each={props.snapshot?.health??[]}>{row => {
+              const tone = () => healthRowTone(props.snapshot!, row)
+              return <Text tone={tone()}>{`${row.metric.replaceAll('_', ' ')}: ${tone() === 'neutral' ? '' : row.label + ' · '}${healthRowLabel(props.snapshot!, row)}`}</Text>
+            }}</For>
+          </box>
         </Match>
         <Match when={props.snapshot && ['Top issues','Issues'].includes(props.section.title)}>
           <For each={shownIssues()} fallback={<Text>{props.section.lines.join('\n')}</Text>}>{(issue,index)=><box flexDirection="column" flexShrink={0}>
@@ -530,6 +570,12 @@ export function setup(context: Plugin.Context): () => void {
     const terminal = useTerminalDimensions()
     const compact = () => terminal().height < 34
     const short = () => terminal().height < 24
+    const focused = () => props.panel.focused && !resultID() && !confirmation()
+    const metricWidth = () => {
+      const available = Math.max(8, props.panel.width - 4)
+      const columns = Math.max(1, Math.min(4, Math.floor((available + 2) / 25)))
+      return Math.floor((available + 2) / columns) - 2
+    }
     const provenance = () => `${id()===props.panel.sessionID?'Current session':'Saved session'}${state.files[id()]?.captureSessionID?` · ${state.files[id()]!.captureSessionID}`:''}${known()?.title?` · ${known()!.title}`:''}`
     const selectTab = (tab: number) => {
       if (tab !== state.tab) paneAction(props.panel.sessionID, 'pane.tab', () => update(draft => { draft.tab = tab }))
@@ -545,7 +591,7 @@ export function setup(context: Plugin.Context): () => void {
     onMount(() => props.panel.focus())
     createEffect(() => { const target = id(); if (!state.snapshots[target] && !state.errors[target]) void refresh(target) })
     context.keymap.layer(() => ({
-      mode: 'global', enabled: () => props.panel.focused,
+      mode: 'global', enabled: focused,
       commands: [
         ...TABS.map((name, index) => ({ bind: String(index + 1), title: name, run: () => selectTab(index) })),
         { bind: 'down', title: 'Scroll pane down', run: () => scroll?.scrollBy(1) },
@@ -572,17 +618,20 @@ export function setup(context: Plugin.Context): () => void {
         <Action label={short()?'f Full':'f Fullscreen'} run={fullscreen} />
         <Action label="x Close" run={close} />
       </box>
-      <Text muted>{short()?id()===props.panel.sessionID?'Current session':'Saved session':provenance()}</Text>
+      <Text muted={!focused()} tone="info">{`${focused() ? '● Focused' : 'Click to focus'} · ${short()?id()===props.panel.sessionID?'Current session':'Saved session':provenance()}`}</Text>
       <scrollbox id="obs-pane-body" ref={scroll} flexGrow={1} minHeight={0} scrollX={false} contentOptions={{ gap: 1 }}>
         <Show when={short()}><Text muted>{provenance()}</Text></Show>
         <Show when={state.errors[id()]}><Text tone="danger">{`Unable to refresh: ${state.errors[id()]}. Press r to retry.`}</Text></Show>
         <Show when={state.tab === 0 && snapshot() && !snapshot()!.empty}>
-          <box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={compact() ? 0 : 1}>
-            <For each={metrics(snapshot() as Snapshot)}>{metric => <box flexDirection="column" width={Math.max(16, Math.floor((props.panel.width - 6) / 2))}>
-              <Show when={!compact()} fallback={<Text tone={metricTone(known()!,metric.label)}>{`${metric.label}: ${metric.value}`}</Text>}>
-                <Text muted>{metric.label}</Text><Text tone={metricTone(known()!,metric.label)}>{metric.value}</Text><Show when={metric.detail}><Text muted>{metric.detail!}</Text></Show>
-              </Show>
-            </box>}</For>
+          <box flexDirection="column" flexShrink={0}>
+            <box flexDirection="row" flexWrap="wrap" columnGap={2} flexShrink={0}>
+              <For each={metrics(known()!)}>{metric => <box width={metricWidth()}>
+                <TerminalText palette={palette()} fragments={[
+                  {text: `${metric.label}: `}, {text: safeText(metric.value), tone: metricTone(known()!,metric.label), emphasis:'value'},
+                ]} />
+              </box>}</For>
+            </box>
+            <Text muted>{`${quantity(known()!.counts.prompts, 'prompt')} · ${known()!.tools.calls ? 'Tools: ' + failures(known()!.tools.failed, known()!.tools.unknown) : 'No tool calls'} · p95 ${duration(known()!.timing.p95_step_s)}`}</Text>
           </box>
         </Show>
         <Show when={known() && [1,4,5].includes(state.tab)}><TerminalCharts snapshot={known()!} width={props.panel.width-4} palette={palette()} mode={state.tab===1?'tools':state.tab===4?'agents':'context'} compact={compact()}/></Show>

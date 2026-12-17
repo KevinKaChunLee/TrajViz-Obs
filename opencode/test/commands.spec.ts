@@ -40,6 +40,15 @@ function fixture(responses: Record<string, unknown> = {}, options: Options = {})
 }
 
 describe('OpenCode obs command contract', () => {
+  test('only the 1.x sidebar receives the capture path for a pinned file', async () => {
+    const { backend, execute } = fixture()
+    Object.assign(backend, { resolve: async () => ({ sessionID: 'file-hash', path: '/tmp/session.json' }) })
+    expect((await execute('pane --session /tmp/session.json')).path).toBeUndefined()
+    Object.assign(backend, { isV1: true })
+    expect(await execute('pane --session /tmp/session.json')).toMatchObject({ sessionID: 'file-hash', path: '/tmp/session.json' })
+    expect((await execute('overview --session /tmp/session.json')).path).toBeUndefined()
+  })
+
   test('doctor aligns runtime details and mode for each host while keeping the structured document', async () => {
     const doctor = {
       python: '3.14.0', trajviz: { version: '0.7.1', path: '/runtime/trajviz' },

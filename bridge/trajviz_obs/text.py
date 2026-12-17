@@ -45,7 +45,13 @@ def _duration(seconds: Any) -> str:
 
 
 def _health(snap: dict) -> str:
-    pairs = [f"{h.get('metric')} {h.get('status') or '?'} ({h.get('label')})" for h in snap.get("health") or []]
+    pairs = []
+    for row in snap.get("health") or []:
+        metric, label = row.get("metric"), row.get("label")
+        if label is None or str(label).strip().lower() in {"", "n/a", "unknown", "unavailable", "?", "—"}:
+            pairs.append(f"{metric} unavailable")
+        else:
+            pairs.append(f"{metric} {row.get('status') or '?'} ({label})")
     return "Health: " + (" · ".join(pairs) if pairs else "none")
 
 

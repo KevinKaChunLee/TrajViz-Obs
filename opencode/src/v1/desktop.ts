@@ -5,7 +5,7 @@ import path from 'node:path'
 import { Backend } from '../backend.js'
 import { record } from '../collect.js'
 import { runCommand } from '../commands.js'
-import { healthRowTone, healthStatusLabel } from '../presentation.js'
+import { healthRowLabel } from '../presentation.js'
 import type { CommandResult } from '../rpc.js'
 import { SUBCOMMANDS } from '../shared/args.js'
 import { telemetryAgentVersion } from '../shared/telemetry-version.js'
@@ -116,7 +116,7 @@ function display(result: CommandResult, args: string, backend: Backend) {
   if (!snap || snap.empty) return 'TrajViz Obs · Complete an assistant response first, then run /obs.'
   const health = (snap.health ?? [])
     .filter(row => ['Cache Efficiency', 'Tool Success', 'Throughput', 'Errors'].includes(row.metric))
-    .map(row => '- ' + row.metric + ' · ' + (healthRowTone(snap, row) === 'neutral' ? 'Unavailable' : healthStatusLabel(row.status)))
+    .map(row => '- ' + row.metric + ' · ' + healthRowLabel(snap, row))
   const issues = snap.issues ?? []
   const count = snap.availability?.issues?.status === 'unavailable' ? 'unavailable' : snap.counts.issues ?? issues.length
   return [

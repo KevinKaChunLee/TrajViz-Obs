@@ -1,8 +1,79 @@
 import type { EmptySnapshot, Snapshot } from './types.js'
+import { parseArgs, quoteArgument, tokenize } from './shared/args.js'
 
 export const TABS = ['Overview', 'Tools', 'Issues', 'Patterns', 'Agents', 'Context', 'Timeline'] as const
 export type Tab = typeof TABS[number]
 export type Section = { title: string; lines: string[] }
+
+type ResultPage = { label: string; previous?: string; next?: string }
+type Page = { unit: string; offset: number; count: number; total: number }
+export type PageRequest = { args: string; back?: PageRequest }
+
+/** Keep visited offsets only for the lifetime of this result. With clipped
+ * pages, subtracting the requested limit can jump over a page on the way back. */
+export function resultNavigation(args: string, data: unknown, back?: PageRequest) {
+  const page = resultPage(args, data)
+  return page && {
+    label: page.label,
+    previous: page.previous ? back ?? { args: page.previous } : undefined,
+    next: page.next ? { args: page.next, back: { args, back } } : undefined,
+  }
+}
+
+/** Keep the command and its session selector intact. A clipped page may contain
+ * fewer rows than requested, and grouped sparklines page by line, not point. */
+export function resultPage(args: string, data: unknown): ResultPage | undefined {
+  if (!data || typeof data !== 'object' || !('rows_total' in data)) return
+  const { sub, flags } = parseArgs(args)
+  if (!['view', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline'].includes(sub)) return
+  const limit = Number(flags.limit ?? 25), offset = Number(flags.offset ?? 0)
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 500) return
+  const { page, inline } = data as { page?: Page; inline?: { data?: unknown } }
+  if (!page && inline?.data !== undefined) return // the bridge supplied the entire JSON document
+  if (page && (page.offset !== offset || !['lines', 'rows'].includes(page.unit))) return
+  const total = page ? page.total : data.rows_total
+  if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) return
+  const unit = page?.unit === 'lines' ? 'Lines' : 'Rows'
+  if (!total) return { label: 'No ' + unit.toLowerCase() }
+  const remaining = Math.max(0, total - offset)
+  const count = page ? page.count : Math.min(limit, remaining)
+  if (!Number.isInteger(count) || count < 0 || count > Math.min(limit, remaining)) return
+  const tokens = tokenize(args).filter((token, i, all) =>
+    !/^-{1,2}offset(?:=|$)/.test(token) && !/^-{1,2}offset$/.test(all[i - 1] ?? ''))
+  const command = tokens.map(token => !token || /[\s"'\\]/.test(token) ? quoteArgument(token) : token).join(' ')
+  const at = (value: number) => `${command} --offset ${value}`
+  return {
+    label: count ? `${unit} ${offset + 1}–${offset + count} of ${total}` : `No ${unit.toLowerCase()} at this offset · ${total} total`,
+    ...(offset ? { previous: at(Math.max(0, Math.min(offset, total) - limit)) } : {}),
+    ...(count && count < remaining ? { next: at(offset + count) } : {}),
+  }
+}
+
+/** Row cards can exceed the UI text cap even when the original table fit the bridge.
+ * Advance only through complete visible rows. Keep the original view file intact. */
+export function commandDisplay(result: { text: string; data?: unknown }): { text: string; data?: unknown } {
+  const text = commandText(result), data = result.data
+  if (text.length <= 64_000 || !data || typeof data !== 'object') return { text, data }
+  const { inline, page } = data as { inline?: { table?: string; series?: string }; page?: Page }
+  const source = inline?.table ?? inline?.series
+  if (typeof source !== 'string' || !page || !Number.isSafeInteger(page.count) || page.count < 2 ||
+      !result.text.includes(source)) return { text, data }
+  const lines = source.split('\n'), header = inline?.table ? 2 : 0
+  if (lines.length < header + page.count) return { text, data }
+  // The bridge emits one line per record, plus an optional table header and a range footer.
+  const render = (count: number) => {
+    const body = lines.slice(0, header + count).join('\n')
+    const range = `${page.unit} ${page.offset + 1}–${page.offset + count} of ${page.total}`
+    return commandText({ text: result.text.replace(source, () => body + '\n\n' + range), data })
+  }
+  let low = 1, high = page.count - 1
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (render(mid).length <= 64_000) low = mid
+    else high = mid - 1
+  }
+  return { text: render(low), data: { ...data, page: { ...page, count: low } } }
+}
 
 /** Wide Markdown tables become readable row cards in the native result dialog. */
 export function commandText(result: { text: string; data?: unknown }): string {
@@ -106,8 +177,11 @@ const sumMeasured = (values: readonly (number | null | undefined)[]): number | n
     ? values.reduce((sum, value) => sum + value, 0) : null
 
 export const failures = (errors: number | null, unknown = 0): string => unknown > 0
-  ? `${compact(errors)} observed failures · ${compact(unknown)} unknown outcome${unknown === 1 ? '' : 's'}`
+  ? `${quantity(errors, 'observed failure')} · ${quantity(unknown, 'unknown outcome')}`
   : errors === null ? 'failures unknown' : `${compact(errors)} failed`
+
+const toolOutcomes = (snap: Snapshot) => snap.tools.calls === 0 ? 'No calls'
+  : `${percent(snap.tools.success_rate)} success · ${failures(snap.tools.failed, snap.tools.unknown)}`
 
 const unavailable = (snap: Snapshot, view: string): boolean => snap.availability?.[view]?.status === 'unavailable'
 
@@ -155,7 +229,7 @@ export function metrics(snap: Snapshot): { label: string; value: string; detail?
   const cacheHealth = snap.health.find(row => /cache[\s_]*efficien/i.test(row.metric))
   return [
     { label: 'Steps', value: compact(snap.counts.assistant_steps), detail: `${compact(snap.counts.prompts)} prompt${snap.counts.prompts === 1 ? '' : 's'}` },
-    { label: 'Tools', value: compact(snap.tools.calls), detail: `${percent(snap.tools.success_rate)} success · ${failures(snap.tools.failed, snap.tools.unknown)}` },
+    { label: 'Tools', value: compact(snap.tools.calls), detail: toolOutcomes(snap) },
     { label: 'Tokens', value: compact(snap.tokens.total), detail: `${compact(snap.tokens.output)} output` },
     { label: 'Context', value: percent(snap.context.current_pct), detail: `peak ${percent(snap.context.peak_pct)} of ${compact(snap.context.window)}` },
     { label: cacheHealth ? 'Cache efficiency' : 'Cache read', value: cacheHealth ? cacheHealth.status === 'unavailable' ? 'unavailable' : cacheHealth.label : cacheTotal && snap.tokens.cache_read !== null ? percent(snap.tokens.cache_read / cacheTotal * 100) : '—', detail: `${compact(snap.tokens.cache_write)} written` },
@@ -212,7 +286,7 @@ export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number
   let result: Section[]
   switch (tab) {
     case 1: {
-      const tools = [`${quantity(snap.tools.calls, 'call')} · ${percent(snap.tools.success_rate)} success · ${failures(snap.tools.failed, snap.tools.unknown)}`]
+      const tools = [(snap.tools.calls ? quantity(snap.tools.calls, 'call') + ' · ' : '') + toolOutcomes(snap)]
       if (layout === 'text') {
         const maximum = Math.max(1, ...snap.tools.by_tool.map(row => row.calls))
         const width = Math.max(4, Math.min(20, Math.floor(columns / 3)))
@@ -295,8 +369,8 @@ export function sections(snap: Snapshot | EmptySnapshot | undefined, tab: number
           ...(phase ? [phase] : []),
         ] },
       ]
-      const quality = qualityLines(snap)
-      if (quality.length) result.splice(1, 0, { title: 'Data quality', lines: quality })
+      const quality = layout === 'terminal' ? [qualitySummary(snap)].filter(Boolean) : qualityLines(snap)
+      if (quality.length) result.splice(layout === 'terminal' ? 2 : 1, 0, { title: 'Data quality', lines: quality })
       if (snap.auto_fix_comparison) result.unshift({ title: 'Before and after', lines: [snap.auto_fix_comparison.summary] })
     }
   }

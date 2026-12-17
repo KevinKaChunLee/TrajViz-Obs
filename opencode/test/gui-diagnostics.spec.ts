@@ -65,8 +65,30 @@ test('Desktop Tools, Agents and Context each draw one chart and retain complemen
   expect(agents.split('/obs view agent_swimlane')).toHaveLength(2)
   expect(agents).toContain('obs-agent-name')
   expect(context).not.toContain('Window source:')
-  // The accessible SVG description mirrors the one visible caption.
+  // The accessible description and the collapsed chart explanation share one source.
   expect(context.replace(/<desc[^>]*>.*?<\/desc>/g, '').split(snapshot.context.window_note)).toHaveLength(2)
+  expect(context).toContain('class="obs-chart-caption"><summary>Window')
   expect(context).toContain('largest drop')
   expect(context).toContain('Token use')
+})
+
+test('Desktop collapses chart help and only explains markers that occur in the session', () => {
+  const snapshot = structuredClone(SNAPSHOT)
+  snapshot.swimlane.total_steps = 3
+  snapshot.swimlane.lanes = []
+  snapshot.series.durations = { steps: [0, 1, 2], seconds: [null, 0, 3], outliers: [] }
+  snapshot.series.tokens = { steps: [0, 1], fresh: [0, 1], cache_read: [0, 2], cache_write: [0, 3], output: [0, 4] }
+  snapshot.series.context = { turns: [1, 2], occupancy: [200, 250], compactions: [] }
+  snapshot.swimlane.lanes.push({ id: '__user__', label: 'User', segments: [{ start: 0, end: 0 }] })
+  const html = render(snapshot, 0).replace(/<!--.*?-->/g, '')
+  expect(html.match(/<details[^>]* class="obs-chart-caption">/g)).toHaveLength(3)
+  expect(html).not.toMatch(/× Unknown|△ Outlier|Compaction<|Step 0 · unknown|Step 0\nFresh/)
+  expect(html).toContain('Step 1 · 0 seconds')
+  const agents = render(snapshot, 4)
+  expect(agents).not.toContain('>User<')
+  snapshot.series.durations.seconds[1] = null
+  snapshot.series.durations.outliers = [2]
+  snapshot.series.context.compactions = [1]
+  const flagged = render(snapshot, 0).replace(/<!--.*?-->/g, '')
+  for (const label of ['× Unknown', '△ Outlier in range', 'Compaction at step 1']) expect(flagged).toContain(label)
 })

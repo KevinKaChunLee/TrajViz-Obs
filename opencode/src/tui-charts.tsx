@@ -1,7 +1,7 @@
 import { For, Show, createMemo } from 'solid-js'
-import type { ResolvedTheme } from '@opencode/theme/tui'
+import type { HueScale, ResolvedTheme } from '@opencode/theme/tui'
 import type { RGBA } from '@opentui/core'
-import { charts, type TokenBin } from './charts.js'
+import { charts } from './charts.js'
 import { compact, duration, latestPhaseLabel, percent, quantity, safeText } from './tui-model.js'
 import type { Fragment, Tone } from './presentation.js'
 import type { Snapshot } from './types.js'
@@ -45,6 +45,21 @@ export function terminalPalette(theme: ResolvedTheme): TerminalPalette {
     if (!enabled) return theme.text.base
     // A larger margin keeps categorical text readable after ANSI256 rounding.
     if (tone === 'agent') return readable(theme.hue?.accent?.[500] ?? theme.text.base, theme.hue?.accent, 7)
+    // The 2.5 light theme supplies a literal amber with insufficient contrast.
+    // Blend toward its text color before trying the near-black end of the ramp.
+    if (tone === 'warning') {
+      const hues: Partial<Record<string, HueScale>> = theme.hue ?? {}
+      const ramp = hues.warning ?? hues.amber ?? hues.orange
+      const preferred = theme.text.feedback?.warning?.base ?? theme.text.base
+      if (ramp && readable(preferred) === theme.text.base && preferred !== theme.text.base) {
+        const from = channels(preferred), to = channels(theme.text.base)
+        if (from && to) for (const amount of [0.25, 0.4, 0.55]) {
+          const shade = '#' + from.slice(0, 3).map((c, i) => Math.round(c + (to[i]! - c) * amount).toString(16).padStart(2, '0')).join('')
+          if (readable(shade) === shade) return shade
+        }
+      }
+      return readable(preferred, ramp)
+    }
     return tone === 'neutral' ? theme.text.base : readable(theme.text.feedback?.[tone === 'danger' ? 'error' : tone]?.base ?? theme.text.base)
   }
   return { base: theme.text.base, muted: enabled ? readable(theme.text.muted) : theme.text.base, enabled, ascii, tone: color,
@@ -77,60 +92,66 @@ export function TerminalText(props: { palette: TerminalPalette; children?: strin
 
 type Cell = { text: string; color?: Color }
 const glyphs = '▁▂▃▄▅▆▇█'
-const level = (value: number, max: number | null, ascii: boolean): string => value === 0 ? '_' : ascii ? '#' : glyphs[Math.min(7, Math.max(0, Math.ceil(value / (max || value) * 8) - 1))]!
+const level = (value: number | null, max: number | null, ascii: boolean): string => {
+  if (value === null) return ' '
+  if (value === 0) return '_'
+  return (ascii ? '.:-=+*#@' : glyphs)[Math.min(7, Math.max(0, Math.ceil(value / (max || value) * 8) - 1))]!
+}
 
 /** Compact charts share actual work-step bins; no horizontal position implies wall time. */
 export function TerminalCharts(props: { snapshot: Snapshot; width: number; palette: TerminalPalette; mode: 'overview'|'tools'|'agents'|'context'; compact?: boolean }) {
   const width = () => Math.max(8, Math.floor(props.width))
-  const margin = () => Math.min(12, Math.max(5, Math.floor(width() / 3)))
-  const columns = () => Math.max(1, Math.min(48, width() - margin()))
+  const margin = () => Math.min(12, Math.max(5, Math.floor(width() * 0.4)))
+  const showPeak = () => props.mode === 'overview' && width() >= 24
+  const columns = () => Math.max(1, Math.min(48, width() - margin() - (showPeak() ? 7 : 0)))
   const model = createMemo(() => charts(props.snapshot, columns()))
   const text = (value: string, tone?: Tone) => <TerminalText palette={props.palette} tone={tone}>{value}</TerminalText>
-  const Row = (row: { label?: string; cells: Cell[] }) => <box flexDirection="row" flexShrink={0} width={width()}>
-    <text width={margin()} truncate wrapMode="none" fg={props.palette.muted} flexShrink={0}>{chartLabel(row.label ?? '',margin() - 1,props.palette.ascii)}</text>
-    <text width={columns()} wrapMode="none" flexShrink={0} fg={props.palette.base}><For each={row.cells}>{cell => <span style={{fg:cell.color ?? props.palette.base}}>{cell.text}</span>}</For></text>
+  const Row = (row: { label: string; cells: Cell[]; peak?: string }) => <box flexDirection="row" flexShrink={0} width={width()}>
+    <text width={margin()} truncate wrapMode="none" fg={props.palette.muted} flexShrink={0}>{chartLabel(row.label,margin() - 1,props.palette.ascii)}</text>
+    <text width={Math.min(columns(), row.cells.length)} wrapMode="none" flexShrink={0} fg={props.palette.base}><For each={row.cells}>{cell => <span style={{fg:cell.color ?? props.palette.base}}>{cell.text}</span>}</For></text>
+    <Show when={showPeak() && row.peak}>{peak => <text width={7} wrapMode="none" truncate fg={props.palette.muted}>{` ${peak()}`}</text>}</Show>
   </box>
   const axis = () => text(`Work steps #${model().axis.start}–#${model().axis.end} · ${model().tokens.bins.length} bins`, 'info')
-  const keys = ['fresh','cache_read','cache_write','output'] as const
-  const tokenCell = (bin: TokenBin, row: number, height: number): Cell => {
-    if (!bin.samples) return {text:' '}
-    if (bin.knownTotal === null) return {text:row === 0 ? '?' : ' '}
-    if (bin.unknown && row === 0) return {text:'?'}
-    if (bin.knownTotal === 0) return {text:row === height - 1 ? '_' : ' '}
-    const y = (height - row - 0.5) / height * (model().tokens.max || bin.knownTotal)
-    if (y > bin.knownTotal) {
-      if (row !== height - 1) return {text:' '}
-      const index = keys.findIndex(key=>(bin[key] ?? 0)>0)
-      return {text:props.palette.enabled && !props.palette.ascii?'▁':'FCWO'[index]!,color:props.palette.category(index)}
-    }
-    let cumulative = 0
-    for (const [index,key] of keys.entries()) {
-      cumulative += bin[key] ?? 0
-      if (y <= cumulative) return {text:props.palette.enabled && !props.palette.ascii ? '█' : 'FCWO'[index]!,color:props.palette.category(index)}
-    }
-    return {text:' '}
+  // One line per component keeps even a small output visible beside a large
+  // cache hit. All four values come from the same selected step in each bin.
+  const keys = [['fresh','Fresh'],['cache_read','Cache read'],['cache_write','Cache write'],['output','Output']] as const
+  const Marks = (input: { cells: string[]; description?: string; tone?: Tone; zero: boolean }) => {
+    const legend = () => [
+      input.cells.includes('!') || input.cells.includes('C') ? input.description : '',
+      input.cells.includes('?') ? '? incomplete' : '',
+      input.cells.includes('*') ? `* ${input.description?.slice(2)} + incomplete` : '',
+      input.zero ? '_ zero' : '',
+    ].filter(Boolean).join(' · ')
+    return <>
+      <Show when={input.cells.some(cell => cell !== ' ')}>
+        <Row label="Flags" cells={input.cells.map(mark => ({text:mark, color:props.palette.tone(mark==='?'?'warning':input.tone)}))} />
+      </Show>
+      <Show when={legend()}>{value => text(value())}</Show>
+    </>
   }
   const Tokens = () => <box flexDirection="column" flexShrink={0}>
-    {text(`Tokens / step · plotted max/bin ${compact(model().tokens.max)}`, 'info')}
-    <text flexShrink={0} fg={props.palette.base} wrapMode="word"><For each={['F fresh  ','C cache read  ','W cache write  ','O output']}>{(label,index) => <span style={{fg:props.palette.category(index())}}>{label}</span>}</For></text>
-    <For each={Array.from({length:props.compact ? 3 : 4},(_,index)=>index)}>{row => <Row label={row === 0 ? compact(model().tokens.max) : ''} cells={model().tokens.bins.map(bin=>tokenCell(bin,row,props.compact ? 3 : 4))} />}</For>
-    {text('? incomplete · _ measured zero · blank no sample')}
-    {text('Input/cache/output; reasoning not plotted.')}
+    {text('Tokens / step · each row scaled to its peak', 'info')}
+    <For each={keys}>{([key, label], index) => {
+      const peak = createMemo(() => Math.max(...model().tokens.bins.map(bin => bin[key] ?? -1)))
+      return <Row label={margin() < 12 ? label.replace('Cache ', 'C. ') : label} peak={peak() < 0 ? '—' : compact(peak())}
+        cells={model().tokens.bins.map(bin => ({text:level(bin[key], peak(), props.palette.ascii), color:props.palette.category(index())}))} />
+    }}</For>
+    <Marks cells={model().tokens.bins.map(bin => bin.unknown ? '?' : ' ')}
+      zero={model().tokens.bins.some(bin => keys.some(([key]) => bin[key] === 0))} />
   </box>
   const Durations = () => <box flexDirection="column" flexShrink={0}>
     {text(`Step time · peak ${duration(model().durations.max)}`, 'info')}
-    <Row label="seconds" cells={model().durations.bins.map(bin=>({text:!bin.samples?' ':bin.seconds===null?'?':level(bin.seconds,model().durations.max,props.palette.ascii),color:props.palette.tone(bin.seconds===null?'neutral':bin.outlier?'warning':'info')}))} />
-    <Row label="! / ?" cells={model().durations.bins.map(bin=>({text:bin.outlier?bin.unknown?'*':'!':bin.unknown?'?':' ',color:props.palette.tone(bin.outlier?'warning':'neutral')}))} />
-    {text('! outlier · ? incomplete · * both')}
-    {text('Recorded subagent waits excluded when available; Timeline shows full step duration.')}
+    <Row label="Seconds" cells={model().durations.bins.map(bin=>({text:level(bin.seconds,model().durations.max,props.palette.ascii),color:props.palette.tone(bin.outlier?'warning':'info')}))} />
+    <Marks cells={model().durations.bins.map(bin=>bin.outlier?bin.unknown?'*':'!':bin.unknown?'?':' ')}
+      description="! outlier" tone="warning" zero={model().durations.bins.some(bin => bin.seconds === 0)} />
+    <Show when={props.snapshot.counts.agents > 1}>{text('Excludes recorded subagent waits. See Timeline for full duration.')}</Show>
     <Show when={model().durations.bins.some(bin=>bin.outlier)}>{text(`Outlier steps: ${model().durations.bins.flatMap(bin=>bin.outliers).join(', ')}`)}</Show>
   </box>
   const Context = () => <box flexDirection="column" flexShrink={0}>
     {text(`Context occupancy · peak per bin ${model().context.max===null?'unknown':percent(model().context.max)}`, 'info')}
-    <Row label="% window" cells={model().context.bins.map(bin=>({text:!bin.samples?' ':bin.max===null?'?':level(bin.max,model().context.max,props.palette.ascii),color:props.palette.tone(bin.max===null?'neutral':'info')}))} />
-    <Row label="C / ?" cells={model().context.bins.map(bin=>({text:bin.compactions.length?bin.unknown?'*':'C':bin.unknown?'?':' ',color:props.palette.tone(bin.compactions.length?'agent':'neutral')}))} />
-    {text('C compaction · ? incomplete · * both')}
-    {text('_ measured zero · blank no sample')}
+    <Row label="% window" cells={model().context.bins.map(bin=>({text:level(bin.max,model().context.max,props.palette.ascii),color:props.palette.tone('info')}))} />
+    <Marks cells={model().context.bins.map(bin=>bin.compactions.length?bin.unknown?'*':'C':bin.unknown?'?':' ')}
+      description="C compaction" tone="agent" zero={model().context.bins.some(bin => bin.max === 0)} />
     {text(`Window: ${compact(model().context.window)} · ${safeText(model().context.windowSource)}`)}
     <Show when={model().context.windowNote}>{text(safeText(model().context.windowNote!))}</Show>
   </box>
@@ -161,7 +182,7 @@ export function TerminalCharts(props: { snapshot: Snapshot; width: number; palet
     {text('Active work steps; blank means no recorded activity.')}
     {text(`${model().omittedLanes ? quantity(model().omittedLanes, 'more lane') + ' · ' : ''}/obs view agent_swimlane`)}
   </box>
-  return <box id={`obs-charts-${props.mode}`} flexDirection="column" gap={1} flexShrink={0}>
+  return <box id={`obs-charts-${props.mode}`} flexDirection="column" gap={props.compact ? 0 : 1} flexShrink={0}>
     <Show when={props.mode!=='tools'}>{axis()}</Show>
     <Show when={props.mode==='overview'}><Tokens/><Durations/><Context/><Show when={latestPhaseLabel(props.snapshot)}>{label=>text(label(),'agent')}</Show></Show>
     <Show when={props.mode==='context'}><Context/></Show>

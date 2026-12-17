@@ -44,7 +44,7 @@ export function failureTone(failed: number | null | undefined, unknown = 0, call
 }
 
 export function healthRowTone(snapshot: Snapshot, row: HealthRow): Tone {
-  if (!row.label || ['n/a', 'unknown', 'unavailable', '—'].includes(row.label.toLowerCase())) return 'neutral'
+  if (!row.label || ['', 'n/a', 'unknown', 'unavailable', '—', '?'].includes(row.label.trim().toLowerCase())) return 'neutral'
   const metric = name(row.metric)
   if (metric === 'toolsuccess' || metric === 'errors') {
     const outcome = failureTone(snapshot.tools.failed, snapshot.tools.unknown, snapshot.tools.calls)
@@ -53,6 +53,12 @@ export function healthRowTone(snapshot: Snapshot, row: HealthRow): Tone {
   if (metric === 'cacheefficiency' && (!measured(snapshot.tokens.input) || !measured(snapshot.tokens.cache_read) || !measured(snapshot.tokens.cache_write) || snapshot.tokens.input + snapshot.tokens.cache_read + snapshot.tokens.cache_write === 0)) return 'neutral'
   if (metric === 'throughput' && !measured(snapshot.timing.output_tokens_per_sec)) return 'neutral'
   return healthTone(row.status)
+}
+
+/** Some metrics carry a placeholder verdict even when there was no evidence. */
+export function healthRowLabel(snapshot: Snapshot, row: HealthRow): string {
+  return healthRowTone(snapshot, row) === 'neutral' && healthTone(row.status) !== 'neutral'
+    ? 'Unavailable' : healthStatusLabel(row.status)
 }
 
 export function metricTone(snapshot: Snapshot, label: string): Tone {

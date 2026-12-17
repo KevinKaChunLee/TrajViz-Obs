@@ -22,5 +22,5 @@ export async function toggles($: EngineInterface, ctx: CommandContext): Promise<
     if (on) await drawStatusLine($, await readLatest($))
     else $.ui.status(undefined)
   }
-  return { text: `obs: ${name} ${on ? 'on' : 'off'}` }
+  return { text: `${name} ${on ? 'on' : 'off'}` }
 }

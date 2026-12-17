@@ -10,6 +10,10 @@ export function fmtInt(n: number | null | undefined): string {
   return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }
 
+export function quantity(n: number | null, unit: string, plural = unit + 's'): string {
+  return `${fmtInt(n)} ${n === 1 ? unit : plural}`
+}
+
 /** A short step list for issue and pattern rows. */
 export function stepsText(steps: (number | null)[]): string {
   if (steps.length === 0) return ''
@@ -66,6 +70,7 @@ export function fmtSecs(s: number | null | undefined): string {
 /** A percentage already in 0–100: `12%`, or `12.3%` with `digits`; `?` for null or not finite. */
 export function fmtPct(p: number | null | undefined, digits = 0): string {
   if (typeof p !== 'number' || !Number.isFinite(p)) return UNKNOWN
+  if (digits === 0 && p > 0 && p < 1) return p < 0.05 ? '<0.1%' : `${p.toFixed(1)}%`
   return `${p.toFixed(digits)}%`
 }
 
@@ -77,7 +82,7 @@ export function sumMeasured(values: readonly (number | null | undefined)[]): num
 
 /** Known failures and unrecorded outcomes remain separate, including a true zero. */
 export function failureSummary(errors: number | null, unknown = 0): string {
-  if (unknown > 0) return `${errors === null ? '?' : fmtInt(errors)} observed failures · ${fmtInt(unknown)} unknown outcome${unknown === 1 ? '' : 's'}`
+  if (unknown > 0) return `${quantity(errors, 'observed failure')} · ${quantity(unknown, 'unknown outcome')}`
   return errors === null ? 'failures unknown' : `${fmtInt(errors)} failed`
 }
 
@@ -98,8 +103,8 @@ export function qualitySummary(snap: Snapshot): string | null {
   if (missing) notes.push(`${fmtInt(missing)} field${missing === 1 ? '' : 's'} unavailable`)
   if (unknown) notes.push(`${fmtInt(unknown)} field${unknown === 1 ? '' : 's'} unknown`)
   if (partial) notes.push(`${fmtInt(partial)} field${partial === 1 ? '' : 's'} partial`)
-  if (!notes.length && !snap.data_quality) return null
-  return notes.length ? `Data quality: ${notes.join(' · ')}` : 'Data quality: capture completeness unknown'
+  if (snap.data_quality?.capture_complete === false) notes.push('capture incomplete')
+  return notes.length ? `Data quality: ${notes.join(' · ')}` : null
 }
 
 /** The first `n` characters of `s`, the last one an ellipsis when it was cut. */

@@ -211,13 +211,12 @@ def _stdout_bytes(value: Any) -> int:
     return len(json.dumps(value))
 
 
-def _fit(render: Callable[[int], str], items: int, *, limit: int, offset: int, unit: str, path: Path) -> str:
-    """``render(limit)``, a page of *items* rows (or lines) from *offset*; when that takes more than
-    :data:`INLINE_STDOUT_BYTES` on stdout, the most of the page that fits, then a line naming how many were cut."""
+def _fit(render: Callable[[int], str], items: int, *, limit: int, offset: int, unit: str, path: Path) -> tuple[str, int]:
+    """Return the largest page that fits on stdout and its actual count for the next offset."""
+    page = max(0, min(limit, items - offset))
     text = render(limit)
     if _stdout_bytes(text) <= INLINE_STDOUT_BYTES:
-        return text
-    page = max(0, min(limit, items - offset))
+        return text, page
 
     def cut(shown: int) -> str:
         n = page - shown
@@ -232,7 +231,7 @@ def _fit(render: Callable[[int], str], items: int, *, limit: int, offset: int, u
             low = mid
         else:
             high = mid - 1
-    return cut(low)
+    return cut(low), low
 
 
 def _json_page(rows: list[dict], limit: int, offset: int) -> list[dict]:
@@ -262,31 +261,43 @@ def view_payload(run: Trajectory, view_id: str, options: dict, *, limit: int, of
     out_dir.mkdir(parents=True, exist_ok=True)
     size = _write_json(path, view.to_dict())
     rows = _rows(view_id, view.data)
-    paging = {"limit": limit, "offset": offset, "path": path}
+    unit, total = "row", len(rows)
+    shown: int | None = None
     if json_rows:
         inline: dict[str, Any] = {"data": _json_page(rows, limit, offset)}
+        shown = len(inline["data"])
     elif inline_json and size <= INLINE_JSON_BYTES and _stdout_bytes(view.data) <= INLINE_STDOUT_BYTES:
         inline = {"data": view.data}
-    elif view.kind == "chart" and view_id in _SPARKS:
-        group, fields = _SPARKS[view_id]
-        labels = {}
-        if view_id in {"token_usage", "step_durations"} and len(view.data.get("agents", [])) > 1:
-            group = "agent"
-            labels = {agent["id"]: agent["label"] for agent in view.data["agents"]}
-        inline = {"series": _fit(lambda n: _sparklines(rows, group, fields, limit=n, offset=offset, labels=labels),
-                                 len(_groups(rows, group)) * len(fields), unit="line", **paging)}
-    elif view.kind == "chart" and view_id in _BARS:
-        inline = {"series": _fit(lambda n: _bars(rows, *_BARS[view_id], limit=n, offset=offset), len(rows),
-                                 unit="row", **paging)}
     else:
-        inline = {"table": _fit(lambda n: render_table(rows, view_id=view_id, limit=n, offset=offset),
-                                len(rows), unit="row", **paging)}
+        key = "series"
+        if view.kind == "chart" and view_id in _SPARKS:
+            group, fields = _SPARKS[view_id]
+            labels = {}
+            if view_id in {"token_usage", "step_durations"} and len(view.data.get("agents", [])) > 1:
+                group = "agent"
+                labels = {agent["id"]: agent["label"] for agent in view.data["agents"]}
+            unit, total = "line", len(_groups(rows, group)) * len(fields)
+
+            def render(n: int) -> str:
+                return _sparklines(rows, group, fields, limit=n, offset=offset, labels=labels)
+        elif view.kind == "chart" and view_id in _BARS:
+            def render(n: int) -> str:
+                return _bars(rows, *_BARS[view_id], limit=n, offset=offset)
+        else:
+            key = "table"
+
+            def render(n: int) -> str:
+                return render_table(rows, view_id=view_id, limit=n, offset=offset)
+        text, shown = _fit(render, total, limit=limit, offset=offset, unit=unit, path=path)
+        inline = {key: text}
     availability = dict(view.availability) if view.availability is not None else None
     status = (availability or {}).get("status")
     notice = ("Evidence unavailable; an empty view does not mean no activity." if status == "unavailable" else
               "Partial evidence; values describe the observed subset." if status == "partial" else None)
     return {"view": {"id": view.id, "title": view.title, "kind": view.kind, "description": view.description},
             "path": str(path), "bytes": size, "rows_total": len(rows), "inline": inline,
+            **({"page": {"unit": unit + "s", "offset": offset, "count": shown, "total": total}}
+               if shown is not None else {}),
             **({"availability": availability} if availability is not None else {}),
             **({"notice": notice} if notice else {})}
 

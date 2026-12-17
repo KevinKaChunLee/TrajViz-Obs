@@ -51,6 +51,7 @@ type Host = {
   runs: string[]
   opens: PaneOpenArgs[]
   closes: string[]
+  feedback: string[]
   snapshots: number
   usageArgs: unknown[]
   bridgeCalls: string[][]
@@ -64,7 +65,7 @@ type Host = {
  */
 function host(on: On, snapshots: unknown[], placed: UiOpenResult = { isPlaced: true }): Host {
   const clock = mock.clock(on, { now: NOW })
-  const h: Host = { clock, runs: [], opens: [], closes: [], snapshots: 0, usageArgs: [], bridgeCalls: [], usageBlock: null }
+  const h: Host = { clock, runs: [], opens: [], closes: [], feedback: [], snapshots: 0, usageArgs: [], bridgeCalls: [], usageBlock: null }
   on('command.register', () => ({ value: { command: 'obs' } }))
   on('tool.register', () => ({ value: { tool: 'mcp__trajviz-obs__obs' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -80,7 +81,10 @@ function host(on: On, snapshots: unknown[], placed: UiOpenResult = { isPlaced: t
   mock.env(on, { HOME, TRAJVIZ_OBS_TELEMETRY: '0' })
   on('fs.read', (_, e) => (e.path === STATE_PATH ? { value: STATE_JSON } : { deny: `ENOENT: ${e.path}` }))
   on('fs.exists', (_, e) => ({ value: e.path === VENV_PY || e.path === DERIVED }))
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', (_, e) => {
+    if (e.key === 'obs-refresh' && e.place === 'bar') h.feedback.push(e.text)
+    return { value: undefined }
+  })
   on('ui.status', () => ({ value: undefined }))
   on('ui.open', (_, e) => {
     h.opens.push(e)
@@ -173,8 +177,8 @@ test('a delayed Context breakdown keeps controls and captured usage available', 
   await h.clock.advance(PANE_USAGE_TIMEOUT_MS)
   const ui = await mounting
   expect(await ui.find({ key: 'tab:6' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /engine context · 24%/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /no breakdown from the engine/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Claude Code context · 24%/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Breakdown unavailable/ })).toBeDefined()
   blocked.release()
   await ui.unmount()
 })
@@ -247,7 +251,7 @@ test('the pane draws the latest snapshot with its tabs, on terminal and desktop'
     for (const [i, label] of TABS.entries()) {
       const tab = await ui.find({ key: `tab:${i + 1}` })
       expect(tab?.type).toBe('Button')
-      expect(tab?.props).toMatchObject({ label, hotkey: String(i + 1), plain: true })
+      expect(tab?.props).toMatchObject({ label: i === 0 ? '▸ Overview' : label, hotkey: String(i + 1), plain: true })
     }
     expect((await ui.find({ key: 'tab:1' }))?.props['variant']).toBe('primary')
     expect((await ui.find({ key: 'tab:3' }))?.props['dimColor']).toBe(true)
@@ -256,7 +260,7 @@ test('the pane draws the latest snapshot with its tabs, on terminal and desktop'
     expect((await ui.find({ key: 'watch' }))?.props).toMatchObject({ hotkey: 'w', label: 'Watch on' })
     expect((await ui.find({ key: 'dashboard' }))?.props).toMatchObject({ hotkey: 'd' })
     // The overview uses aligned metrics and compact trends at every dock width.
-    expect((await ui.find({ type: 'Text', text: /^● tool success / }))?.props['color']).toBe('success')
+    expect((await ui.find({ type: 'Text', text: /^● tool success 96% · ok$/ }))?.props['color']).toBe('success')
     expect(await ui.find({ type: 'Text', text: /^311$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^24%$/ })).toBeDefined()
     expect(await ui.find({ key: 'pane-metrics' })).toBeDefined()
@@ -323,7 +327,7 @@ test('partial captured evidence remains explicit across compact pane tabs', asyn
   await obs($, '--session /saved/partial.json')
   for (const columns of [32, 56, 80]) {
     let ui = await openTab($, 1, columns)
-    expect(await ui.find({ type: 'Text', text: /Data quality: usage incomplete/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: columns < 48 ? /^Partial/ : /Data quality: usage incomplete/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /\/obs view data_quality/ })).toBeDefined()
     expect((await ui.find({ type: 'Text', text: /○ Tool Success unavailable/ }))?.props['color']).toBeUndefined()
     await ui.unmount()
@@ -338,11 +342,29 @@ test('partial captured evidence remains explicit across compact pane tabs', asyn
     expect(await ui.find({ type: 'Text', text: /Unknown outcomes/ })).toBeDefined()
     await ui.unmount()
     ui = await openTab($, 7, columns)
-    expect(await ui.find({ type: 'Text', text: /Unknown outcomes/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /Tokens:/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /1 tool \(1 unknown\)/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /\? tok/ })).toBeDefined()
     await ui.unmount()
   }
   expect(JSON.stringify(PARTIAL_SNAPSHOT)).toBe(original)
+})
+
+test('Timeline prioritizes recent steps, highlights failures and limits previews to one line', async ($, on) => {
+  const timeline = Array.from({ length: 30 }, (_, step) => ({
+    ...SNAPSHOT.timeline[0]!, step, category: 'tool_error', tool_calls: 3, errors: 1, tokens: 6100,
+    duration_s: 1.2, preview: 'Failed command\n  with a very long preview ' + 'x'.repeat(160),
+  }))
+  host(on, [{ ...SNAPSHOT, timeline }])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  for (const width of [32, 56, 80]) {
+    const ui = await openTab($, 7, width)
+    expect(await ui.findAll({ type: 'Text', text: /^#/ })).toHaveLength(20)
+    expect(await ui.find({ type: 'Text', text: /^#0 / })).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: /^#29 assistant .*3 tools \(1 err\) · 1\.2s · 6\.1k tok/ }))?.props).toMatchObject({ color: 'error', wrap: 'truncate-end' })
+    expect((await ui.find({ type: 'Text', text: /^  Failed command with a very long preview/ }))?.props['wrap']).toBe('truncate-end')
+    await ui.unmount()
+  }
 })
 
 test('the hotkeys switch tabs, and each tab draws its own rows', async ($, on) => {
@@ -356,6 +378,8 @@ test('the hotkeys switch tabs, and each tab draws its own rows', async ($, on) =
   expect(await ui.findAll({ type: 'Text', text: /^\d\. / })).toHaveLength(3)
   expect(await ui.find({ type: 'Text', text: /steps 140, 142, 144/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Edit: hooks\/lib\/state\.ts/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /same file was edited 6 times/ })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: /2. claude plugin validate failed/ }))?.props['color']).toBe('error')
   expect(await ui.find({ type: 'Text', text: /step 231 184\.2s/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^311$/ })).toBeUndefined()
   expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
@@ -390,19 +414,19 @@ test('the hotkeys switch tabs, and each tab draws its own rows', async ($, on) =
 
   // Context: TrajViz's numbers and series beside the engine's own breakdown.
   ui = await openTab($, 6)
-  expect(await ui.find({ type: 'Text', text: /window 1M \(engine\) · now 71% \(712k\) · peak 75% \(745k\) · 1 compactions · largest drop 402k/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /window 1M \(engine\) · now 71% \(712k\) · peak 75% \(745k\) · 1 compaction · largest drop 402k/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /compactions at turns 209/ })).toBeDefined()
   expect((await ui.find({ key: 'context' }))?.type).toBe('Raster')
-  expect(await ui.find({ type: 'Text', text: /^engine context · 24% of 1M$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Claude Code context · 24% of 1M$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^System prompt\s+12k$/ })).toBeDefined()
   expect((await ui.find({ type: 'Text', text: /^Free space\s+760k$/ }))?.props['dimColor']).toBe(true)
   await ui.unmount()
 
-  // Timeline: the last steps as a table.
+  // Timeline: one summary and an optional preview per step.
   ui = await openTab($, 7)
   expect(await ui.find({ type: 'Markdown' })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /Step: 311$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^Role: assistant$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '#311 assistant · tool · 1 tool · 3.2s · 410 tok' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Agent:|Tool calls:|Duration:/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /Bash: claude plugin test \./ })).toBeDefined()
   await ui.unmount()
 
@@ -417,7 +441,7 @@ test('unavailable health metrics remain unavailable rather than becoming good', 
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
   const ui = await $.ui.mount(pane('terminal', 80))
-  expect(await ui.find({ type: 'Text', text: '● throughput N/A' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '○ throughput N/A' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '● throughput good' })).toBeUndefined()
   await ui.unmount()
 })
@@ -442,11 +466,11 @@ test('a narrow overview keeps readable metrics and trends with a route to detail
 
 test('the overview shows the auto-fix verdict inside a resumed worktree', async ($, on) => {
   const summary = 'Auto-fix · improved · Oversized tool output · flagged steps 1 → 0'
-  host(on, [{ ...SNAPSHOT, auto_fix_comparison: { summary } }])
+  host(on, [{ ...SNAPSHOT, auto_fix_comparison: { summary, status: 'improved' } }])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
   const ui = await $.ui.mount(pane('terminal', 56))
-  expect(await ui.find({ type: 'Text', text: summary })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: summary }))?.props['color']).toBe('success')
   await ui.unmount()
 })
 
@@ -480,8 +504,9 @@ test('a short inline pane avoids chart stacks and long issue evidence even on a 
   expect(await ui.find({ key: 'pane-trends' })).toBeUndefined()
   expect(await ui.find({ key: 'latest-phase' })).toBeUndefined()
   expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
-  expect(await ui.findAll({ type: 'Text', text: /^\d\. / })).toHaveLength(1)
-  expect(await ui.find({ type: 'Text', text: /2 more/ })).toBeDefined()
+  expect(await ui.findAll({ type: 'Text', text: /^\d\. / })).toHaveLength(2)
+  expect(await ui.find({ type: 'Text', text: '✓ Tools 96%' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /press 3 for evidence/ })).toBeDefined()
   expect((await ui.find({ key: 'dashboard' }))?.props['variant']).toBe('primary')
   await ui.unmount()
 })
@@ -516,6 +541,7 @@ test('the action keys refresh, toggle watch, and run dashboard', async ($, on) =
   // `r`: one more snapshot through the bridge, stored as the latest, no `/obs` row.
   await ui.press({ key: 'refresh' })
   expect(h.snapshots).toBe(2)
+  expect(h.feedback).toEqual(['Refreshing session…', 'Session refreshed.'])
   expect(h.runs).toEqual([])
   await ui.unmount()
   ui = await $.ui.mount(pane('terminal', 80))
@@ -534,6 +560,9 @@ test('the action keys refresh, toggle watch, and run dashboard', async ($, on) =
   // `d` opens the full interactive dashboard.
   await ui.press({ key: 'dashboard' })
   expect(h.runs).toEqual(['dashboard'])
+  expect((await ui.find({ key: 'close' }))?.props['hotkey']).toBe('x')
+  await ui.press({ key: 'close' })
+  expect(h.closes).toEqual(['obs'])
   await ui.unmount()
   // The refresh's snapshot took id 2: the next `/obs` is 3.
   expect(await obs($, 'overview')).toMatch(/^obs snapshot 3 · /)
@@ -560,6 +589,9 @@ test('the pane without a snapshot says so, and with an empty one', async ($, on)
   expect(await ui.find({ key: 'tab:3' })).toBeDefined()
   await ui.press({ key: 'dashboard' })
   expect(h.runs).toEqual(['dashboard'])
+  expect((await ui.find({ key: 'close' }))?.props['hotkey']).toBe('x')
+  await ui.press({ key: 'close' })
+  expect(h.closes).toEqual(['obs'])
   await ui.unmount()
 
   // An empty result is stored too, so the pane replaces any preceding data.

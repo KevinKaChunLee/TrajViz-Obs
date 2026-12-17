@@ -1,7 +1,7 @@
 import type { CommandRunResult, EngineInterface, PluginOptions } from 'claude-code'
 import { analyzeSelection, valueArgv } from '../lib/args'
 import { runBridge, spawnBridge } from '../lib/bridge'
-import { ASK_ABOVE, SESSION_DELAY_TEXT, confirmCalls, planLine, resolveModel, runPlan, usageLine, type Feature, type PromptPlan } from '../lib/llm'
+import { ASK_ABOVE, SESSION_DELAY_TEXT, confirmCalls, labelProgress, planLine, resolveModel, runPlan, usageLine, type Feature, type PromptPlan } from '../lib/llm'
 import { artifactsDir } from '../lib/paths'
 import { ensureReady, sessionArgv } from '../lib/snapshot'
 import { readFlags } from '../lib/state'
@@ -153,10 +153,16 @@ async function direct($: EngineInterface, req: Request, plan: PromptPlan, sessio
     return markOutcome(telemetry, 'cancelled', `${line}\n${CANCELLED_TEXT}`)
   }
   const argv = [...session, ...req.argv, ...labelArgv(req, req.model)]
-  const doc =
-    req.feature === 'label'
+  const progress = interactive && req.feature === 'label' && plan.plan.calls > 1
+  let doc: ResultDoc
+  try {
+    if (progress) labelProgress($, plan.plan.calls)
+    doc = req.feature === 'label'
       ? await spawnBridge<ResultDoc>($, ['label', ...argv])
       : await runBridge<ResultDoc>($, [req.feature === 'analyze' ? 'ask' : 'fixes', ...argv], { timeoutMs: DIRECT_TIMEOUT_MS })
+  } finally {
+    if (progress) labelProgress($, 0)
+  }
   if ('empty' in doc) return markOutcome(telemetry, 'empty', EMPTY_TEXT)
   return `${line}\n${resultText(req.feature, doc, telemetry)}`
 }

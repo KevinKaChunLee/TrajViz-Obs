@@ -61,14 +61,14 @@ export class TerminalController {
     const header = 'TrajViz Obs ' + manifest.version + ' · OpenCode ' + this.backend.ctx.app.version + '\n'
     const plan = status.plan
     if (check || !plan) return { text: header + status.text }
-    // The host confirmation dialog cannot scroll. Keep the full report in --check.
+    // Keep the decision and its effects together even on a narrow terminal.
     const detail = [
       plan.root, 'From ' + plan.effectiveRemote,
       `main · ${plan.currentVersion} → ${plan.availableVersion}`, plan.available,
       'Close this terminal’s dashboards, fast-forward the shared checkout and rebuild with locked dependencies.',
       'Restart the terminal and Desktop after updating.',
     ].join('\n')
-    if (!await this.actions.confirm('Update TrajViz Obs?', detail, signal)) return { text: 'Update cancelled.' }
+    if (!await this.actions.confirm('Update TrajViz Obs?', detail, signal)) return usageOutcome({ text: 'Update cancelled.' }, 'cancelled')
     const result = await this.updater.apply(plan.token, { signal, progress: this.actions.notify,
       beforeApply: async () => { await this.backend.stop('dashboard'); await this.backend.stop('converge') } })
     return { text: result.text }
@@ -104,6 +104,9 @@ export class TerminalController {
       if (sub === 'pane' && positional[0] === 'close') {
         this.actions.closePane()
         return { text: 'Obs pane closed.' }
+      }
+      if (sub === 'pane' && sessionID === 'home') {
+        return usageOutcome({ text: 'Open a session to pin the Obs sidebar. Use /obs overview --session <id> for a summary here.' }, 'rejected')
       }
       const command = (confirmationID?: string) => this.backend.withSources(false, () =>
         runCommand(this.backend, { args, sessionID, runID, confirmationID }, signal))

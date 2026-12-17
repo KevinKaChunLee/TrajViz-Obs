@@ -21,13 +21,21 @@ test('native charts preserve gaps, zeroes, colors and cell bounds across termina
     source.swimlane={total_steps:6,lanes:[{id:'main',label:'开发代理🧪\\nnext line',segments:[{start:0,end:1},{start:4,end:5}]}]}
     source.phases=[{name:'verify fix',start:3,end:5},{name:'understand',start:0,end:2}]
     const before = JSON.stringify(source), results=[]
+    const healthy = structuredClone(source)
+    healthy.counts.agents=1
+    healthy.series={
+      tokens:{steps:[0,1],fresh:[1,1],cache_read:[10000,20000],cache_write:[10,10],output:[2,4]},
+      durations:{steps:[0,1],seconds:[1,2],outliers:[]},
+      context:{turns:[0,1],occupancy:[10,20],compactions:[]},
+    }
+    healthy.swimlane={total_steps:2,lanes:[]}
     for (const mode of ['color','no-color','dumb']) {
       delete process.env.NO_COLOR
       process.env.TERM=mode==='dumb'?'dumb':'xterm-256color'
       if(mode==='no-color')process.env.NO_COLOR='1'
       const palette=terminalPalette(theme)
-      for (const width of [32,60]) for(const chart of ['overview','tools','agents','context']) {
-        const view=await testRender(()=> <TerminalCharts snapshot={source} width={width} palette={palette} mode={chart}/>,{width,height:80,screenMode:'alternate-screen',consoleMode:'disabled'})
+      for (const width of [32,60]) for(const chart of ['overview','tools','agents','context','healthy']) {
+        const view=await testRender(()=> <TerminalCharts snapshot={chart==='healthy'?healthy:source} width={width} palette={palette} mode={chart==='healthy'?'overview':chart}/>,{width,height:80,screenMode:'alternate-screen',consoleMode:'disabled'})
         try {
           await view.renderOnce();await view.flush()
           const overflow=[]
@@ -45,7 +53,7 @@ test('native charts preserve gaps, zeroes, colors and cell bounds across termina
     cwd:fileURLToPath(new URL('..',import.meta.url)),encoding:'utf8',timeout:30_000,
   })
   const frames = JSON.parse(output) as {mode:string;width:number;chart:string;frame:string;overflow:string[];colors:string[]}[]
-  expect(frames).toHaveLength(24)
+  expect(frames).toHaveLength(30)
   for(const item of frames) {
     expect(item.overflow).toEqual([])
     expect(item.frame).not.toContain('\u001b')
@@ -53,7 +61,9 @@ test('native charts preserve gaps, zeroes, colors and cell bounds across termina
     if(item.chart==='overview') {
       expect(item.frame).toContain('Tokens / step')
       expect(item.frame).toContain('Step time')
-      expect(item.frame.replace(/\s/g,'')).toContain('Recordedsubagentwaitsexcludedwhenavailable;Timelineshowsfullstepduration.')
+      expect(item.frame.replace(/\s/g,'')).toContain('Excludesrecordedsubagentwaits.SeeTimelineforfullduration.')
+      expect(item.frame).toMatch(/Flags +\? +!/)
+      expect(item.frame).not.toMatch(/Seconds[^\n]*\?/)
       expect(item.frame).toContain('?')
       expect(item.frame).toContain('_')
       expect(item.frame.replace(/\s/g,'')).toContain('Outliersteps:5')
@@ -62,7 +72,14 @@ test('native charts preserve gaps, zeroes, colors and cell bounds across termina
       if(item.mode==='color')expect(item.colors).toContain('0,0,255,255')
     }
     if(item.chart==='tools')expect(item.frame.replace(/\s/g,'')).toContain('1call·')
-    if(item.chart!=='overview')expect(item.frame).not.toContain('Latest phase:')
+    if(item.chart==='healthy'){
+      expect(item.frame).not.toMatch(/Flags|incomplete|compaction|outlier|subagent waits|_ zero|\?/)
+      expect(item.frame).toMatch(/Fresh +\S+ +1\b/)
+      expect(item.frame).toMatch(/Cache read +\S+ +20k\b/)
+      expect(item.frame).toMatch(/Cache write +\S+ +10\b/)
+      expect(item.frame).toMatch(/Output +\S+ +4\b/)
+    }
+    if(!['overview','healthy'].includes(item.chart))expect(item.frame).not.toContain('Latest phase:')
     if(item.chart==='agents'){
       expect(item.frame.replace(/\s/g,'')).toContain('work-stepactivity')
       expect(item.frame.replace(/\s/g,'').split('/obsviewagent_swimlane')).toHaveLength(2)
@@ -98,6 +115,12 @@ test('native dark and light palettes keep chart legends readable without inventi
     results.push({fallback:terminalPalette(noCandidate).category(0)===noCandidate.text.base})
     const transparent=make(false);transparent.background.base=RGBA.fromInts(18,18,18,0)
     results.push({unknownBackgroundPreserved:terminalPalette(transparent).category(0)===blue[500]})
+    const day=make(true)
+    day.hue.orange={500:rgb('#e8c7ad'),900:rgb('#2e241b')}
+    day.text.feedback.warning.base=rgb('#d68c27')
+    const warning=terminalPalette(day).tone('warning')
+    const amber=typeof warning==='string'?rgb(warning):warning
+    if(contrast(amber,day.background.base)<4.5 || amber.r<=amber.g || amber.g<=amber.b || amber.r<0.45)throw new Error('Expected accessible amber warning')
     for(const mode of ['no-color','dumb']) {
       delete process.env.NO_COLOR;process.env.TERM=mode==='dumb'?'dumb':'xterm-256color'
       if(mode==='no-color')process.env.NO_COLOR='1'

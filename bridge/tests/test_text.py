@@ -13,6 +13,12 @@ def test_overview_text_shape(fixture_snapshot):
     assert fixture_snapshot["issues"][0]["evidence"] in t
 
 
+def test_overview_does_not_rate_an_unmeasured_metric_as_good(fixture_snapshot):
+    snap = {**fixture_snapshot, "health": [{"metric": "Tool Success", "status": "good", "label": "N/A"},
+                                           {"metric": "Errors", "status": "good", "label": "0"}]}
+    assert render_overview(snap).splitlines()[0] == "Health: Tool Success unavailable · Errors good (0)"
+
+
 def test_overview_lines(fixture_snapshot):
     lines = render_overview(fixture_snapshot).splitlines()
     assert lines[0].startswith("Health: Cache Efficiency good (95.7%) · Tool Success good (95.8%)")
