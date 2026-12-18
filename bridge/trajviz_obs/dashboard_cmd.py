@@ -15,7 +15,10 @@ from __future__ import annotations
 import argparse
 import contextlib
 import inspect
+import ipaddress
 import json
+import os
+import re
 import signal
 import socket
 import sys
@@ -24,6 +27,7 @@ import threading
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from agent_trajviz import LoadError
 
@@ -407,6 +411,106 @@ def _attach_usage(app: gr.Blocks, usage: DashboardUsage | None, kind: str) -> No
         print(f"Could not attach usage telemetry ({type(exc).__name__}).", file=sys.stderr)
 
 
+def _origin_host(origin: str) -> str:
+    """Accept only HTTP(S) origins, never credentials, paths or arbitrary header text."""
+    if not re.fullmatch(r"https?://(?:[a-z0-9_.-]+|\[[a-f0-9:.]+\])(?::[0-9]{1,5})?", origin, re.IGNORECASE | re.ASCII):
+        raise ValueError("Invalid dashboard origin")
+    parsed = urlsplit(origin)
+    host = (parsed.hostname or "").rstrip(".")
+    if not host or parsed.port == 0:  # .port also checks the upper bound.
+        raise ValueError("Invalid dashboard host or port")
+    if re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", host):
+        ipaddress.IPv4Address(host)  # Reject invalid dotted quads before Gradio builds file URLs.
+    return host
+
+
+def _proxy_origin() -> str:
+    """Optional override for gateways that replace the browser's Host with a loopback name."""
+    path = Path.home() / ".config" / "trajviz-obs" / "dashboard-proxy-origin"
+    try:
+        origin = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        origin = ""
+    origin = (origin or os.environ.get("TRAJVIZ_DASHBOARD_PROXY_ORIGIN", "").strip()).rstrip("/")
+    if origin:
+        try:
+            _origin_host(origin)
+        except ValueError:
+            print("Ignoring invalid dashboard proxy origin. Expected an HTTP(S) origin only.", file=sys.stderr)
+            return ""
+    return origin
+
+
+def _local_host(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return address.is_loopback or address.is_unspecified
+
+
+class _ProxyRootMiddleware:
+    """Restore the WebIDE's stripped /proxy/<port> prefix without changing direct or SSH URLs."""
+
+    def __init__(self, app, blocks: gr.Blocks, origin: str):
+        self.app = app
+        self.blocks = blocks
+        self.origin = origin
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        from starlette.datastructures import Headers
+        from starlette.responses import PlainTextResponse
+
+        headers = Headers(raw=scope["headers"])
+        origin = self.origin
+        if not origin:
+            host = headers.get("x-forwarded-host", "").partition(",")[0].strip() or headers.get("host", "")
+            proto = headers.get("x-forwarded-proto", "").partition(",")[0].strip() or "https"
+            if host:
+                try:
+                    if not _local_host(_origin_host(f"{proto}://{host}")):
+                        origin = f"{proto}://{host}"
+                except ValueError:
+                    return await PlainTextResponse("Invalid dashboard origin", status_code=400)(scope, receive, send)
+
+        # Gradio's page reads root_path, but queued file downloads resolve the URL from headers.
+        # Supply the same root to both, scoped to this request even while other clients use SSH.
+        if origin or "x-gradio-server" in headers:
+            scope = dict(scope)
+            adjusted = headers.mutablecopy()
+            del adjusted["x-gradio-server"]
+            if origin:
+                # Gradio may choose the port at launch or put its own SSR server in front.
+                port = urlsplit(getattr(self.blocks, "local_url", "") or "").port
+                port = port or getattr(self.blocks, "server_port", None) or scope["server"][1]
+                # Gradio recognizes absolute roots only with a lowercase scheme.
+                root = f"{origin.lower()}/proxy/{port}"
+                scope["root_path"] = root
+                del adjusted["x-forwarded-host"]
+                del adjusted["x-forwarded-proto"]
+                adjusted["x-gradio-server"] = root
+            scope["headers"] = adjusted.raw
+        await self.app(scope, receive, send)
+
+
+def _launch_options(app: gr.Blocks, port: int | None) -> dict:
+    """Register before startup and respect an existing Gradio mount point."""
+    from starlette.middleware import Middleware
+
+    options = dashboard_server_options(port)
+    if not getattr(app, "root_path", ""):
+        middleware = Middleware(_ProxyRootMiddleware, blocks=app, origin=_proxy_origin())
+        options["app_kwargs"] = {"middleware": [middleware]}
+    return options
+
+
 def _validated_labels(path: Path, *, cached: bool) -> str | None:
     """Keep rejected cache files out of Gradio's allowed paths. Explicit inputs stay strict."""
     import agent_trajviz as tv
@@ -458,7 +562,7 @@ def serve_insight(transcript_path: str | None, port: int | None, *, exit_on_stdi
         _attach_usage(app, usage, "dashboard")
         allowed = [path for path in (app._obs_display_path, labels_path) if path is not None]
         with contextlib.redirect_stdout(sys.stderr):  # Gradio's prints: the URL stays the first stdout line
-            _, url, _ = app.launch(**dashboard_server_options(port), prevent_thread_lock=True, quiet=True,
+            _, url, _ = app.launch(**_launch_options(app, port), prevent_thread_lock=True, quiet=True,
                                    allowed_paths=allowed,
                                    **presentation("insight", dashboard.insight_presentation()))
         _announce(url, **({"preloaded": False} if transcript_path is not None and not app._obs_preloaded else {}),
@@ -482,7 +586,7 @@ def serve_converge(data_root: str, port: int | None, *, exit_on_stdin: bool = Fa
     try:
         _attach_usage(app, usage, "converge")
         with contextlib.redirect_stdout(sys.stderr):  # Gradio's prints: the URL stays the first stdout line
-            _, url, _ = app.launch(**dashboard_server_options(port),
+            _, url, _ = app.launch(**_launch_options(app, port),
                                    prevent_thread_lock=True, quiet=True,
                                    **presentation("converge", dashboard.converge_presentation()))
         _announce(url)
