@@ -416,9 +416,12 @@ def _origin_host(origin: str) -> str:
     if not re.fullmatch(r"https?://(?:[a-z0-9_.-]+|\[[a-f0-9:.]+\])(?::[0-9]{1,5})?", origin, re.IGNORECASE | re.ASCII):
         raise ValueError("Invalid dashboard origin")
     parsed = urlsplit(origin)
-    if not (parsed.hostname or "").rstrip(".") or parsed.port == 0:  # .port also checks the upper bound.
+    host = (parsed.hostname or "").rstrip(".")
+    if not host or parsed.port == 0:  # .port also checks the upper bound.
         raise ValueError("Invalid dashboard host or port")
-    return parsed.hostname.rstrip(".")
+    if re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", host):
+        ipaddress.IPv4Address(host)  # Reject invalid dotted quads before Gradio builds file URLs.
+    return host
 
 
 def _proxy_origin() -> str:
@@ -487,7 +490,8 @@ class _ProxyRootMiddleware:
                 # Gradio may choose the port at launch or put its own SSR server in front.
                 port = urlsplit(getattr(self.blocks, "local_url", "") or "").port
                 port = port or getattr(self.blocks, "server_port", None) or scope["server"][1]
-                root = f"{origin}/proxy/{port}"
+                # Gradio recognizes absolute roots only with a lowercase scheme.
+                root = f"{origin.lower()}/proxy/{port}"
                 scope["root_path"] = root
                 del adjusted["x-forwarded-host"]
                 del adjusted["x-forwarded-proto"]

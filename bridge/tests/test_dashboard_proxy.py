@@ -43,6 +43,8 @@ def test_webide_and_ssh_share_one_dashboard_without_leaking_roots(tmp_path):
                              "X-Forwarded-Proto": "http, https"}, "http://ide.example:8080/proxy/7861")
         _check_root(client, {"Host": "[::1]:8300"}, "http://[::1]:8300")
         _check_root(client, {"X-Forwarded-Host": "ide.example"}, "https://ide.example/proxy/7861")
+        _check_root(client, {"X-Forwarded-Host": "ide.example", "X-Forwarded-Proto": "HTTPS"},
+                    "https://ide.example/proxy/7861")
         _check_root(client, {"X-Gradio-Server": "https://unexpected.example"}, "http://127.0.0.1:5099")
 
 
@@ -51,7 +53,7 @@ def test_proxy_override_for_rewritten_host(tmp_path, monkeypatch):
     assert _proxy_origin() == "https://env.example"
     path = tmp_path / ".config" / "trajviz-obs" / "dashboard-proxy-origin"
     path.parent.mkdir(parents=True)
-    path.write_text("https://file.example:9443/\n", encoding="utf-8")
+    path.write_text("Https://file.example:9443/\n", encoding="utf-8")
     with _dashboard(tmp_path) as client:
         _check_root(client, {}, "https://file.example:9443/proxy/7861")
 
@@ -63,8 +65,10 @@ def test_invalid_proxy_input_cannot_become_a_dashboard_url(tmp_path, monkeypatch
         assert "Ignoring invalid dashboard proxy origin" in warning and "secret" not in warning
         for headers in ({"X-Forwarded-Proto": "javascript", "X-Forwarded-Host": "ide.example"},
                         {"X-Forwarded-Host": "ide.example:66000"}, {"X-Forwarded-Host": "ide.example/path"},
+                        {"X-Forwarded-Host": "999.999.999.999"}, {"X-Forwarded-Host": "127.000.00.1"},
                         {"X-Forwarded-Host": "user@ide.example"}, {"X-Forwarded-Host": "[::1"}):
             assert client.get("/config", headers=headers).status_code == 400
+            assert client.post("/gradio_api/run/download", json={"data": []}, headers=headers).status_code == 400
         _check_root(client, {}, "http://127.0.0.1:5099")
 
 
