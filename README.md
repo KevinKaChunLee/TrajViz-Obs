@@ -307,7 +307,11 @@ In Claude Code, Pi, the OpenCode 1 terminal, or OpenCode 2, use `/obs doctor` to
 
 After an update, reload the plugin or restart the agent server. Run `/obs` (the `obs` tool in DevEco) to check the installed TrajViz version and rebuild an incompatible runtime automatically. If a custom `trajvizSource` blocks the upgrade, remove it and reload. You can keep your cache and session data.
 
-If the dashboard is empty, run `/obs bundle` in the terminal and load its ZIP manually. Over SSH, forward the displayed port; set `openBrowser=false` to disable browser opening.
+If the dashboard is empty, run `/obs bundle` in the terminal and load its ZIP manually. Over SSH, forward the displayed port and set `openBrowser=false` to disable browser opening.
+
+In a WebIDE, open the private forwarded URL, such as `https://ide.example.com/proxy/7860/`, using the displayed port. The dashboard assumes `/proxy/<port>/` for non-local hosts unless you set `GRADIO_ROOT_PATH`.
+
+If the gateway hides the original host, set `TRAJVIZ_DASHBOARD_PROXY_ORIGIN=https://ide.example.com` on the server or put just the origin in `~/.config/trajviz-obs/dashboard-proxy-origin` (file takes precedence). Clear the override for direct or SSH access. Restart the dashboard after changes.
 
 - Timing uses native host durations when available and recorded timestamps otherwise; workflow-spawned work and subagent finish times may be incomplete.
 - Operation-based OTLP captures support observed metrics and inspection; transcript alignment and reference-based capability diagnosis require supported native transcripts.
