@@ -1,10 +1,11 @@
+import { followTarget } from './gui-target.js'
 import type { OpenCodeClient, LocationRef } from '@opencode/client'
 import { captureSession } from './collect.js'
 import { fixReview, listenForFork } from './fork.js'
 import { createInteractionReporter } from './interaction.js'
 import { Obs, type CommandResult, type RunInput, type UsageInteraction } from './rpc.js'
-import { analyzeSelection, parseArgs, passArgs, quoteOption } from './shared/args.js'
-import { isSessionlessCommand, needsSessionSource, pageArguments, validateArguments } from './command-args.js'
+import { analyzeSelection, parseArgs, passArgs } from './shared/args.js'
+import { needsSessionSource, pageArguments, validateArguments } from './command-args.js'
 import { usageFeature } from './usage-features.js'
 import { PAGED_COMMANDS, canReopen, modelCopyAction, privateRetry, commandDisplay, errorMessage as message, safeText, TABS } from './tui-model.js'
 import { updatePlugin } from './update.js'
@@ -136,15 +137,7 @@ export class GuiController {
     delete view.errorsOnly
   }
   follow(origin: GuiOrigin, args: string): string {
-    const parsed = parseArgs(args)
-    if (!args || isSessionlessCommand(parsed) || ['pane', 'last', 'watch', 'statusline', 'cancel', 'auto_fix', 'report'].includes(parsed.sub)) return args
-    if (parsed.sub === 'analyze' ? analyzeSelection(args).session !== undefined : parsed.flags.session !== undefined) return args
-    const target = this.target(origin)
-    if (!target.selector && target.id === origin.id) return args
-    const selection = quoteOption('session', target.selector ?? target.id) + (target.captureSessionID ? ` ${quoteOption('session-id', target.captureSessionID)}` : '')
-    // The first token parsed as analyze, even if quoted. Insert the selector
-    // before the question so anything after -- remains literal.
-    return parsed.sub === 'analyze' ? args.replace(/^\s*\S+/, () => `analyze ${selection}`) : `${args} ${selection}`
+    return followTarget(args, origin.id, this.target(origin))
   }
   private key(origin: GuiOrigin, target: GuiTarget) { return JSON.stringify([origin.key, target.id]) }
   private claim(key: string) { const next = (this.generations.get(key) ?? 0) + 1; this.generations.set(key, next); return next }

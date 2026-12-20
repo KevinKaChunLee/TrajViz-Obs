@@ -184,6 +184,25 @@ test('Desktop consumes both SDK pages in order and shows triage without raw diag
   expect(JSON.stringify(parts)).not.toContain(dir)
 })
 
+test('Desktop patterns exposes only counts and validated step numbers through chat', async () => {
+  await hooks.config!({})
+  const run = spyOn(Runtime.prototype, 'run').mockResolvedValue({
+    text: 'private diagnostic', patterns: { insights: [
+      { title: 'private title', evidence: 'private tool call', action: 'private suggestion', steps: [0, -1, 'private', 3] },
+    ] },
+  })
+  const parts = await command('patterns')
+  expect(run.mock.calls[0]![0][0]).toBe('snapshot')
+  expect(parts[1]?.text).toContain('1 finding')
+  expect(parts[1]?.text).toContain('Top finding · Steps 0, 3')
+  expect(parts[1]?.text).toContain('/obs dashboard')
+  expect(JSON.stringify(parts)).not.toContain('private')
+  const unsupported = await command('patterns --session private')
+  expect(unsupported[1]?.text).toContain('Unsupported options')
+  expect(JSON.stringify(unsupported)).not.toContain('private')
+  expect(run).toHaveBeenCalledTimes(1)
+})
+
 test('Desktop never forwards free-form health labels, statuses, tool details or malformed counts', async () => {
   await hooks.config!({})
   spyOn(Runtime.prototype, 'run').mockResolvedValue({

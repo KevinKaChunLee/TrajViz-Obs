@@ -343,10 +343,15 @@ function issues(snap: Snapshot, out: Lines, selected: number, citation: number, 
   }
 }
 
-function patterns(snap: Snapshot, out: Lines): void {
+function patterns(snap: Snapshot, out: Lines, canInspect: boolean): void {
   for (const section of patternSections(snap)) {
     out.heading(section.title)
     for (const line of section.lines) out.add(line)
+    if (section.citations?.length) {
+      const steps = section.citations
+      out.add(`${steps.length === 1 ? 'Step' : 'Steps'} ${steps.join(', ')}${canInspect ? ' · g Go to step' : ''}`, 'accent')
+      canInspect = false
+    }
   }
 }
 
@@ -462,7 +467,7 @@ export class ObsPane implements Component {
       this.actions.changed()
       return
     }
-    if (this.tab() === 6 && matchesKey(data, 'g') && this.actions.step) {
+    if ((this.tab() === 3 || this.tab() === 6) && matchesKey(data, 'g') && this.actions.step) {
       this.jump = ''
       this.actions.changed()
       return
@@ -556,7 +561,7 @@ export class ObsPane implements Component {
         if (snap.issues[this.issueIndex]?.steps[this.citation] === undefined) this.citation = 0
         issues(snap, body, this.issueIndex, this.citation, !state.watchPaused)
       }
-      else if (tab === 3) patterns(snap, body)
+      else if (tab === 3) patterns(snap, body, !!this.actions.step)
       else if (tab === 4) agents(snap, body)
       else if (tab === 5) context(snap, body)
       else timeline(snap, body, this.errorsOnly)

@@ -1,5 +1,3 @@
-import type { OpenCodeClient } from '@opencode/client'
-
 export type NativeSource = {
   source_format: 'opencode_v2'
   schema_version: 1
@@ -10,13 +8,34 @@ export type NativeSource = {
   window?: number
 }
 
-type Reader = Pick<OpenCodeClient, 'session' | 'message'>
+// The SDK and Desktop's native Server service expose the same two reads.
+type ReadOptions = { signal?: AbortSignal }
+type MessagePage = { data: readonly unknown[]; cursor: { next?: string | null } }
+type Reader = {
+  session: { get(input: { sessionID: string }, options?: ReadOptions): Promise<unknown> }
+  message: { list(input: { sessionID: string; limit: number; order?: 'asc'; cursor?: string }, options?: ReadOptions): Promise<MessagePage> }
+}
+
 // Match the bridge's OpenCode traversal limit so a deeper branch is never silently dropped.
 const MAX_DEPTH = 32
 export class HistoryFormatError extends Error {}
 export const record = (v: unknown): Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v) ? v as Record<string, unknown> : {}
-const encoder = new TextEncoder()
-const jsonBytes = (value: unknown): number => encoder.encode(JSON.stringify(value)).byteLength
+
+// Psychoscript has neither Buffer nor TextEncoder. Count UTF-8 without
+// allocating a second copy of multi-megabyte tool outputs.
+function jsonBytes(value: unknown): number {
+  const text = JSON.stringify(value)
+  // Skip ASCII spans in the native string search, outside the script VM.
+  const first = text.search(/[^\x00-\x7f]/)
+  if (first === -1) return text.length
+  let bytes = first
+  for (let i = first; i < text.length; i++) {
+    const cp = text.codePointAt(i)!
+    bytes += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4
+    if (cp > 0xffff) i++
+  }
+  return bytes
+}
 function account(budget: { bytes: number }, value: unknown) {
   budget.bytes += jsonBytes(value)
   if (budget.bytes > 32 * 1024 * 1024) throw new Error('Session family exceeds 32 MiB; use an explicit source export.')

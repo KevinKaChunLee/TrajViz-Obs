@@ -74,6 +74,18 @@ test('pane navigation respects issue selection, host focus and forced fullscreen
       assert.equal(body.scrollTop, 0)
       await press('tab')
       assert.equal(state.tab, 0)
+      edit(draft => { draft.snapshots.sid.patterns.insights = [
+        { title: 'Repeated searches', evidence: 'Three attempts.', action: 'Limit the search.', steps: [0, 142] },
+      ] })
+      await press('4')
+      assert.match(view.captureCharFrame(), /\[e Step 0\]/)
+      assert.equal(active('e').length, 1)
+      assert.equal(active('a').length, 0)
+      await press('left')
+      assert.match(view.captureCharFrame(), /\[e Step 142\]/)
+      await press('right')
+      assert.match(view.captureCharFrame(), /\[e Step 0\]/)
+      await press('1')
       await press('j')
       assert.equal(state.tab, 2)
       assert.equal(body.scrollTop, 0)

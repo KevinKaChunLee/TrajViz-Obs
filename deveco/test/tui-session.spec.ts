@@ -31,6 +31,8 @@ function fakePython() {
     } else if (argv.includes('snapshot')) {
       script = output({ counts: { assistant_steps: 12 }, tokens: { total: null }, timing: { wall_clock_s: 245 },
         tools: { calls: 2, failed: 1 }, context: { current_pct: 5, window_source: 'default' },
+        patterns: { insights: [{ title: 'Repeated failures', evidence: '\x1b[31mTwo failed calls.', action: 'Check the input.', steps: [0, 2] },
+          { title: 'Long wait', evidence: '60s above median.', action: 'Inspect timing.', steps: [5] }] },
         issues: [{ title: 'Large \x1b[31moutput', steps: [0], suggestion: 'Limit the output.' }], text: 'Tool summary' })
     } else if (argv.includes('dashboard')) {
       script = output({ url: 'http://127.0.0.1:43210/' }) + ';setInterval(() => {}, 1000)'
@@ -90,6 +92,14 @@ test('native diagnostics show one actionable issue and safe setup phases using o
   expect(output).toEndWith('Next: /obs-dashboard')
   expect(h.notifications.join(' ')).toContain('Installing agent-trajviz')
   expect(h.notifications.join(' ')).not.toContain('secret')
+})
+
+test('native patterns keeps the strongest finding and action visible in the fixed-height dialog', async () => {
+  const h = await fixture()
+  h.run('obs-patterns')
+  await until(() => !!h.dialogs.length)
+  expect(h.reads).toEqual(['ses_fixture'])
+  expect(h.dialogs[0]).toBe('Repeated failures\nSteps 0, 2\nTwo failed calls.\n\nNext · Check the input.\n\nAll 2 findings · /obs-dashboard')
 })
 
 test('native dashboard follows message events, reuses the existing server, then stops it', async () => {

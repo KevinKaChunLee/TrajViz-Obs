@@ -29,7 +29,7 @@ export function resultPage(args: string, data: unknown): ResultPage | undefined 
   if (page && (page.offset !== offset || !['lines', 'rows'].includes(page.unit))) return
   const total = page ? page.total : data.rows_total
   if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) return
-  const unit = page?.unit === 'lines' ? 'Lines' : 'Rows'
+  const unit = sub === 'patterns' && flags.json === undefined ? 'Findings' : page?.unit === 'lines' ? 'Lines' : 'Rows'
   if (!total) return { label: 'No ' + unit.toLowerCase() }
   const remaining = Math.max(0, total - offset)
   const count = page ? page.count : Math.min(limit, remaining)

@@ -1,7 +1,7 @@
 import { formatTables, type Measure } from './shared/terminal-tables.js'
 import { timelineEntries, timelineNote } from './shared/timeline.js'
 import { comparisonSummary } from './shared/comparison-summary.js'
-import { patternSections } from './shared/patterns.js'
+import { patternSections, type PatternSection } from './shared/patterns.js'
 import { autoFixId, fmtSecs as duration, fmtTime, issueLabel, issueNumber, statusIcon, UNKNOWN, watchLabel } from './shared/display.js'
 import { costText, liveStatus } from './shared/statusline.js'
 import { qualitySummary } from './shared/quality.js'
@@ -14,7 +14,7 @@ export { PAGED_COMMANDS, resultPage, resultNavigation, type Page, type PageReque
 export const TABS = ['Overview', 'Tools', 'Issues', 'Patterns', 'Agents', 'Context', 'Timeline'] as const
 export const COMPACT_TABS = ['Main', 'Tools', 'Issues', 'Pat', 'Agt', 'Ctx', 'Steps'] as const
 export type Tab = typeof TABS[number]
-export type Section = { title: string; lines: string[]; stepAt?: Record<number, number>; stepTone?: Record<number, 'danger' | 'warning'> }
+export type Section = PatternSection & { stepAt?: Record<number, number>; stepTone?: Record<number, 'danger' | 'warning'> }
 
 /** A pane can be narrower than the terminal. Keep all seven destinations on one line. */
 export function tabLabel(index: number, width: number, active: boolean) {

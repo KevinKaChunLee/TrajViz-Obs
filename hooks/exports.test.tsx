@@ -183,6 +183,19 @@ test('a chart view answers its series; --json answers the data', async ($, on) =
   expect((await obs($, 'view steps --json')).text).toBe('obs view steps · Steps · 311 rows\n[\n  {\n    "step": 1\n  }\n]')
 })
 
+test('patterns presents complete findings while raw hotspots and JSON remain plain views', async ($, on) => {
+  const series = '1. Long wait · Step 5\n   60s above median.\n   Next · Inspect timing.'
+  const view = { ...STEPS_VIEW, path: '/views/hotspots.json', inline: { series } }
+  const { ran } = host(on, { bridge: { view: json(view) } })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const result = await obs($, 'patterns --limit 1')
+  expect(result.text).toBe('Patterns\n' + series + '\n\nRaw hotspots · rerun with --json')
+  expect(result.context).toBeUndefined()
+  await obs($, 'patterns --json')
+  await obs($, 'view hotspots')
+  expect(bridgeCalls(ran).map(args => args.includes('--patterns'))).toEqual([true, false, false])
+})
+
 test('the tab shortcuts are views with the same paging', async ($, on) => {
   const { ran } = host(on, { bridge: { view: json(STEPS_VIEW) } })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })

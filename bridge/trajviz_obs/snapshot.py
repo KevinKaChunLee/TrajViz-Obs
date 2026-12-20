@@ -29,6 +29,7 @@ from .fix_comparison import comparison, turn_records
 from .fix_comparison import summary as fix_summary
 from .issue_guidance import issue_actions
 from .opencode import _SPAWN_TOOLS, NATIVE_KEY, _number
+from .pattern_insights import pattern_insights, step_costs
 from .sessions import _positive_int, capture_session_id
 from .sidecars import AgentMeta, TranscriptFacts, agent_meta, scan_transcript
 from .text import render_overview
@@ -184,45 +185,10 @@ def _top(data: Any, n: int) -> Any:
     return data
 
 
-def _step_costs(run: Trajectory):
-    """Read observed message costs only. A session total cannot price individual steps."""
-    pi = run.format == "pi"
-    records = run.raw.get("_pi_entries" if pi else "messages")
-    if not isinstance(records, list) or not (pi or run.format == "opencode"):
-        return
-    for step in run.steps:
-        raw_index = step.get("raw_index")
-        if (step.get("role") != "assistant" or type(raw_index) is not int
-                or not 0 <= raw_index < len(records)):
-            continue
-        record = records[raw_index]
-        if not isinstance(record, dict):
-            continue
-        # Match the native source index, including Pi's selected branch or
-        # an interleaved subagent, before displaying the global step number.
-        message = record.get("message" if pi else "info")
-        if not isinstance(message, dict) or message.get("role") != "assistant":
-            continue
-        if (record if pi else message).get("id", "") != step.get("id"):
-            continue
-        source = None
-        if pi:
-            usage = message.get("usage")
-            cost = usage.get("cost") if isinstance(usage, dict) else None
-            if not isinstance(cost, dict):
-                continue
-            amount = cost.get("total")
-            source = "provider" if cost.get("totalFromProvider") is True else "estimate"
-        else:
-            amount = message.get("cost")
-        if _number(amount) and amount >= 0:
-            yield {"index": step["index"], "usd": amount, **({"source": source} if source else {})}
-
-
-def _hotspots(run: Trajectory, data: Any) -> Any:
+def _hotspots(costs: list[dict], data: Any) -> Any:
     rankings = _top(data, TOP_HOTSPOTS)
     if isinstance(rankings, dict):
-        costly = heapq.nlargest(TOP_HOTSPOTS, _step_costs(run), key=lambda row: row["usd"])
+        costly = heapq.nlargest(TOP_HOTSPOTS, costs, key=lambda row: row["usd"])
         if costly:
             rankings["costliest"] = costly
     return rankings
@@ -459,6 +425,8 @@ def build_snapshot(run: Trajectory, *, transcript_path: str, facts: TranscriptFa
     token_points = _sample_rows(usage, max_points, ("fresh_input", "cache_read", "cache_write", "output"))
     duration_points = _sample_rows(durations, max_points, ("duration_s",))
     top_issues = views["issues"][:TOP_ISSUES]
+    costs = list(step_costs(run))
+    insights = pattern_insights(run, built=built, costs=costs)
     snap = {
         "schema_version": SCHEMA_VERSION,
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
@@ -523,7 +491,7 @@ def build_snapshot(run: Trajectory, *, transcript_path: str, facts: TranscriptFa
                      "lanes": [{"id": lane["id"], "label": _label(lane["id"], lane["label"], agents_meta.get(lane["id"])),
                                 "segments": _merge_segments(lane["segments"], lane_cap)} for lane in lanes]},
         "patterns": {**{name: _top(views[name], TOP_PATTERNS) for name in PATTERN_VIEWS},
-                     "hotspots": _hotspots(run, views["hotspots"])},
+                     "hotspots": _hotspots(costs, views["hotspots"]), "insights": insights},
         "diagnostics": views["diagnostics"],
         "files": _files(views["file_interactions"]),
         "plan": {"items": plan["total_items"], "done": sum(1 for i in plan["items"] if i.get("end_step") is not None),
@@ -534,6 +502,7 @@ def build_snapshot(run: Trajectory, *, transcript_path: str, facts: TranscriptFa
     }
     cited = {index for issue in snap["issues"] for index in issue["steps"]}
     cited.update(b["step"] for b in snap["bottlenecks"])
+    cited.update(i for finding in insights for i in finding["steps"])
     snap.update(_timeline(run, views["workflow"]["steps"], views["tool_outcomes"]["calls"], tokens, cited))
     if (cost := _native_cost(run)) is not None:
         snap["engine_usage"] = {"cost": {"usd": cost}}

@@ -64,7 +64,7 @@ function catalog(host: Host): Record<string, string[]> {
     Diagnostics: [
       'issues                     Ranked findings and suggestions',
       'health                     Session health',
-      'patterns                   Hotspots and repeated behavior',
+      'patterns                   Ranked findings with evidence and next steps',
       'agents                     Agent activity',
       'context                    Context usage',
       'timeline                   Workflow steps',
@@ -161,7 +161,10 @@ export function commandHelp(host: Host, topic?: string): string {
       ...(host === 'claude' ? ['Pin only the pane with /obs pane --session ID. Press 0 to return to live.']
         : host === 'opencode2' ? ['Use Back to live session to leave a saved pane in Desktop.'] : [])],
     view: ['Example', '  /obs view tool_usage --limit 10'],
-    patterns: ['Tab 4 ranks slow steps, token use and recorded per-step costs.'],
+    patterns: ['Tab 4 highlights repeated behavior and unusual resource use.',
+      'Inspect a cited step with /obs step <number>.',
+      'Use /obs view hotspots for the original table.',
+      'Use /obs patterns --json for raw hotspots.'],
     timeline: ['Tab 7 shows recent steps newest first. Press e to toggle errors only.',
       host === 'claude' ? 'Use b and n to page through steps.' : host === 'pi'
         ? 'Press g to inspect a step by number.' : 'Press t for the full timeline in the terminal.',

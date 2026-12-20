@@ -1,0 +1,13 @@
+{
+  "extends": "@opencode/rune-sdk/gui-experimental/tsconfig.json",
+  "compilerOptions": {
+    "skipLibCheck": true,
+    "types": ["bun", "node"],
+    "noUncheckedIndexedAccess": true,
+    "paths": {
+      "@opencode/ui": ["./node_modules/@opencode/rune-sdk/gui-experimental/types/ui.d.ts"],
+      "@opencode/plugin": ["./node_modules/@opencode/rune-sdk/gui-experimental/types/plugin.d.ts"]
+    }
+  },
+  "include": ["src/rune/**/*.ts", "test/rune-*.spec.ts"]
+}

@@ -21,7 +21,7 @@ async function fixture(options: { advance?: boolean } = {}) {
   await mkdir(path.join(publisher, 'bridge'), { recursive: true })
   await writeFile(path.join(publisher, 'bridge/trajviz_obs_cli.py'), '# Fixture Python entry')
   await writeFile(path.join(publisher, 'opencode/src/local-update.ts'), '// Loaded fixture extension\n')
-  await writeFile(path.join(publisher, 'opencode/build.cjs'), `const fs=require('node:fs');for(const f of ['dist/tui.js','dist/tui-v1.js','dist/desktop-v1.js','dist/gui-experimental.cjs','runtime/bridge/trajviz_obs_cli.py']){fs.mkdirSync(require('node:path').dirname(f),{recursive:true});fs.writeFileSync(f,'built fixture')}\n`)
+  await writeFile(path.join(publisher, 'opencode/build.cjs'), `const fs=require('node:fs');for(const f of ['dist/tui.js','dist/tui-v1.js','dist/desktop-v1.js','dist/gui-experimental.cjs', 'dist/gui/plugin.toml', 'dist/gui/init.js', 'dist/package.json','runtime/bridge/trajviz_obs_cli.py']){fs.mkdirSync(require('node:path').dirname(f),{recursive:true});fs.writeFileSync(f,'built fixture')}\n`)
   const manifest = (version: string) => JSON.stringify({ name: 'trajviz-obs-opencode', version, private: true, scripts: { build: 'node build.cjs' } })
   await writeFile(path.join(publisher, 'opencode/package.json'), manifest('0.5.5'))
   await mkdir(path.join(publisher, 'pi/src'), { recursive: true })

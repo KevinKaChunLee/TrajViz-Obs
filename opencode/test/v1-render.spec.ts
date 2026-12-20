@@ -522,6 +522,39 @@ test('1.x switches between newest activity and confirmed errors in place', () =>
   expect(result.restored).toContain('#311')
 })
 
+test('1.x follows ranked pattern citations by keyboard and restores the selection on return', () => {
+  const result = render(`
+    const calls = []
+    SNAPSHOT.patterns.insights = [
+      { title: 'Repeated searches', evidence: 'Three attempts.', action: 'Limit the search.', steps: [0, 142] },
+    ]
+    Backend.prototype.snapshot = async () => SNAPSHOT
+    Backend.prototype.session = async () => ({ sessionID:'ses_main', argv: [] })
+    const { Runtime } = await import('./src/runtime.ts')
+    Runtime.prototype.run = async (args) => { calls.push(args); return { text:'Search evidence' } }
+    await run('')
+    await mount(dialog, 62, 34)
+    view.mockInput.pressKey('4')
+    const initial = await frame()
+    view.mockInput.pressArrow('right')
+    await frame()
+    view.mockInput.pressKey('e')
+    await Bun.sleep(20)
+    await mount(dialog, 62, 34)
+    const detail = await frame()
+    view.mockInput.pressKey('b')
+    await Bun.sleep(5)
+    await mount(dialog, 62, 34)
+    const back = await frame()
+    console.log(JSON.stringify({initial,detail,back,calls}))
+  `)
+  expect(result.initial).toContain('[e Step 0]')
+  expect(result.detail).toContain('Search evidence')
+  expect(result.back).toContain('[e Step 142]')
+  expect(result.calls).toHaveLength(1)
+  expect(result.calls[0]).toContain('142')
+})
+
 test('1.x opens the cited step from a selected issue and can reopen evidence without rerunning it', () => {
   const result = render(`
     const calls = []

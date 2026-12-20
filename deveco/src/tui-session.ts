@@ -44,7 +44,22 @@ function overview(snap: Snapshot | EmptySnapshot): string {
   ].join('\n')
 }
 
-export type Diagnostic = 'obs' | 'obs-dashboard' | 'obs-dashboard-stop'
+function patterns(snap: Snapshot): string {
+  const findings = snap.patterns?.insights
+  const top = findings?.[0]
+  if (!top) return 'No clear patterns in the recorded steps yet.'
+  return [
+    clip(top.title, 86),
+    ...(top.steps.length ? [(top.steps.length === 1 ? 'Step ' : 'Steps ') + top.steps.join(', ')] : []),
+    clip(top.evidence, 160),
+    '',
+    'Next · ' + clip(top.action, 160),
+    '',
+    (findings.length > 1 ? `All ${findings.length} findings` : 'Details') + ' · /obs-dashboard',
+  ].join('\n')
+}
+
+export type Diagnostic = 'obs' | 'obs-patterns' | 'obs-dashboard' | 'obs-dashboard-stop'
 
 export async function diagnose(backend: Backend, sessionID: string, action: Diagnostic, signal: AbortSignal) {
   if (action === 'obs-dashboard-stop') {
@@ -54,6 +69,7 @@ export async function diagnose(backend: Backend, sessionID: string, action: Diag
     const { url } = await backend.dashboard(sessionID, backend.options.dashboardPort, signal)
     return `Open ${url}\n\nUse Load to refresh this session.\nNext: /obs-dashboard-stop`
   }
-  const snapshot = await backend.inspect(sessionID, 'snapshot', [], signal)
-  return overview(snapshot as Snapshot | EmptySnapshot)
+  const snapshot = await backend.inspect(sessionID, 'snapshot', [], signal) as Snapshot | EmptySnapshot
+  if (action === 'obs-patterns' && !snapshot.empty && snapshot.counts.assistant_steps) return patterns(snapshot)
+  return overview(snapshot)
 }

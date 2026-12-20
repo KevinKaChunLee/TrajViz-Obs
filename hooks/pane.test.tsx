@@ -428,6 +428,32 @@ async function openTab($: Engine, n: number, bodyColumns = 80) {
   return ui
 }
 
+test('Patterns opens only the cited steps in order and returns to the same pane', async ($, on) => {
+  const patterns = { ...SNAPSHOT.patterns, insights: [
+    { title: 'Repeated searches', evidence: '3 attempts for the same query.', action: 'Narrow the search.', steps: [0, 142] },
+  ] }
+  const h = host(on, [{ ...SNAPSHOT, patterns }])
+  h.responses.step = { text: 'Search evidence' }
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($)
+  const ui = await openTab($, 4, 56)
+  expect(await ui.find({ type: 'Text', text: '1. Repeated searches' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '→ Narrow the search.' })).toBeDefined()
+  expect((await ui.find({ key: 'pattern:0:0' }))?.props.hotkey).toBe('e')
+  await ui.press({ key: 'pattern:0:0' })
+  await h.clock.settle()
+  expect(await ui.find({ type: 'Text', text: 'Search evidence' })).toBeDefined()
+  expect((await ui.find({ key: 'step-next' }))?.props.label).toBe('Step 142')
+  await ui.press({ key: 'step-next' })
+  await h.clock.settle()
+  expect((await ui.find({ key: 'step-prev' }))?.props.label).toBe('Step 0')
+  expect(await ui.find({ key: 'step-next' })).toBeUndefined()
+  expect((await ui.find({ key: 'back' }))?.props.label).toBe('Patterns')
+  await ui.press({ key: 'back' })
+  expect(await ui.find({ key: 'pattern:0:142' })).toBeDefined()
+  await ui.unmount()
+})
+
 test('Patterns shows commands, recovery and growth without detector syntax or raw fields', async ($, on) => {
   const patterns = {
     ...SNAPSHOT.patterns,

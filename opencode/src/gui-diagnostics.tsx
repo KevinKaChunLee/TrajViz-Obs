@@ -240,6 +240,13 @@ export function DesktopDiagnostics(props: Actions & { snapshot?: Snapshot | Empt
             <button class={`obs-button obs-step obs-tone-${section.stepTone?.[i()] ?? 'info'}`} type="button" onClick={() => run()('step ' + section.stepAt![i()])}>{line}</button>
           }</Show>
         }</For>
+        <Show when={section.citations?.length}>
+          <div class="obs-row">
+            <For each={section.citations}>{step =>
+              <button class="obs-button obs-tone-info" type="button" disabled={!props.actions} onClick={() => props.actions?.('step ' + step)}>Step {step}</button>
+            }</For>
+          </div>
+        </Show>
       </section>
     }</For>
   </>

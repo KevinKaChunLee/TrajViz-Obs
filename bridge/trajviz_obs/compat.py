@@ -431,17 +431,23 @@ def _dashboard_overview_presenter():
 
 
 def write_dashboard_report(writer, source, *, dest, dark, inline_plotly):
-    """Use the same Deep Dive presentation in the downloadable and live dashboard."""
+    """Use the same Deep Dive and Patterns in the downloadable and live dashboard."""
     from agent_trajviz.insight import report
 
     from .dashboard_language import localize_report, localized_warnings
+    from .dashboard_patterns import PATTERNS_CSS, render_patterns
 
-    render = _clone_native_function(report.build_report_html, {
-        "build_overview_outputs": _dashboard_overview_presenter(), "load_warnings_html": localized_warnings,
-    })
+    def localized(session, **kwargs):
+        def section(title, inner):
+            if title == "Patterns":
+                inner = render_patterns(session.shown, workflow_links=False) + inner
+            return report._section(title, inner)
 
-    def localized(*args, **kwargs):
-        return localize_report(render(*args, **kwargs))
+        render = _clone_native_function(report.build_report_html, {
+            "build_overview_outputs": _dashboard_overview_presenter(), "load_warnings_html": localized_warnings,
+            "_section": section, "_embedded_css": lambda: report._embedded_css() + PATTERNS_CSS,
+        })
+        return localize_report(render(session, **kwargs))
 
     write = _clone_native_function(writer, {"build_report_html": localized})
     return write(source, dest=dest, dark=dark, inline_plotly=inline_plotly)

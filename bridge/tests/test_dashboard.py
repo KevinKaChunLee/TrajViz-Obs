@@ -166,6 +166,49 @@ def test_gradio_injects_browser_session_into_wrapped_loader(fixture_session):
         drop_latest_run(request.session_hash)
 
 
+def test_patterns_lead_with_localized_checks_and_keep_details(fixture_session, monkeypatch):
+    from agent_trajviz.insight import session
+
+    from trajviz_obs import dashboard_patterns
+
+    # Workflow shows only the first few steps of a long session.
+    monkeypatch.setattr(session, "MAX_STEPS", 3)
+    seen = []
+
+    def findings(run):
+        seen.append(len(run.steps))
+        return {
+            "en": [{"title": "Retries", "evidence": "<img src=x> & retries", "action": "Check inputs",
+                    "steps": [0, 2, 3, -1, True, "1"]}],
+            "zh": [{"title": "重复调用", "evidence": "<img src=x> & 重试", "action": "检查输入", "steps": [0, 2]}],
+        }
+
+    monkeypatch.setattr(dashboard_patterns, "bilingual_insights", findings)
+    app = build_preloaded_insight(str(fixture_session))
+    tab = next(block for block in app.blocks.values() if isinstance(block, gradio.Tab)
+               and block.label == "Patterns")
+    summary, *details = tab.children
+    assert tab.visible and len(details) == 3
+    assert all(isinstance(block, gradio.Accordion) and not block.open for block in details)
+    loader = _loader(app)
+    values = loader.fn(str(fixture_session), False, "")
+    assert summary in loader.outputs and all(values[block.children[0]] for block in details)
+    markup = values[summary]
+    assert "Retries" in markup and "重复调用" in markup and "Check inputs" in markup and "检查输入" in markup
+    assert "&lt;img src=x&gt; &amp; retries" in markup and "<img" not in markup
+    assert re.findall(r"href='#tv-step-([^']+)'", markup) == ["0", "2"]
+    assert loader.fn(None, False, "")[summary] == ""
+    assert seen == [3]
+
+
+def test_dashboard_patterns_empty_state_does_not_claim_success(fixture_run, monkeypatch):
+    from trajviz_obs import dashboard_patterns
+
+    monkeypatch.setattr(dashboard_patterns, "bilingual_insights", lambda _: {"en": [], "zh": []})
+    markup = dashboard_patterns.render_patterns(fixture_run, workflow_links=True)
+    assert "No clear patterns" in markup and "没有明显" in markup and "#tv-step-" not in markup
+
+
 @pytest.mark.parametrize(("tokens", "expected"), [
     ({"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
      ("0", "0", "0", "0", "0", "0")),
@@ -636,6 +679,9 @@ def test_dashboard_writes_offline_html_without_starting_a_server(fixture_session
     assert code == 0 and result == {"path": str(output), "bytes": output.stat().st_size}
     assert markup.startswith("<!DOCTYPE html>") and "plotly.js v" in markup
     assert not re.search(r"<script\b[^>]*\bsrc=", markup) and "Deep dive" in markup
+    patterns = markup.split("id='patterns'", 1)[1].split("</section>", 1)[0]
+    assert patterns.index("What to check first") < patterns.index("Recurring tool sequences")
+    assert "优先检查" in patterns and "obs-pattern-links" in patterns and "#tv-step-" not in patterns
     assert f"class='tv-theme-{'dark' if dark else 'light'}'" in markup
     if os.name != "nt":
         assert output.stat().st_mode & 0o077 == 0

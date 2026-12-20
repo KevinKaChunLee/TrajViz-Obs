@@ -3,13 +3,14 @@ import { doctorArgs, doctorText, doctorUnavailable, type DoctorDoc } from '../..
 import { sessionLine } from '../../shared/session-list.js'
 import { toolPage } from '../../shared/tool-page.js'
 import { parseArgs } from '../../hooks/lib/args.js'
+import { patternsText } from '../../hooks/lib/display.js'
 import { Backend } from './backend.js'
 import { record } from './collect.js'
 import { describeDevEcoUpdate, UPDATE_COMMAND } from './update-notice.js'
 
 export const HELP = `TrajViz Obs for DevEco Code
 Start here:
-  With the TUI plugin, use /obs or /obs-dashboard without a model turn.
+  Use /obs, /obs-patterns or /obs-dashboard in the TUI without a model turn.
   Stop a TUI dashboard with /obs-dashboard-stop. Cancel setup with /obs-cancel.
   Or ask DevEco Code to run obs with {"command":"dashboard"}.
 
@@ -18,6 +19,8 @@ Agent tool commands
   brief                    Concise diagnostic brief
   issues                   Ranked issues and suggested fixes
   health                   Session health
+  patterns                 Ranked findings, cited steps and next actions
+  patterns --json          Raw hotspots
   agents                   Agent activity
   context                  Context pressure
   timeline                 Steps in order
@@ -40,7 +43,7 @@ selected providers in Prompt Evolution.
 Use Load to refresh the trajectory. In Captured components, use Refresh
 captures to update observations.`
 
-const views: Record<string, string> = { issues: 'issues', health: 'health', agents: 'agents', context: 'context_pressure', timeline: 'workflow' }
+const views: Record<string, string> = { issues: 'issues', health: 'health', patterns: 'hotspots', agents: 'agents', context: 'context_pressure', timeline: 'workflow' }
 const pretty = (value: unknown) => JSON.stringify(value, null, 2)
 const rendered = (value: Record<string, unknown>) => {
   if (value.empty) return String(value.reason ?? 'Complete an assistant response first.')
@@ -76,7 +79,7 @@ export async function runCommand(backend: Backend, sessionID: string, input = ''
     if (input.trim() === 'update --check') return describeDevEcoUpdate(signal)
     throw new Error('Usage: update --check. ' + UPDATE_COMMAND)
   }
-  const allowed = sub === 'view' ? ['limit', 'offset', 'json', 'request-id'] : sub === 'dashboard' ? ['port'] : []
+  const allowed = sub === 'view' ? ['limit', 'offset', 'json', 'request-id'] : sub === 'patterns' ? ['limit', 'offset', 'json'] : sub === 'dashboard' ? ['port'] : []
   if (Object.keys(flags).some(key => !allowed.includes(key))) throw new Error(`Unsupported option. ${HELP}`)
   if (sub === 'help') {
     if (positional.length) throw new Error('Use help for the supported DevEco obs commands.')
@@ -128,7 +131,10 @@ export async function runCommand(backend: Backend, sessionID: string, input = ''
     if (requestID !== undefined && (id !== 'prompt_construction' || sub !== 'view')) throw new Error('--request-id is only supported by view prompt_construction.')
     if (requestID !== undefined && (typeof requestID !== 'string' || !requestID.trim() || requestID.length > 4096 || requestID.includes('\0'))) throw new Error('--request-id needs an exact request ID up to 4096 characters, without NUL.')
     const options = typeof requestID === 'string' ? ['--option', `request_id=${requestID}`] : []
-    const value = await backend.inspect(sessionID, 'view', [...(id ? [id] : []), ...options, '--limit', String(limit), '--offset', String(offset), '--json-rows'], signal)
+    const patterns = sub === 'patterns' && flags.json === undefined
+    const value = await backend.inspect(sessionID, 'view', [...(id ? [id] : []), ...options, '--limit', String(limit), '--offset', String(offset), patterns ? '--patterns' : '--json-rows'], signal)
+    const series = record(value.inline).series
+    if (patterns && typeof series === 'string') return patternsText(series)
     return viewResult(value, limit, offset)
   }
   throw new Error(`Unsupported DevEco obs command '${sub}'. Use help for the supported read-only commands.`)

@@ -37,7 +37,7 @@ const activation = {
   },
 } satisfies Record<Adapter, { step: string; check: string; updated: string }>
 const requiredOutputs = {
-  opencode: ['dist/tui.js', 'dist/tui-v1.js', 'dist/desktop-v1.js', 'dist/gui-experimental.cjs', 'runtime/bridge/trajviz_obs_cli.py'],
+  opencode: ['dist/tui.js', 'dist/tui-v1.js', 'dist/desktop-v1.js', 'dist/gui-experimental.cjs', 'dist/gui/plugin.toml', 'dist/gui/init.js', 'dist/package.json', 'runtime/bridge/trajviz_obs_cli.py'],
   pi: ['trajviz-obs.ts', 'src/index.ts'],
   deveco: ['dist/index.js', 'dist/tui.js', 'runtime/bridge/trajviz_obs_cli.py'],
 } satisfies Record<Adapter, string[]>
@@ -258,6 +258,7 @@ export class LocalCheckoutUpdater {
         const relative = path.relative(root, file).split(path.sep).join('/')
         const bundle = this.adapter === 'deveco' ? /^(?:index|tui)\.js(?:\.map)?$/ : /^(?:(?:tui(?:-v1)?|desktop-v1)\.js|gui-experimental\.cjs)(?:\.map)?$/
         let known = name === '.DS_Store' || (kind === 'dist' && bundle.test(relative))
+        if (this.adapter === 'opencode' && kind === 'dist' && ['gui/plugin.toml', 'gui/init.js', 'package.json'].includes(relative)) known = true
         if (kind === 'runtime') {
           known = known || /(?:^|\/)__pycache__\/[^/]+\.py[co]$/.test(relative)
           const source = relative === 'local-update.ts' ? path.join(provenance.root, 'shared/local-update.ts')

@@ -764,7 +764,7 @@ export function setup(context: Plugin.Context): () => void {
     return <box flexDirection="column" flexShrink={0}>
       <Show when={!trend() && !issues() && !['Health', 'Data quality'].includes(props.section.title)}><Text tone="info">{props.section.title}</Text></Show>
       <Switch fallback={<Text muted={props.section.title==='Notes'} tone={props.section.title==='Before and after' ? comparisonTone(props.snapshot?.auto_fix_comparison?.status) : props.section.title === 'Data quality' ? 'warning' : undefined}>{sectionText()}</Text>}>
-        <Match when={props.section.stepAt}>
+        <Match when={props.section.stepAt || props.section.citations?.length}>
           <TerminalSteps nav={props.nav} section={props.section} color={tone => tone === 'muted' ? palette().muted : palette().tone(tone)} />
         </Match>
         <Match when={trend()}><TerminalCharts snapshot={props.snapshot!} width={props.width} palette={palette()} mode="overview" compact={props.compact}/></Match>
@@ -887,6 +887,7 @@ export function setup(context: Plugin.Context): () => void {
         ...Object.entries({ left: 'Previous cited step', right: 'Next cited step',
           e: 'Inspect evidence or filter Timeline errors', i: 'Ask AI about issue', a: 'Preview fix', t: 'Full timeline' }).map(([bind, title]) => ({
           bind, title, enabled: () => state.tab === 6 ? bind === 'e' || bind === 't'
+            : state.tab === 3 ? (bind === 'e' && nav.citations().length > 0) || (['left', 'right'].includes(bind) && nav.citations().length > 1)
             : bind !== 't' && [0, 2].includes(state.tab) && !!nav.current() && (bind !== 'a' || !!nav.current()?.actions.preview),
           run: () => { nav.handle(bind) },
         })),

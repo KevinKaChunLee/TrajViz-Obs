@@ -23,6 +23,20 @@ beforeAll(async () => {
 })
 afterAll(async () => { await server?.close() })
 
+test('Desktop Patterns renders one ranked finding with safe text and clickable cited steps', () => {
+  const snap = structuredClone(SNAPSHOT)
+  snap.patterns.insights = [
+    { title: 'Repeated edits', evidence: '3 edits of <file>.', action: 'Review the diff.', steps: [0, 12] },
+  ]
+  const html = render(snap, 3).replace(/<!--.*?-->/g, '')
+  expect(html).toContain('1. Repeated edits')
+  expect(html).toContain('3 edits of &lt;file')
+  expect(html).toContain('→ Review the diff.')
+  expect(html).not.toContain('Tool sequences')
+  expect(html).toMatch(/<button[^>]*>Step 0<\/button>/)
+  expect(html).toMatch(/<button[^>]*>Step 12<\/button>/)
+})
+
 test('Desktop review highlights the trigger, attachment warning and added line, with Cancel first', () => {
   const html = review('Step 9 · Bash\n⚠ Attachments cannot be replayed.\n+ - Read <file> first.')
   expect(html).toContain('Step 9 · Bash')

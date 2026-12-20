@@ -58,16 +58,18 @@ function toolSelection(row: Row): string {
   return line(step(row.step), clip(command, 80), hint)
 }
 
+// Summarize each ranking separately so a full latency list never crowds out the others.
+const ranking = (title: string, rows: Row[] | undefined, value: (r: Row) => string) =>
+  rows?.length ? line(title, ...rows.map(r => `#${fmtInt(number(r.index))} ${value(r)}`)) : ''
+const costRanking = (rows?: Row[]) => ranking('Highest cost', rows, r => costText(typeof r.usd === 'number'
+  ? { usd: r.usd, source: r.source === 'estimate' ? 'estimate' : undefined } : undefined, 4))
+
 function hotspots(data: Patterns['hotspots']): string[] {
   if (Array.isArray(data)) return data.map(row => line(text(row.file), quantity(number(row.touches), 'touch', 'touches')))
-  // Summarize each ranking separately so a full latency list never crowds out the others.
-  const ranking = (title: string, rows: Row[] | undefined, value: (r: Row) => string) =>
-    rows?.length ? line(title, ...rows.map(r => `#${fmtInt(number(r.index))} ${value(r)}`)) : ''
   return [
     ranking('Slowest', data.slowest, r => fmtSecs(number(r.duration))),
     ranking('Most tokens', data.heaviest?.filter(r => r.role !== 'user'), r => fmtCompact(number(r.tokens_total))),
-    ranking('Highest cost', data.costliest, r => costText(typeof r.usd === 'number'
-      ? { usd: r.usd, source: r.source === 'estimate' ? 'estimate' : undefined } : undefined, 4)),
+    costRanking(data.costliest),
     ranking('Lowest cache read', data.lowest_cache_read, r => fmtPct(percent(r.cache_ratio))),
     ranking('Context growth', data.top_growth, r => typeof r.growth === 'number' ? `+${fmtCompact(r.growth)}` : '—'),
   ].filter(Boolean)
@@ -107,7 +109,56 @@ function describe(p: Patterns): Section[] {
   ]
 }
 
-export function patternSections(snap: Snapshot): { title: string; lines: string[] }[] {
+export type PatternSection = { title: string; lines: string[]; citations?: number[] }
+
+function patternCoverage(snap: Snapshot): (string | undefined)[] {
+  const availability = snap.availability ?? {}
+  const statuses = Object.keys(snap.patterns).filter(k => k !== 'insights').map(k => availability[k]?.status)
+  if (availability.step_durations) statuses.push(availability.step_durations.status)
+  const tokens = availability.token_usage
+  // Reasoning and output can be missing even when every input comparison is measured.
+  if (tokens) {
+    const complete = ['total', 'input', 'cache_read', 'cache_write']
+      .every(field => tokens.fields?.['tokens.' + field]?.status === 'observed')
+    statuses.push(complete ? 'observed' : tokens.status)
+  }
+  return statuses
+}
+
+/** Keep the bridge's ranking and citations together. An empty ranking is a
+ * result in its own right, even when ordinary steps appear in the raw views. */
+export function patternSections(snap: Snapshot): PatternSection[] {
+  const { insights } = snap.patterns
+  if (!Array.isArray(insights)) return legacySections(snap)
+  const sections: PatternSection[] = insights.slice(0, 6).map((row, index) => ({
+    title: `${index + 1}. ${text(row.title)}`,
+    lines: [text(row.evidence), `→ ${text(row.action)}`],
+    citations: [...new Set(row.steps.filter(n => Number.isSafeInteger(n) && n >= 0))].slice(0, 3),
+  }))
+  const coverage = patternCoverage(snap)
+  const limited = coverage.some(s => s === 'partial' || s === 'unavailable')
+  const unavailable = !sections.length && limited && coverage.every(s => s === 'unavailable')
+  const lines: string[] = []
+  if (!sections.length && !unavailable) lines.push(limited
+    ? 'No recurring problems or unusual spikes in the recorded data.'
+    : 'No recurring problems or unusual spikes found.')
+  if (limited) lines.push('Missing evidence · /obs view data_quality')
+  // Native step prices are only in the snapshot, outside the engine's hotspots view.
+  const prices = snap.patterns.hotspots
+  if (!Array.isArray(prices)) {
+    const costs = costRanking(prices.costliest?.filter(r => (number(r.usd) ?? -1) >= 0))
+    if (costs) lines.push(costs)
+  }
+  if (snap.availability?.hotspots?.status !== 'unavailable') lines.push('Step rankings · /obs view hotspots')
+  if (lines.length) sections.push({
+    title: unavailable ? 'Patterns unavailable' : limited ? 'Partial data' : sections.length ? 'Explore' : 'Patterns',
+    lines,
+  })
+  return sections
+}
+
+/** Compatibility with saved snapshots from before ranked insights. */
+function legacySections(snap: Snapshot): PatternSection[] {
   const all = describe(snap.patterns)
   const visible = all.filter(s => s.lines.length)
   const missing = all.filter(s => snap.availability?.[s.key]?.status === 'unavailable')

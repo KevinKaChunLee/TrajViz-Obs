@@ -202,6 +202,17 @@ describe('Pi obs commands', () => {
     expect(h.calls).toEqual([])
   })
 
+  test('patterns presents the ranked page without changing raw hotspot commands', async () => {
+    const series = '1. Long wait · Step 5\n   60s above median.\n   Next · Inspect timing.'
+    const h = await harness(async () => ({ view: { title: 'Patterns' }, rows_total: 1, inline: { series }, path: '/views/hotspots.json' }))
+    const result = await h.run('patterns --limit 1')
+    expect(result.text).toBe('Patterns\n' + series + '\n\nRaw hotspots · rerun with --json')
+    expect(h.calls[0]).toContain('hotspots')
+    await h.run('patterns --json')
+    await h.run('view hotspots')
+    expect(h.calls.map(args => args.includes('--patterns'))).toEqual([true, false, false])
+  })
+
   test('all diagnostic shortcuts show evidence with pagination and explicit source selection', async () => {
     const h = await harness()
     for (const command of ['issues', 'health', 'patterns', 'agents', 'context', 'timeline']) {
@@ -482,6 +493,10 @@ describe('Pi commands through the real shared bridge', () => {
     for (const input of ['issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'brief', 'doctor', 'attribution']) {
       const result = await h.run(input)
       expect(result.text).not.toBeEmpty(); expect(result.outcome).not.toBe('error')
+      if (input === 'patterns') {
+        expect(result.text).toContain('No clear patterns')
+        expect(result.text).toContain('Raw hotspots')
+      }
       if (input === 'doctor') {
         expect(result.text).toContain('Core · ✓ Ready')
         expect(result.text).toContain('Optional')

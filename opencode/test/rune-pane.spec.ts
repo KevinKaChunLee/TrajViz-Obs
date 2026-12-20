@@ -1,0 +1,146 @@
+import { beforeAll, expect, test } from 'bun:test'
+import { build } from 'esbuild'
+import { runInNewContext } from 'node:vm'
+import { SNAPSHOT } from '../../hooks/testdata/snapshot.js'
+import type { Snapshot } from '../src/types.js'
+
+type Shape = { kind: string; from?: number[]; to?: number[]; rect?: number[]; center?: number[]; fill?: string }
+type Widget = {
+  kind: string; children?: Widget[]; text?: string; cols?: number; color?: string
+  onPress?(): void; onPointerDown?(event: { nx: number }): void; shapes?: Shape[]
+}
+type Options = {
+  width: number; errorsOnly: boolean; toggleErrors(): void; live: boolean; busy: boolean; run(command: string): void
+}
+let renderPane: (snap: Snapshot, tab: number, options: Options) => Widget[]
+
+// Load the ES2021 window code with a recording UI. No process-wide module mocks
+// that could replace the other Desktop host's SDK during the same test run.
+beforeAll(async () => {
+  const result = await build({ entryPoints: [import.meta.dir + '/../src/rune/pane.ts'], bundle: true,
+    write: false, format: 'cjs', target: 'es2021', external: ['@opencode/ui'] })
+  const ui = {
+    text: (text: string, props: object) => ({ kind: 'text', text, ...props }),
+    ...Object.fromEntries(['canvas', 'row', 'col', 'box', 'button'].map(kind => [kind,
+      (props: object, children?: Widget[]) => ({ kind, ...props, children })])),
+  }
+  const module = { exports: {} as { renderPane: typeof renderPane } }
+  runInNewContext(result.outputFiles[0]!.text, { module, require(id: string) {
+    if (id !== '@opencode/ui') throw Error('Unexpected window dependency ' + id)
+    return ui
+  } })
+  renderPane = module.exports.renderPane
+})
+
+function pane(tab: number, snap = structuredClone(SNAPSHOT), options: Partial<Options> = {}) {
+  const commands: string[] = []
+  const nodes: Widget[] = []
+  function visit(widget: Widget) {
+    nodes.push(widget)
+    widget.children?.forEach(visit)
+  }
+  renderPane(snap, tab, { live: true, width: 360, busy: false, errorsOnly: false,
+    run(args) { commands.push(args) }, toggleErrors() { commands.push('toggle') }, ...options }).forEach(visit)
+  return {
+    commands, nodes, text: nodes.map(n => n.text).filter(Boolean).join('\n'),
+    canvas: nodes.filter(n => n.kind === 'canvas'),
+    press: (text: string) => nodes.find(n => n.kind === 'button' && n.text === text)!.onPress!(),
+  }
+}
+
+test('the Rune Patterns pane opens cited steps in the viewed session', () => {
+  const snap = structuredClone(SNAPSHOT)
+  snap.patterns.insights = [
+    { title: 'Repeated searches', evidence: '3 attempts.', action: 'Narrow the search.', steps: [0, 142] },
+  ]
+  const view = pane(3, snap, { live: false, width: 300 })
+  expect(view.text).toContain('1. Repeated searches')
+  expect(view.text).toContain('→ Narrow the search.')
+  expect(view.text).not.toContain('Tool sequences')
+  view.press('Step 0')
+  view.press('Step 142')
+  expect(view.commands).toEqual(['step 0', 'step 142'])
+})
+
+test('the Rune overview fits docked and expanded widths, and gives the verdict and top issue priority', () => {
+  const snap = structuredClone(SNAPSHOT)
+  snap.auto_fix_comparison = { status: 'improved', summary: 'Flagged steps 5 → 2' }
+  for (const [width, columns] of [[210, 1], [310, 2], [820, 4]] as const) {
+    const view = pane(0, snap, { width })
+    expect(view.nodes.find(node => node.cols)?.cols).toBe(columns)
+    expect(view.canvas).toHaveLength(3)
+    let position = -1
+    for (const word of ['Before and after', '✓ Flagged steps', 'Top issue', 'Not reported', 'Tokens per step', 'Step time', 'Context occupancy', 'Notes']) {
+      expect(view.text.indexOf(word)).toBeGreaterThan(position)
+      position = view.text.indexOf(word)
+    }
+  }
+  snap.engine_usage = { cost: { usd: 0, source: 'provider' } }
+  expect(pane(0, snap).text).toContain('$0.00')
+})
+
+test('issue buttons use cited steps, the matched approval ID and a read-only analysis command', () => {
+  const snap = structuredClone(SNAPSHOT)
+  snap.issues = [{ ...snap.issues[0]!, title: '--new title', issue_id: 37, auto_fix_id: 37, steps: [0, 5] }]
+  const active = pane(2, snap)
+  for (const title of ['Step 0', 'Step 5', 'Preview fix', 'Ask AI', 'Export JSON']) active.press(title)
+  expect(active.commands).toEqual(['step 0', 'step 5', 'auto_fix --issue 37',
+    expect.stringMatching(/^analyze --once -- Explain issue #37 at step 0 .*"--new title"$/), 'issue_export'])
+  for (const view of [pane(0, snap, { live: false }), pane(2, snap, { live: false })]) {
+    expect(view.text).not.toMatch(/\[auto-fix\]|Preview fix/)
+    expect(view.text).toContain('#37')
+  }
+})
+
+test('context uses the true window, skips empty prompts, breaks on unknown data, and opens the measured step', () => {
+  const snap = structuredClone(SNAPSHOT)
+  snap.context.window = 100
+  snap.timeline = []
+  snap.swimlane = { total_steps: 5, lanes: [] }
+  snap.series = { tokens: { steps: [], fresh: [], cache_read: [], cache_write: [], output: [] },
+    durations: { steps: [], seconds: [], outliers: [] },
+    context: { turns: [0, 2, 3, 4], occupancy: [7, 10, null, 12], compactions: [] } }
+  const view = pane(5, snap)
+  const chart = view.canvas[0]!
+  const dots = chart.shapes!.filter(shape => shape.kind === 'circle')
+  expect(dots).toHaveLength(3)
+  expect(dots[2]!.center![1]).toBeGreaterThan(54)
+  const lines = chart.shapes!.filter(shape => shape.kind === 'line' && shape.from![1] !== shape.to![1])
+  expect(lines).toEqual([expect.objectContaining({ from: dots[0]!.center, to: dots[1]!.center })])
+  for (const nx of [0, 0.3, 0.5, 1]) chart.onPointerDown!({ nx })
+  expect(view.commands).toEqual(['step 0', 'step 2', 'step 4'])
+  snap.context.window = null
+  expect(pane(5, snap).canvas).toHaveLength(0)
+})
+
+test('tool bars allocate separate widths to failures and unknowns, and ranking actions open the full view', () => {
+  const snap = structuredClone(SNAPSHOT)
+  snap.tools.by_tool = [{ tool: 'read', calls: 10, errors: 2, unknown: 3 }]
+  const tools = pane(1, snap)
+  expect(tools.canvas[0]!.shapes!.map(shape => [shape.fill, shape.rect![2]])).toEqual([
+    ['status-success', 50], ['status-danger', 20], ['icon-weak', 30],
+  ])
+  tools.press('Full ranking')
+  expect(tools.commands).toEqual(['view tool_usage'])
+  const agents = pane(4, snap)
+  agents.press('Full activity')
+  expect(agents.commands).toEqual(['view agent_swimlane'])
+  expect(pane(3, snap).text).not.toContain('cluster_label')
+})
+
+test('timeline preserves real step IDs and separates the error filter from preview text', () => {
+  const snap = structuredClone(SNAPSHOT)
+  const first = snap.timeline[0]!
+  first.errors = 1
+  first.preview = '#9999 misleading preview'
+  first.turn = 1
+  const all = pane(6, snap)
+  all.press('Errors only')
+  all.press('Full timeline')
+  expect(all.commands).toEqual(['toggle', 'timeline'])
+  const errors = pane(6, snap, { errorsOnly: true })
+  expect(errors.text).toContain('── Turn 1 ──')
+  for (const n of errors.nodes) if (n.kind === 'col' && n.onPress) n.onPress()
+  expect(errors.commands).toContain('step ' + first.step)
+  expect(errors.commands).not.toContain('step 9999')
+})

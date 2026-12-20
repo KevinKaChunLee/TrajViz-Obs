@@ -1,6 +1,6 @@
 import type { CommandRunResult, EngineInterface } from 'claude-code'
 import type { Parsed } from '../lib/args'
-import { nextCue } from '../lib/display'
+import { nextCue, patternsText } from '../lib/display'
 import { runBridge } from '../lib/bridge'
 import { fmtBytes, fmtInt } from '../lib/format'
 import { ensureReady, sessionArgv } from '../lib/snapshot'
@@ -16,7 +16,7 @@ export const MAX_LIMIT = 500
 export const LIMIT_TEXT = `--limit must be a whole number from 1 to ${MAX_LIMIT}.`
 export const OFFSET_TEXT = '--offset must be a whole number of 0 or more.'
 
-/** The pane's tabs as the TrajViz views that back them (Patterns: TrajViz's `hotspots`, the top rows of every pattern list). */
+/** Patterns shows ranked findings in text and preserves TrajViz's hotspots for JSON. */
 const TAB_VIEWS: Record<string, string> = {
   issues: 'issues',
   health: 'health',
@@ -105,6 +105,8 @@ export async function inline($: EngineInterface, ctx: CommandContext): Promise<C
       return { text: 'empty' in doc ? markOutcome(ctx.telemetry, 'empty', EMPTY_TEXT) : doc.text, isTextDisplayOnly: true }
     }
     const call = ['view', ...argv]
+    const patterns = sub === 'patterns' && flags.json === undefined
+    if (patterns) call.push('--patterns')
     if (id !== undefined) call.push(id)
     for (const option of options) call.push('--option', option)
     call.push(...page)
@@ -112,6 +114,7 @@ export async function inline($: EngineInterface, ctx: CommandContext): Promise<C
     const doc = await runBridge<ViewDoc>($, call, { timeoutMs: VIEW_TIMEOUT_MS })
     if ('empty' in doc) return { text: markOutcome(ctx.telemetry, 'empty', EMPTY_TEXT) }
     if ('views' in doc) return { text: catalogText(doc.views) + (spec || flags.json !== undefined ? '' : '\n' + nextCue('view')) }
+    if (patterns && doc.inline.series) return { text: patternsText(doc.inline.series), isTextDisplayOnly: true }
     if (spec) return { text: viewText(doc), isTextDisplayOnly: true }
     const cue = flags.json === undefined && doc.rows_total > 0 && (sub === 'timeline' || sub === 'issues') ? '\n' + nextCue(sub) : ''
     return { text: viewText(doc) + cue, context: [viewNote(doc)] }

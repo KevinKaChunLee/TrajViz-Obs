@@ -255,8 +255,8 @@ def dashboard_guide(kind: str) -> str:
     "Click a step number to jump to its evidence. Switch to Expanded to see each step in full.",
     "点击问题中的步骤编号可跳转到对应证据。切换到展开视图可查看每一步的完整内容。")}</p>
 <p><strong>{pair("3 · Comparison", "3 · 对比")}</strong>{pair(
-    "Compare runs. Patterns, Raw Data, and Labels provide the supporting detail.",
-    "对比不同运行的结果，在“模式”“原始数据”和“步骤标签”中查看细节。")}</p>
+    "Compare runs. Open Patterns for suggested next steps and links to the evidence.",
+    "对比不同运行的结果。打开“模式”查看改进建议，点击步骤编号查看证据。")}</p>
 </div><p class="obs-model-note">{pair(
     "Use /obs analyze or /obs fixes for your host’s configured model. The browser uses the connection in Settings, which defaults to your environment configuration.",
     "使用 /obs analyze 或 /obs fixes 调用宿主配置的模型。浏览器使用“设置”中的模型连接，默认读取环境配置。")}</p></details></section>"""

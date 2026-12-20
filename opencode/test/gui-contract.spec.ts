@@ -4,6 +4,7 @@ import { createContext, runInContext } from 'node:vm'
 import type { OpenCodeClient, PluginInfo } from '@opencode/client'
 import { SNAPSHOT } from '../../hooks/testdata/snapshot.js'
 import { GuiController, type GuiOrigin } from '../src/gui-controller.js'
+import { parseArgs } from '../src/shared/args.js'
 import { fixCopyAction } from '../src/tui-model.js'
 import type { CommandResult, RunInput, UsageInteraction } from '../src/rpc.js'
 
@@ -460,6 +461,12 @@ describe('Desktop command coordination', () => {
     try {
       await ui.start(h.origin, 'overview --session /server/capture.json --session-id A', undefined, true).done
       expect(ui.follow(h.origin, 'issues')).toContain('--session-id')
+      for (const args of ['label --max-steps 1 -o "out.json', "json -o John's.json", 'bundle -o out\\',
+        '  "label" -o "two words.json"', 'issues --', 'overview', '--session-id A']) {
+        const followed = parseArgs(ui.follow(h.origin, args))
+        const before = parseArgs(args)
+        expect(followed).toEqual({ ...before, flags: { ...before.flags, session: '/server/capture.json', 'session-id': 'A' } })
+      }
       for (const command of ['analyze', '  analyze', '"analyze"', "  'analyze'"]) {
         expect(ui.follow(h.origin, command + ' -- --session')).toBe('analyze --session "/server/capture.json" --session-id "A" -- --session')
         const explicit = command + ' --session ses_other'

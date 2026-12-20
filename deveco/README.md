@@ -45,6 +45,7 @@ Complete an assistant response, then run one of these commands in the terminal o
 | Terminal command | Result |
 | --- | --- |
 | `/obs` | Shows elapsed time, context usage, tool failures and the top issue with a suggested next step |
+| `/obs-patterns` | Shows the top pattern, cited steps and what to check next. Open **Patterns** in the dashboard for all findings. |
 | `/obs-dashboard` | Starts or reuses the current session's local dashboard and shows its browser URL |
 | `/obs-dashboard-stop` | Stops the current session's terminal dashboard |
 | `/obs-cancel` | Cancels an inspection or setup in progress |
@@ -66,6 +67,7 @@ The tool input is `{ "command": "dashboard" }`. DevEco may use its configured co
 | `help` | Supported commands and syntax |
 | `update --check` | Loaded, installed, and official Obs versions |
 | `overview` / `brief` | Session summary / brief diagnostics |
+| `patterns` | Ranked findings with evidence and suggested checks. Use `view hotspots` for raw rankings. |
 | `issues`, `health`, `agents`, `context`, `timeline` | Diagnostic views |
 | `view` / `view <id> --limit 25 --offset 0 --json` | View catalog / a paged diagnostic view |
 | `view prompt_construction --request-id <id>` | Inspect a captured request when enabled, otherwise an estimated transcript boundary |
