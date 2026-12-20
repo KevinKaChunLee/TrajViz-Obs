@@ -44,13 +44,14 @@ On macOS or Linux, edit the file below in `~/.config/opencode/`. Replace `/path/
 | --- | --- | --- |
 | [1.x terminal](opencode/README.md#opencode-1-terminal) | `tui.json` | `{"plugin":["/path/to/opencode/dist/tui-v1.js"]}` |
 | [1.x Desktop](opencode/README.md#opencode-1-desktop) | `opencode.json` | `{"plugin":["/path/to/opencode/dist/desktop-v1.js"]}` |
-| [2.x terminal and Desktop](opencode/README.md#opencode-2-terminal-and-desktop) | `opencode.json` | `{"plugins":["/path/to/opencode"]}` |
+| [2.x terminal and Desktop 2.6.5](opencode/README.md#opencode-2-terminal-and-desktop) | `opencode.json` | `{"plugins":["/path/to/opencode"]}` |
+| [Desktop 2.3.2 (Electron)](opencode/README.md#opencode-2-terminal-and-desktop) | `opencode.json` | `{"plugins":["/path/to/opencode","/path/to/opencode/dist"]}` |
 
 **Running both versions?** [Use separate configuration directories](opencode/README.md#running-both-versions). Version 1 loads individual files with `plugin`. Version 2 loads the directory with `plugins`.
 
 - **1.x** — Restart the terminal or fully quit and reopen Desktop. Check the slash picker for **TrajViz Obs**. Desktop requires the built-in local server and passes each result through your chat model. Each command adds a turn and may incur charges.
 - **2.x terminal** — Close the terminal UI, run `opencode service restart`, then start `opencode` in your project.
-- **2.x Desktop** — Quit Desktop and [restart its managed server](opencode/README.md#opencode-desktop) with the matching Desktop CLI. Reopen Desktop and enable **trajviz-obs** in **Settings → Extensions → Plugins**.
+- **2.x Desktop** — Quit Desktop and [restart its managed server](opencode/README.md#opencode-desktop) with the matching Desktop CLI. Reopen Desktop and enable **TrajViz Obs** in **Settings → Extensions → Plugins**. Desktop 2.6.5 may ask you to approve `server-write` for plugin commands and session forks.
 
 After an assistant response, try `/obs` and `/obs dashboard`. See the [OpenCode guide](opencode/README.md) for tested versions, project settings, and remote servers.
 
@@ -98,7 +99,7 @@ In Claude Code, Pi, the OpenCode 1 terminal, or OpenCode 2, use `/obs update --c
 | --- | --- | --- |
 | Claude Code | In the terminal, press **y** to approve or **Esc** to cancel. Cancel is the default. If Obs changes, Claude Code requests a reload of all plugins when idle. | Run `claude plugin uninstall trajviz-obs@trajviz-obs --scope user` in your shell and reload. Match the installation scope. |
 | [OpenCode 1](opencode/README.md#update-or-remove) | Run the commands **in the terminal** to rebuild both interfaces, then restart each. Desktop-only installs require a manual rebuild. | Remove the corresponding file from `plugin` and restart. |
-| [OpenCode 2](opencode/README.md#update-or-remove) | Update in the terminal or Desktop. Verify with `/obs update --check` after reconnecting. Restart the connected server if needed. | Remove the directory from `plugins` and restart the server and interface. |
+| [OpenCode 2](opencode/README.md#update-or-remove) | Update in the terminal or Desktop. Approve the updated Desktop plugin if prompted, then verify with `/obs update --check`. | Remove the Obs entries from `plugins` and restart the server and interface. |
 | [Pi](pi/README.md#update-or-remove) | Pi reloads when idle. Run `/reload` in other sessions sharing the installation. | Run `pi remove git:github.com/rshu/TrajViz-Obs` and reload. Add `--local` for project installs. |
 | [DevEco Code](deveco/README.md#update-remove-or-troubleshoot) | With the optional TUI entry, use `/obs-update-check` and `/obs-update`, then restart. | Remove the adapter entries and restart. |
 
@@ -126,7 +127,9 @@ After the first assistant response, run `/obs`. First use shows setup progress w
 
 Claude Code, Pi and OpenCode 2 open a seven-tab pane. The OpenCode 1 terminal opens a tabbed summary and offers a separate sidebar with `/obs pane`. In Pi, `/obs overview` pins a summary above the editor until `/obs pane close` or `/obs`.
 
-| In the focused pane | Keys |
+In **OpenCode Desktop 2.6.5**, click a tab or enter a command in the panel. Choose **Issues** to inspect a cited step, ask AI or preview a fix. Choose **Dashboard** and then **Open dashboard** for the browser view.
+
+| In the focused terminal pane | Keys |
 | --- | --- |
 | Switch tabs | **1–7** or **Tab / Shift+Tab** |
 | Scroll | **j/k**, **↑/↓**, **PgUp/PgDn**, **Home/End** |
@@ -137,7 +140,7 @@ Claude Code, Pi and OpenCode 2 open a seven-tab pane. The OpenCode 1 terminal op
 
 On **3 · Issues**, use **j/k** to select a finding in the terminal, **e** to inspect a cited step, **i** to ask AI for a fix and **a** to preview an eligible change. OpenCode 1 offers manual guidance. On **4 · Patterns**, check slow steps and token or cost spikes. On **7 · Timeline**, press **e** for errors only. Use `/obs step N` to inspect any step.
 
-In OpenCode and Pi results, **b/n** page backward and forward, and **c** copies the result or dashboard URL. Claude Code uses **b/n** for timeline pages. Its fullscreen view reserves Tab for controls, so use **1–7** there.
+In OpenCode and Pi terminals, **b/n** page backward and forward, and **c** copies the result or dashboard URL. Claude Code uses **b/n** for timeline pages. Its fullscreen view reserves Tab for controls, so use **1–7** there.
 
 For **OpenCode 1 Desktop**, use the [shorter chat command list](opencode/README.md#opencode-1-desktop). For **DevEco Code**, see [native commands](deveco/README.md#inspect-a-session). The other interfaces support these commands.
 
@@ -160,7 +163,7 @@ Find a run with `/obs sessions 20`. Use `/obs issues --session <id|prefix|path>`
 
 Both `/obs compare` and `/obs scorecard` use the first named run as the baseline. Add `--reverse` to use the current session instead. To compare two saved runs, use `/obs scorecard <id1> <id2> --no-self`. See `/obs help scorecard` for label order.
 
-In Pi and both OpenCode terminals, press **c** on an AI result to copy it or **l** in the pane to reopen the last result. OpenCode 2 Desktop has **Copy** and **Last result** buttons. You can also run `/obs last` in these interfaces. Reopening never calls a model.
+In Pi and both OpenCode terminals, press **c** on an AI result to copy it or **l** in the pane to reopen the last result. OpenCode Desktop 2.6.5 offers **Copy result** and **Last result**. You can also run `/obs last` in these interfaces. Reopening never calls a model.
 
 All four adapters use TrajViz **0.7.1** by default, with **37 views** and **54 JSON schemas**. Use `/obs view data_quality` to inspect missing measurements and `/obs view prompt_construction request_id=<id>` to inspect a prompt. DevEco uses `view prompt_construction --request-id <id>`.
 
@@ -218,9 +221,9 @@ Terminal images are rendered from recorded output. The dashboard Summary uses a 
 
 ![OpenCode 2 Agents tab in light mode with per-agent steps, tokens, tools, and duration](assets/demo-opencode-agents-light.png)
 
-**OpenCode 2 Desktop: metrics and charts**
+**OpenCode 2 Desktop (Electron) · metrics and charts**
 
-![OpenCode 2 Desktop pane in light mode with session metrics, health, token usage, and step timing](assets/demo-opencode-desktop-light.png)
+![OpenCode 2 Electron Desktop pane in light mode with session metrics, health, token usage, and step timing](assets/demo-opencode-desktop-light.png)
 
 **Pi: native pane overview**
 

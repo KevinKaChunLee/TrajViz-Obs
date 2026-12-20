@@ -1,8 +1,8 @@
 import type { LocationRef, OpenCodeClient, PluginInfo } from '@opencode/client'
-import manifest from '../package.json' with { type: 'json' }
+import { clean, display, localQuestion, localSummary } from './update-review.js'
 import { Obs } from './rpc.js'
 import type { LocalUpdateResult } from './shared/local-update.js'
-import { errorMessage, safeText } from './tui-model.js'
+import { errorMessage } from './tui-model.js'
 
 type Confirmation = { title: string; message: string }
 export type UpdateResult = { text: string; state: 'manual' | 'pinned' | 'available' | 'current' | 'updated' | 'blocked' | 'cancelled' | 'error'; restartRequired?: true }
@@ -17,10 +17,6 @@ type UpdateOptions = {
 }
 const running = new WeakSet<object>()
 const PLUGIN = 'trajviz-obs'
-const display = (value: string): string => safeText(value)
-  .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, '$1[redacted]@')
-  .replace(/([a-z][a-z0-9+.-]*:\/\/[^?#\s]+)\?[^#\s]*/gi, '$1?[redacted]')
-const clean = (value: string): string => display(value).replace(/\n/g, ' ')
 const identity = (plugin: PluginInfo): string => plugin.source.type === 'package'
   ? JSON.stringify(['package', plugin.source.target, plugin.source.version ?? null])
   : JSON.stringify(plugin.source)
@@ -95,37 +91,7 @@ export async function updatePlugin(client: OpenCodeClient, options: UpdateOption
       status = await client.rpc(Obs).localUpdateStatus({}, { location, signal: AbortSignal.any([options.signal, AbortSignal.timeout(1500)]) })
     } catch { /* Older or reconnecting hosts retain explicit recovery guidance. */ }
     check()
-    const expected = result.installedVersion ?? result.plan?.currentVersion
-    const matching = expected !== undefined && manifest.version === expected && status?.version === expected
-    const loaded = matching ? '' : status?.version === manifest.version
-      ? `Loaded UI and server: ${manifest.version}\n`
-      : `Loaded UI: ${manifest.version} · server: ${status ? clean(status.version) : '—'}\n`
-    const sameVersionReceipt = result.finishedAt !== undefined && (result.previousVersion === undefined || result.previousVersion === expected)
-    const verified = matching && !sameVersionReceipt
-    const serverAfterBuild = result.finishedAt !== undefined && status !== undefined && status.loadedAt >= result.finishedAt
-    const guidance: string[] = []
-    if (result.state === 'available') {
-      guidance.push('Run /obs update to review and apply this revision.')
-    } else if (verified) {
-      guidance.push('The loaded UI and server match the checked version.')
-    } else if (sameVersionReceipt && matching && serverAfterBuild && !result.restartRequired) {
-      guidance.push('The server started after the recorded build.', 'Reopen the interface if you still see earlier behavior.')
-    } else if (expected && (result.state === 'current' || result.state === 'updated')) {
-      guidance.push(
-        sameVersionReceipt && matching
-          ? 'Both builds have the same version. Activation is unverified.'
-          : 'The UI and server have not both confirmed the installed version.',
-        'If the old version is still active, follow these steps.',
-        '1. Finish tasks and restart the connected server.',
-        '   Use its matching CLI and original launch environment.',
-        '2. Reopen the terminal or Desktop.',
-        result.state === 'updated' ? '3. Verify activation again.' : '3. Run /obs update --check.',
-      )
-    }
-    return { state: result.state,
-      text: loaded + [display(result.text), ...guidance].join('\n'),
-      ...(!verified && result.restartRequired ? { restartRequired: true as const } : {}),
-    }
+    return localSummary(result, status)
   }
   try {
     if (typeof location.directory !== 'string' || !location.directory.trim()) throw new Error('The project location is not ready. Open a project and run /obs update again.')
@@ -167,11 +133,7 @@ export async function updatePlugin(client: OpenCodeClient, options: UpdateOption
       if (!plan) throw new Error('The server did not provide a reviewed local update plan. Restart its Obs plugin and check again.')
       await idle()
       const server = await serverLabel()
-      const transport = plan.effectiveRemote && plan.effectiveRemote !== plan.remote ? `\nTransport: ${clean(plan.effectiveRemote)}` : ''
-      const accepted = await confirmation(options, {
-        title: 'Update TrajViz Obs?',
-        message: `Server: ${server}\nProject: ${clean(location.directory)}\nCheckout: ${clean(plan.root)}\nBranch: ${clean(plan.branch)}\nRemote: ${clean(plan.remote)}${transport}\nRevision: ${clean(plan.current).slice(0, 12)} → ${clean(plan.available).slice(0, 12)}\nVersion: ${clean(plan.currentVersion)}${plan.currentVersion === plan.availableVersion ? '' : ' → ' + clean(plan.availableVersion)}\n\n${plan.steps.map((step, index) => `${index + 1}. ${clean(step)}`).join('\n')}\n\nShared files and built plugins will change for all clients of this checkout.\nSettings and telemetry preferences stay in place.\nOpenCode may reload during the build. Wait for it to finish before restarting.`,
-      })
+      const accepted = await confirmation(options, localQuestion(plan, server, location.directory))
       check()
       if (!accepted) return { state: 'cancelled', text: 'Obs update cancelled before dispatch. No checkout was changed.' }
       await idle()
