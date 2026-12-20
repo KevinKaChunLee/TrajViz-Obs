@@ -50,6 +50,7 @@ type Host = {
   rows: string[]
   /** Rows and spawns in the order they happened: `row`, `spawn`. */
   timeline: string[]
+  notices: string[]
 }
 
 /** The host beneath `/obs`: env, files (writes kept), session, canned process answers; every run and spawn recorded. */
@@ -58,6 +59,7 @@ function host(on: On, world: World = {}): Host {
   const spawned: string[][] = []
   const rows: string[] = []
   const timeline: string[] = []
+  const notices: string[] = []
   const files: Record<string, string> = {}
   if (world.extras !== null) files[STATE_PATH] = stateJson(world.extras ?? ['llm', 'charts', 'zstd'])
   const answers = answerOf(world.bridge ?? {}, world.commands ?? {})
@@ -75,7 +77,11 @@ function host(on: On, world: World = {}): Host {
     return { value: undefined }
   })
   on('fs.exists', (_, e) => ({ value: e.path === VENV_PY || e.path === DERIVED }))
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', (_, e) => {
+    if (!e.isRemoval) notices.push(e.text)
+    if (e.place === 'bar' && e.key?.startsWith('obs-action-')) timeline.push(e.isRemoval ? 'cleared' : e.text)
+    return { value: undefined }
+  })
   on('ui.status', () => ({ value: undefined }))
   on('ui.log', (_, e) => {
     if (e.to === 'transcript') {
@@ -108,7 +114,7 @@ function host(on: On, world: World = {}): Host {
     yield { stream: 'stdout' as const, text: 'Installed\n' }
     return { value: { code: 0, signal: null } }
   })
-  return { ran, spawned, files, rows, timeline }
+  return { ran, spawned, files, rows, timeline, notices }
 }
 
 const json = (doc: unknown): RunAnswer => ({ exitCode: 0, stdout: `${JSON.stringify(doc)}\n` })
@@ -164,6 +170,7 @@ test('view with no id lists the catalog', async ($, on) => {
   expect(out.text).toContain('steps')
   expect(out.text).toContain('context_pressure')
   expect(out.text).toContain('agent, window_limit')
+  expect(out.text?.split('\n').at(-1)).toBe('Next: /obs view <id>')
   expect(out.context).toBeUndefined()
 })
 
@@ -179,9 +186,14 @@ test('a chart view answers its series; --json answers the data', async ($, on) =
 test('the tab shortcuts are views with the same paging', async ($, on) => {
   const { ran } = host(on, { bridge: { view: json(STEPS_VIEW) } })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  for (const tab of ['issues', 'health', 'patterns', 'agents', 'context', 'timeline']) await obs($, `${tab} --limit 10`)
+  for (const tab of ['issues', 'health', 'patterns', 'agents', 'context', 'timeline']) {
+    const out = await obs($, `${tab} --limit 10`)
+    if (tab === 'issues') expect(out.text?.split('\n').at(-1)).toBe('Next: /obs issue_export')
+    if (tab === 'timeline') expect(out.text?.split('\n').at(-1)).toBe('Next: /obs step <number>')
+  }
   expect(bridgeCalls(ran).map(c => c[c.length - 3])).toEqual(['issues', 'health', 'hotspots', 'agents', 'context_pressure', 'workflow'])
   expect(bridgeCalls(ran).every(c => c.slice(-2).join(' ') === '--limit 10')).toBe(true)
+  expect((await obs($, 'issues --json')).text).not.toContain('Next:')
 })
 
 test('an unknown view is the bridge message; an empty session is the spec row', async ($, on) => {
@@ -284,8 +296,8 @@ test('sessions prints a table of this project, newest first', async ($, on) => {
       sessions: json({
         project_dir: `${HOME}/.claude/projects/-Users-me-p`,
         sessions: [
-          { id: 'abc', path: DERIVED, mtime_ms: NOW, size: 2_300_000, records: 812, started: '2026-10-22T14:03:10.000Z' },
-          { id: 'def456', path: '/x/def456.jsonl', mtime_ms: NOW - 1, size: 512, records: 3, started: null },
+          { id: 'abc', path: DERIVED, mtime_ms: NOW, size: 2_300_000, records: 812, title: 'Debug\n\u001b[31mprimary\u001b[0m\u202e', started: '2026-10-22T14:03:10.000Z' },
+          { id: 'def456', path: '/x/def456.jsonl', mtime_ms: NOW - 1, size: 512, records: null, started: null },
         ],
         cut: 1,
       }),
@@ -295,12 +307,15 @@ test('sessions prints a table of this project, newest first', async ($, on) => {
   const out = await obs($, 'sessions')
   expect(bridgeCalls(ran)).toEqual([['sessions', '--cwd', CWD, '--config-dir', `${HOME}/.claude`]])
   const lines = out.text!.split('\n')
-  expect(lines[0]).toBe(`2 sessions in ${HOME}/.claude/projects/-Users-me-p, newest first:`)
-  // Columns aligned: ids and times left, sizes left, record counts right; the current session marked.
-  expect(lines[1]).toMatch(/^  abc {5}2026-10-22 \d\d:\d\d:\d\d {2}2\.2 MB {2}812 records {2}← this session$/)
-  expect(lines[2]).toMatch(/^  def456 {2}— {20}512 B {5}3 records$/)
-  expect(lines[3]).toBe('  … 1 more')
-  expect(lines).toHaveLength(4)
+  expect(out).toMatchObject({ isTextDisplayOnly: true })
+  expect(lines[0]).toBe('2 sessions · newest first · ● current')
+  expect(lines[1]).toMatch(/^● 2026-10-22 \d\d:\d\d:\d\d · Debug primary$/)
+  expect(lines[2]).toBe('  abc · 2.2 MB · 812 records')
+  expect(lines[3]).toMatch(/^  2025-10-\d\d \d\d:\d\d:\d\d · def456$/)
+  expect(lines[4]).toBe('  512 B')
+  expect(lines[5]).toBe('  … 1 more')
+  expect(lines[6]).toBe('Next: /obs pane --session <id>')
+  expect(lines).toHaveLength(7)
   // `sessions N` bounds the list; anything else is the usage line.
   await obs($, 'sessions 5')
   expect(bridgeCalls(ran)[1]).toEqual(['sessions', '--cwd', CWD, '--config-dir', `${HOME}/.claude`, '--limit', '5'])
@@ -382,10 +397,10 @@ test('fmtBytes', () => {
 const setupRequests = (spawned: string[][]) => spawned.map(s => s).filter(a => a.some(v => v.endsWith('/bridge/bootstrap.py'))).map(a => JSON.parse(a[a.indexOf('--request') + 1] as string))
 
 test('issue export and auto-fix bind to the native session and never forward internal flags', async ($, on) => {
-  const { ran } = host(on, { bridge: { issue_export: json({ text: 'Written.' }), auto_fix: json({ text: 'Preview.' }) } })
+  const { ran, timeline } = host(on, { bridge: { issue_export: json({ text: 'Written.' }), auto_fix: json({ text: 'Preview.' }) } })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  expect((await obs($, 'issue_export -o "review file.json"')).text).toBe('Written.')
-  expect((await obs($, 'auto_fix')).text).toBe('Preview.')
+  expect((await obs($, 'issue_export -o "review file.json"')).text).toBe('Written.\nNext: /obs dashboard')
+  expect(await obs($, 'auto_fix')).toMatchObject({ text: 'Preview.', isTextDisplayOnly: true })
   await obs($, 'auto_fix --issue 2 --apply 0123456789abcdef01234567')
   for (const bad of ['--apply', '--apply yes', '--session xyz', '--fork-id x', '--host pi', '--issue 0', '--issue 1 --issue 2']) {
     await obs($, 'auto_fix ' + bad)
@@ -394,18 +409,107 @@ test('issue export and auto-fix bind to the native session and never forward int
   const base = ['auto_fix', ...SESSION_ARGV, '--host', 'claude', '--current-id', 'abc']
   expect(bridgeCalls(ran)).toEqual([['issue_export', ...SESSION_ARGV, '--out', 'review file.json'], base,
     [...base, '--issue', '2', '--apply', '0123456789abcdef01234567']])
+  expect(timeline).toEqual(['⏳ Applying the reviewed fix in a copy…', 'cleared'])
 })
 
 const AUTO_FIX = {
   text: 'Preview\n/obs auto_fix --issue 3 --apply 0123456789abcdef01234567',
-  preview: 'Preview · #3 Oversized tool output\nAppend a line to CLAUDE.md in a detached copy.',
+  preview: 'Preview · #3 Oversized tool output\nStep 0 · Read\n⚠ Attachment present\n+ - Prefer bounded reads.',
   issue: 3, token: '0123456789abcdef01234567',
 }
+
+test('retry shows the original prompt only inside a temporary review, copying on explicit request', async ($, on) => {
+  const text = 'Check the failing test.\nKeep prior changes.'
+  let id = 'abc'
+  const { ran, rows } = host(on, { sessionId: () => id, bridge: { auto_fix: json({ text }) } })
+  const copies: unknown[] = []
+  let opened: (id: string) => void = () => {}
+  const ready = new Promise<string>(resolve => { opened = resolve })
+  let finish: () => void = () => {}
+  const wait = new Promise<void>(resolve => { finish = resolve })
+  on('ui.open', async (_, e) => {
+    opened(e.id)
+    await wait
+    return { value: { isPlaced: true, origin: { kind: 'plugin' }, value: false } }
+  })
+  on('ui.close', () => { finish(); return { value: undefined } })
+  on('ui.copy', (_, e) => {
+    copies.push({ text: e.text, surface: e.surface })
+    return { value: { isCopied: true } }
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const retry = obs($, 'auto_fix --retry')
+  const ui = await $.ui.mount({
+    plugin: 'trajviz-obs', surface: 'terminal', component: 'Pane', requestId: await ready,
+    props: { title: 'Original prompt', isFocused: true, bodyColumns: 56, placement: 'full', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+  })
+  expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  expect(await ui.find({ key: 'accept' })).toBeUndefined()
+  expect(copies).toHaveLength(0)
+  await ui.press({ key: 'copy' })
+  expect(copies).toEqual([{ text, surface: 'terminal' }])
+  id = 'new-session'
+  await ui.press({ key: 'copy' })
+  expect(copies).toHaveLength(1)
+  await ui.unmount()
+  const result = await retry
+  expect(result).toMatchObject({ isTextDisplayOnly: true })
+  expect(result.text).not.toContain(text)
+  expect(result.context).toBeUndefined()
+  expect(rows).toEqual([])
+  expect(bridgeCalls(ran)).toEqual([['auto_fix', ...SESSION_ARGV, '--host', 'claude', '--current-id', 'abc', '--retry']])
+})
+
+test('an unavailable retry pane never echoes the original prompt into the transcript', async ($, on) => {
+  const h = host(on, { bridge: { auto_fix: json({ text: 'Private prompt' }) } })
+  on('ui.open', () => ({ value: { isPlaced: false, reason: 'no terminal' } }))
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const result = await obs($, 'auto_fix --retry')
+  expect(result.text).toContain('Cannot show the original prompt')
+  expect(result.text).not.toContain('Private prompt')
+  expect(h.rows).toEqual([])
+})
+
+test('retry withholds the prompt after a mid-read session change', async ($, on) => {
+  let ran: string[][] = []
+  const h = host(on, {
+    sessionId: () => bridgeCalls(ran).length ? 'new-session' : 'abc',
+    bridge: { auto_fix: json({ text: 'Previous prompt' }) },
+  })
+  ran = h.ran
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
+  expect((await obs($, 'auto_fix --retry')).text).toContain('session changed')
+  expect(bridgeCalls(ran)).toHaveLength(1)
+})
+
+test('headless retry and finish return display-only results and reject mixed actions', async ($, on) => {
+  const { ran } = host(on, { bridge: { auto_fix: json({ text: 'Original prompt' }) } })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
+  for (const flag of ['--retry', '--finish']) {
+    expect(await obs($, 'auto_fix ' + flag)).toMatchObject({ text: 'Original prompt', isTextDisplayOnly: true })
+    await obs($, 'auto_fix ' + flag + ' --issue 1')
+    await obs($, 'auto_fix ' + flag + ' --retry')
+  }
+  expect(bridgeCalls(ran).map(c => c.at(-1))).toEqual(['--retry', '--finish'])
+})
+
+test('cleanup forwards its separate confirmation and never opens an apply dialog', async ($, on) => {
+  const id = '1234567890abcdef12345678'
+  const { ran } = host(on, { bridge: { auto_fix: json({ ...AUTO_FIX, text: 'Review cleanup' }) } })
+  let dialogs = 0
+  on('ui.open', () => { dialogs++; return { value: { isPlaced: false, reason: 'No surface' } } })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  expect((await obs($, 'auto_fix cleanup')).text).toBe('Review cleanup')
+  expect((await obs($, 'auto_fix cleanup ' + id + ' --confirm ' + AUTO_FIX.token)).text).toBe('Review cleanup')
+  expect(dialogs).toBe(0)
+  const base = ['auto_fix', ...SESSION_ARGV, '--host', 'claude', '--current-id', 'abc', '--cleanup']
+  expect(bridgeCalls(ran)).toEqual([[...base, 'current'], [...base, id, '--confirm', AUTO_FIX.token]])
+})
 
 for (const answer of ['accept', 'cancel', 'escape', 'switched'] as const) test(`interactive auto-fix confirmation: ${answer}`, async ($, on) => {
   let id = 'abc'
   const applied = 'Turn 2 excerpt · Check the failing test'
-  const { ran } = host(on, { bridge: { auto_fix: [json(AUTO_FIX), json({ text: applied })] }, sessionId: () => id })
+  const { ran, timeline, notices } = host(on, { bridge: { auto_fix: [json(AUTO_FIX), json({ text: applied })] }, sessionId: () => id })
   let closed: unknown
   on('ui.close', (_, e) => {
     closed = e.value
@@ -428,22 +532,29 @@ for (const answer of ['accept', 'cancel', 'escape', 'switched'] as const) test(`
     props: { title: 'Review', isFocused: true, bodyColumns: 56, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
   })
   expect(bridgeCalls(ran)).toHaveLength(1)
-  expect((await ui.find({ key: 'accept' }))?.props).toMatchObject({ label: 'Apply fix', hotkey: 'y', autoFocus: true })
-  expect((await ui.find({ key: 'cancel' }))?.props).toMatchObject({ hotkey: 'n' })
+  expect((await ui.find({ key: 'accept' }))?.props).toMatchObject({ label: 'Apply fix', hotkey: 'y' })
+  expect((await ui.find({ key: 'cancel' }))?.props).toMatchObject({ hotkey: 'n', autoFocus: true })
+  expect(await ui.find({ type: 'Text', text: 'y or Tab then Enter to apply · Esc/n cancel' })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: '+ - Prefer bounded reads.' }))?.props.color).toBe('success')
+  expect((await ui.find({ type: 'Text', text: '! Attachment present' }))?.props.color).toBe('warning')
   expect(await ui.find({ type: 'Text', text: /Oversized tool output/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /--apply/ })).toBeUndefined()
+  expect(timeline).toEqual([])
   if (answer === 'switched') id = 'new-session'
   if (answer !== 'escape') await ui.press({ key: answer === 'switched' ? 'accept' : answer })
   await ui.unmount()
   finished()
   if (answer === 'accept') {
     expect((await result).text).toBe(applied)
+    expect(timeline).toEqual(['⏳ Applying the reviewed fix in a copy…', 'cleared'])
     const base = ['auto_fix', ...SESSION_ARGV, '--host', 'claude', '--current-id', 'abc']
     expect(bridgeCalls(ran)).toEqual([base, [...base, '--issue', '3', '--apply', AUTO_FIX.token]])
   } else {
     expect((await result).text).toContain(answer === 'switched' ? 'session changed' : 'Cancelled')
+    expect(timeline).toEqual([])
     expect(bridgeCalls(ran)).toHaveLength(1)
   }
+  expect(notices.includes('Cancelled — no changes made')).toBe(answer === 'cancel' || answer === 'escape')
 })
 
 test('successive previews use distinct pane IDs so the host cannot replay cached buttons', async ($, on) => {

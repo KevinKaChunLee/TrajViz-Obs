@@ -4,6 +4,7 @@ import { createContext, runInContext } from 'node:vm'
 import type { OpenCodeClient, PluginInfo } from '@opencode/client'
 import { SNAPSHOT } from '../../hooks/testdata/snapshot.js'
 import { GuiController, type GuiOrigin } from '../src/gui-controller.js'
+import { fixCopyAction } from '../src/tui-model.js'
 import type { CommandResult, RunInput, UsageInteraction } from '../src/rpc.js'
 
 type Options = { signal?: AbortSignal; location?: { directory: string } }
@@ -63,11 +64,77 @@ async function fastPolling(run: (elapsed: () => number) => Promise<void>) {
 }
 
 describe('Desktop command coordination', () => {
+  test('dismissing a running command keeps the prior result and announces the new one only on completion', async () => {
+    const h = connection(), { ui, hooks } = controller()
+    try {
+      const prior = ui.start(h.origin, 'help')
+      await prior.done
+      const run = ui.start(h.origin, 'issues')
+      const dismiss = ui.observeResult(run.id)
+      dismiss()
+      expect(ui.view(h.origin).latest).toBe(prior.id)
+      expect(hooks.notice).not.toHaveBeenCalled()
+      await run.done
+      expect(ui.view(h.origin).latest).toBe(run.id)
+      expect(ui.jobs.get(run.id)?.unread).toBe(true)
+      expect(hooks.notice).toHaveBeenCalledTimes(1)
+      expect(hooks.notice.mock.calls[0]![0]).toContain('/obs last')
+      const close = ui.observeResult(run.id)
+      expect(ui.jobs.get(run.id)?.unread).toBeUndefined()
+      close()
+      expect(hooks.notice).toHaveBeenCalledTimes(1)
+    } finally { ui.dispose() }
+  })
+
+  test('reattaching setup and finishing in another session avoid stray notifications', async () => {
+    const h = connection(), { ui, hooks } = controller()
+    try {
+      const run = ui.start(h.origin, 'setup')
+      ui.observeResult(run.id)()
+      const close = ui.observeResult(run.id)
+      await run.done
+      close()
+      expect(ui.jobs.get(run.id)?.unread).toBeUndefined()
+      const other = ui.start({ ...h.origin, current: () => false }, 'help')
+      ui.observeResult(other.id)()
+      await other.done
+      expect(ui.jobs.get(other.id)?.unread).toBe(true)
+      expect(hooks.notice).not.toHaveBeenCalled()
+    } finally { ui.dispose() }
+  })
+
+  test('invalid page arguments leave the editor intact without starting a capture or a job', () => {
+    const h = connection(), { ui } = controller()
+    try {
+      expect(() => ui.start(h.origin, 'issues --limit typo')).toThrow('--limit')
+      expect(() => ui.start(h.origin, 'view workflow --offset -1')).toThrow('--offset')
+      expect(ui.jobs.size).toBe(0)
+      expect(h.rpc.sync).not.toHaveBeenCalled()
+    } finally { ui.dispose() }
+  })
+
+  test('a full table stays structured and only Open in pane changes the selected tab', async () => {
+    const h = connection(), { ui } = controller()
+    const table = '| Issue | Count | Evidence | Steps | Advice |\n|---|---|---|---|---|\n| Retry | 2 | repeated call | 4, 5 | ' + 'x'.repeat(100) + ' |'
+    const data = { inline: { table }, page: { offset: 0, count: 1, total: 2, unit: 'rows' } }
+    h.rpc.run.mockResolvedValueOnce({ text: table, data, tab: 'issues' })
+    try {
+      ui.selectTab(h.origin, 6)
+      const run = ui.start(h.origin, 'issues --limit 1')
+      await run.done
+      expect(ui.jobs.get(run.id)).toMatchObject({ text: table, data })
+      expect(ui.view(h.origin).tab).toBe(6)
+      expect(ui.restoreResult(h.origin, run.id)).toBe(true)
+      expect(ui.view(h.origin).tab).toBe(2)
+    } finally { ui.dispose() }
+  })
+
   test('a reviewed fix rechecks the session and dispatches exactly one distinct apply phase', async () => {
     const h = connection(), { ui, hooks } = controller(), token = 'a'.repeat(24)
+    const launch_command = "cd '/tmp/work tree' && opencode --session ses_fork"
     h.rpc.run.mockResolvedValueOnce({ sessionID: h.origin.id, text: 'Manual fallback ' + token,
       data: { issue: 3, token, preview: 'Append one line to AGENTS.md' } })
-      .mockResolvedValueOnce({ text: 'Repeat turn 1 in the fork.' })
+      .mockResolvedValueOnce({ text: 'Repeat turn 1 in the fork.\nNext: ' + launch_command, data: { applied: true, launch_command } })
     try {
       const job = ui.start(h.origin, 'auto_fix --issue 3')
       await job.done
@@ -80,6 +147,27 @@ describe('Desktop command coordination', () => {
       expect(h.rpc.events.on.mock.calls.map(([name]) => name)).toEqual(['fork'])
       expect(ui.jobs.get(job.id)?.text).toContain('Repeat turn 1')
       expect(ui.jobs.get(job.id)?.args).not.toContain(token)
+      expect(fixCopyAction(ui.jobs.get(job.id))).toEqual({ label: 'Launch command', value: launch_command })
+    } finally { ui.dispose() }
+  })
+
+  test('a dirty preview offers the exact visible instruction without any approval or fork', async () => {
+    const h = connection(), { ui, hooks } = controller()
+    const instruction = '- Read only the lines needed.'
+    h.rpc.run.mockResolvedValueOnce({ sessionID: h.origin.id, text: 'Read-only preview\n' + instruction, data: { dirty: true, instruction } })
+    try {
+      const job = ui.start(h.origin, 'auto_fix')
+      await job.done
+      const result = ui.jobs.get(job.id)!
+      expect(hooks.confirm).not.toHaveBeenCalled()
+      expect(h.rpc.events.on).not.toHaveBeenCalled()
+      expect(fixCopyAction(result)).toEqual({ label: 'Instruction', value: instruction })
+      expect(fixCopyAction({ ...result, text: '(truncated)' })).toBeUndefined()
+      expect(fixCopyAction({ ...result, args: 'auto_fix --finish' })).toBeUndefined()
+      expect(fixCopyAction({ ...result, args: 'issue_export' })).toBeUndefined()
+      for (const launch_command of ['first\nsecond', 'hidden\u202ecommand', 'control\u001b[2K']) {
+        expect(fixCopyAction({ ...result, text: launch_command, data: { applied: true, launch_command } })).toBeUndefined()
+      }
     } finally { ui.dispose() }
   })
 
@@ -143,11 +231,12 @@ describe('Desktop command coordination', () => {
       const check = ui.start(remote.origin, 'update --check'); await check.done
       expect(ui.jobs.get(check.id)?.text).toContain('update is available')
       expect(hooks.confirm).not.toHaveBeenCalled(); expect(remote.plugin.update).not.toHaveBeenCalled()
-      remote.plugin.update.mockImplementation(async () => { if (remote.installation.source.type === 'package') { delete remote.installation.source.outdated; remote.installation.source.version = 'updated' } })
+      remote.plugin.update.mockImplementation(async () => { if (remote.installation.source.type === 'package') { delete remote.installation.source.outdated; remote.installation.source.version = '1.2.3' } })
       const apply = ui.start(remote.origin, 'update'); await apply.done
       expect(remote.plugin.update.mock.calls[0]?.[0]).toEqual({ targets: ['trajviz-obs-opencode@latest'], location: { directory: '/remote-server/project' } })
       expect(hooks.confirm.mock.calls[0]?.[0]).toMatchObject({ title: 'Update TrajViz Obs?' })
-      expect(ui.jobs.get(apply.id)?.text).toContain('completed the Obs update request')
+      expect(ui.jobs.get(apply.id)?.text).toContain('OpenCode installed 1.2.3')
+      expect(ui.jobs.get(apply.id)?.text).toContain('After reconnecting, run /obs update --check.')
       expect(ui.target(remote.origin).id).toBe('saved')
       expect(remote.rpc.start).not.toHaveBeenCalled(); expect(remote.messages).not.toHaveBeenCalled(); expect(remote.rpc.usageInteraction).not.toHaveBeenCalled()
       expect(local.plugin.list).not.toHaveBeenCalled(); expect(local.plugin.update).not.toHaveBeenCalled()
@@ -309,13 +398,17 @@ describe('Desktop command coordination', () => {
     h.rpc.resolve.mockResolvedValueOnce({ sessionID: 'capture_A', path: '/server/shared capture.json' })
     h.rpc.run.mockResolvedValueOnce({ text: 'Analysis', sessionID: 'capture_A', snapshot: h.snapshot })
     try {
-      await ui.start(h.origin, args, { providerID: 'provider', id: 'selected-model', variant: 'high' }).done
+      const result = ui.start(h.origin, args, { providerID: 'provider', id: 'selected-model', variant: 'high' })
+      await result.done
       expect(h.rpc.resolve.mock.calls[0]?.[0]).toEqual({ sessionID: 'ses_shared', selector: '/server/shared capture.json', captureSessionID: 'session A' })
       expect(h.rpc.run.mock.calls[0]?.[0]).toMatchObject({ sessionID: 'ses_shared', args, model: { providerID: 'provider', id: 'selected-model', variant: 'high' }, useSynced: true })
       expect(h.client.session.get).toHaveBeenCalledTimes(0)
+      expect(ui.target(h.origin)).toEqual({ id: h.origin.id })
+      expect(ui.follow(h.origin, 'view health')).toBe('view health')
+      expect(ui.restoreResult(h.origin, result.id)).toBe(true)
       expect(ui.target(h.origin)).toEqual({ id: 'capture_A', selector: '/server/shared capture.json', captureSessionID: 'session A' })
       await ui.refresh(h.origin)
-      expect(h.rpc.snapshot.mock.calls[0]?.[0]).toEqual({ sessionID: 'ses_shared', selector: '/server/shared capture.json', captureSessionID: 'session A', useSynced: true })
+      expect(h.rpc.snapshot.mock.calls[0]?.[0]).toEqual({ progressID: expect.any(String), sessionID: 'ses_shared', selector: '/server/shared capture.json', captureSessionID: 'session A', useSynced: true })
       expect(ui.follow(h.origin, 'view health')).toContain('--session-id')
     } finally { ui.dispose() }
   })
@@ -331,6 +424,12 @@ describe('Desktop command coordination', () => {
       expect((ui.snapshot(b.origin) as typeof SNAPSHOT).title).toBe('server-b')
       expect(ui.view(a.origin).tab).toBe(4)
       expect(ui.view(b.origin).tab).toBe(0)
+      ui.selectTab(a.origin, 6)
+      ui.toggleTimelineErrors(a.origin)
+      expect(ui.view(a.origin).errorsOnly).toBe(true)
+      expect(ui.view(b.origin).errorsOnly).toBeUndefined()
+      ui.currentOverview(a.origin)
+      expect(ui.view(a.origin).errorsOnly).toBeUndefined()
       expect(ui.view(a.origin).latest).toBe(first.id)
       expect(ui.view(b.origin).latest).toBe(second.id)
       expect(a.rpc.run.mock.calls[0]?.[1]?.location?.directory).toBe('/server-a/project')
@@ -359,14 +458,14 @@ describe('Desktop command coordination', () => {
     h.rpc.resolve.mockResolvedValueOnce({ sessionID: 'capture_A', path: '/server/capture.json' })
     h.rpc.run.mockResolvedValueOnce({ text: 'Saved', sessionID: 'capture_A', snapshot: h.snapshot })
     try {
-      await ui.start(h.origin, 'overview --session /server/capture.json --session-id A').done
+      await ui.start(h.origin, 'overview --session /server/capture.json --session-id A', undefined, true).done
       expect(ui.follow(h.origin, 'issues')).toContain('--session-id')
       for (const command of ['analyze', '  analyze', '"analyze"', "  'analyze'"]) {
         expect(ui.follow(h.origin, command + ' -- --session')).toBe('analyze --session "/server/capture.json" --session-id "A" -- --session')
         const explicit = command + ' --session ses_other'
         expect(ui.follow(h.origin, explicit)).toBe(explicit)
       }
-      for (const args of ['help', 'setup --extras app', 'doctor', 'schemas /server/schemas', 'sessions 20', 'watch off', 'statusline on', 'cancel']) expect(ui.follow(h.origin, args)).toBe(args)
+      for (const args of ['', 'pane close', 'pane', 'last', 'help', 'setup --extras app', 'doctor', 'schemas /server/schemas', 'sessions 20', 'watch off', 'statusline on', 'cancel']) expect(ui.follow(h.origin, args)).toBe(args)
       for (const args of ['issues --session ses_other', "analyze what's missing --session ses_other", 'overview --session /server/capture.json --session-id B']) expect(ui.follow(h.origin, args)).toBe(args)
     } finally { ui.dispose() }
   })
@@ -395,7 +494,7 @@ describe('Desktop command coordination', () => {
       await first.done
       h.rpc.resolve.mockResolvedValueOnce({ sessionID: 'capture_B', path: '/server/capture.json' })
       h.rpc.run.mockResolvedValueOnce({ text: 'Captured B', sessionID: 'capture_B', snapshot: h.snapshot })
-      await ui.start(h.origin, 'overview --session /server/capture.json --session-id B').done
+      await ui.start(h.origin, 'overview --session /server/capture.json --session-id B', undefined, true).done
       expect(ui.target(h.origin).id).toBe('capture_B')
       expect(ui.restoreResult(other.origin, first.id)).toBe(false)
       expect(ui.target(h.origin).id).toBe('capture_B')
@@ -403,7 +502,7 @@ describe('Desktop command coordination', () => {
       expect(ui.target(h.origin)).toEqual({ id: 'capture_A', selector: '/server/capture.json', captureSessionID: 'A' })
       expect(ui.target(h.origin)).not.toBe(ui.jobs.get(first.id)?.target)
       await ui.refresh(h.origin)
-      expect(h.rpc.snapshot.mock.calls.at(-1)?.[0]).toEqual({ sessionID: h.origin.id, selector: '/server/capture.json', captureSessionID: 'A', useSynced: true })
+      expect(h.rpc.snapshot.mock.calls.at(-1)?.[0]).toEqual({ progressID: expect.any(String), sessionID: h.origin.id, selector: '/server/capture.json', captureSessionID: 'A', useSynced: true })
       expect(ui.jobs.get(first.id)?.text).toBe('Captured A')
       const help = ui.start(h.origin, 'help')
       expect(ui.restoreResult(h.origin, help.id)).toBe(false)
@@ -411,6 +510,54 @@ describe('Desktop command coordination', () => {
       expect(ui.restoreResult(h.origin, help.id)).toBe(false)
       expect(ui.target(h.origin).id).toBe('capture_A')
       expect(ui.restoreResult(h.origin, 'expired-result')).toBe(false)
+    } finally { ui.dispose() }
+  })
+
+  test('Desktop follows only a saved pane, retaining one-off results across return to live', async () => {
+    const h = connection(), { ui } = controller()
+    h.rpc.resolve.mockResolvedValueOnce({ sessionID: 'ses_other' }).mockResolvedValueOnce({ sessionID: 'ses_inspect' })
+    h.rpc.run.mockResolvedValueOnce({ text: 'Other', sessionID: 'ses_other', snapshot: h.snapshot })
+      .mockResolvedValueOnce({ text: 'Inspection', sessionID: 'ses_inspect', tab: 'issues' })
+    try {
+      await ui.start(h.origin, 'overview --session ses_other', undefined, true).done
+      ui.selectTab(h.origin, 6)
+      ui.toggleTimelineErrors(h.origin)
+      expect(ui.saved(h.origin)).toBe(true)
+      expect(ui.follow(h.origin, 'issues')).toBe('issues --session "ses_other"')
+      const inspection = ui.start(h.origin, 'issues --session ses_inspect')
+      await inspection.done
+      expect(ui.target(h.origin).id).toBe('ses_other')
+      expect(ui.view(h.origin).tab).toBe(6)
+      const pending = Promise.withResolvers<typeof h.snapshot>()
+      h.rpc.snapshot.mockReturnValueOnce(pending.promise)
+      const refresh = ui.refresh(h.origin)
+      await tick()
+      ui.currentOverview(h.origin)
+      await ui.refresh(h.origin)
+      pending.resolve({ ...h.snapshot, title: 'Stale' })
+      await refresh
+      expect(ui.saved(h.origin)).toBe(false)
+      expect(ui.view(h.origin).errorsOnly).toBeUndefined()
+      expect(ui.view(h.origin).tab).toBe(0)
+      expect(ui.follow(h.origin, 'analyze why')).toBe('analyze why')
+      expect((ui.snapshot(h.origin) as typeof h.snapshot).title).toBe(h.snapshot.title)
+      expect(h.rpc.snapshot.mock.calls.at(-1)?.[0]).toEqual({ progressID: expect.any(String), sessionID: h.origin.id, useSynced: true })
+      expect(ui.jobs.get(inspection.id)?.target?.id).toBe('ses_inspect')
+    } finally { ui.dispose() }
+  })
+
+  test('a scorecard without self only syncs its specified sessions, even when following another pane', async () => {
+    const h = connection(), { ui } = controller()
+    h.rpc.resolve.mockResolvedValueOnce({ sessionID: 'ses_first' }).mockResolvedValueOnce({ sessionID: 'file', path: '/server/run.json' })
+    try {
+      ui.view(h.origin).selected = { id: 'ses_saved' }
+      const args = 'scorecard ses_first /server/run.json --no-self'
+      expect(ui.follow(h.origin, args)).toBe(args)
+      await ui.start(h.origin, args).done
+      expect(h.client.session.get.mock.calls.map(([input]) => input.sessionID)).toEqual(['ses_first'])
+      expect(h.rpc.sync).toHaveBeenCalledTimes(1)
+      expect(h.rpc.start.mock.calls[0]?.[0].args).toBe(args)
+      expect(ui.target(h.origin).id).toBe('ses_saved')
     } finally { ui.dispose() }
   })
 
@@ -466,6 +613,32 @@ describe('Desktop command coordination', () => {
       expect(h.rpc.run).toHaveBeenCalledTimes(1)
       expect(h.rpc.cancel.mock.calls[0]?.[0]).toEqual({ runID: job.id })
       expect(ui.jobs.get(job.id)?.text).toContain('Cancelled: no model call was made.')
+    } finally { ui.dispose() }
+  })
+
+  test.each(['planning', 'confirming', 'accepting'])('switching Desktop sessions while %s discards a paid plan', async phase => {
+    const h = connection(), { ui, hooks } = controller()
+    let current = true
+    h.origin.current = () => current
+    h.rpc.run.mockImplementationOnce(async () => {
+      if (phase === 'planning') current = false
+      return { text: 'Plan', confirmation: { id: 'plan', title: 'Run?', message: 'Five calls' } }
+    })
+    hooks.confirm.mockImplementationOnce(async () => {
+      current = false
+      if (phase === 'confirming') ui.cancelStaleUpdates()
+      return true
+    })
+    try {
+      const job = ui.start(h.origin, 'label --max-steps 5')
+      const dismiss = ui.observeResult(job.id)
+      dismiss()
+      await job.done
+      expect(hooks.confirm).toHaveBeenCalledTimes(phase === 'planning' ? 0 : 1)
+      expect(h.rpc.start).toHaveBeenCalledTimes(1)
+      expect(h.rpc.cancel).toHaveBeenCalledTimes(1)
+      expect(h.rpc.cancel.mock.calls[0]?.[0]).toEqual({ runID: job.id })
+      expect(ui.view(h.origin).running).toBeUndefined()
     } finally { ui.dispose() }
   })
 
@@ -834,9 +1007,12 @@ describe('built Desktop GUI contract', () => {
     const h = desktop()
     h.a.rpc.updateNotice.mockResolvedValue({ enabled: true, notice: { id: '0.5.10', available: '0.5.10' } })
     try {
+      await h.command('doctor'); await h.command('telemetry'); await tick()
+      expect(h.a.rpc.updateNotice).not.toHaveBeenCalled()
       await h.command('help'); await tick(); await h.command('help')
       expect(h.a.rpc.updateNotice).toHaveBeenCalledTimes(1)
-      expect(h.notify.mock.calls.some(([value]) => JSON.stringify(value).includes('0.5.10'))).toBe(true)
+      const notice = h.notify.mock.calls.find(([value]) => JSON.stringify(value).includes('0.5.10'))
+      expect(notice?.[0]).toMatchObject({ duration: 12_000 })
       expect(h.a.plugin.update).not.toHaveBeenCalled()
     } finally { h.dispose() }
   })
@@ -912,7 +1088,7 @@ describe('built Desktop GUI contract', () => {
   test('the native slash command exposes every backend feature without rewriting its arguments', async () => {
     const h = desktop()
     const commands = [
-      '', 'overview', 'help', 'setup --extras none', 'doctor', 'telemetry', 'enable_telemetry', 'disable_telemetry', 'telemetry_destination https://collector.example --use-launch-token', 'sessions 20', 'schemas /server/schemas',
+      'overview', 'help', 'setup --extras none', 'doctor', 'telemetry', 'enable_telemetry', 'disable_telemetry', 'telemetry_destination https://collector.example --use-launch-token', 'sessions 20', 'schemas /server/schemas',
       'view', 'view data_quality --json', 'issues --limit 2 --offset 1', 'health', 'patterns', 'agents', 'context', 'timeline', 'brief',
       'json --with-trajectory --view health --view issues -o "/server/output dir"', 'bundle -o /server/source.zip',
       'compare /server/other.json', 'scorecard /server/other.json --labels current,other', 'labels /server/labels.json',
@@ -968,6 +1144,30 @@ describe('built Desktop GUI contract', () => {
     } finally { h.dispose() }
   })
 
+  test('the Desktop pill activates per session, escalates on anomalies and respects opt-out', async () => {
+    const h = desktop()
+    const pill = h.contributions.get('composer-pill')?.[0] as unknown as { show(input: { session: typeof h.sessionA }): { label: string; tone?: string } | undefined }
+    const current = () => pill.show({ session: h.sessionA })
+    try {
+      await h.command('help')
+      expect(current()).toBeUndefined()
+      expect(h.a.rpc.snapshot).not.toHaveBeenCalled()
+      h.a.snapshot.engine_usage = { cost: { usd: 1.42 } }
+      await h.command()
+      expect(current()).toMatchObject({ tone: 'danger' })
+      expect(current()?.label).toContain('$1.42')
+      expect(current()?.label).toContain('7 failed')
+      expect(pill.show({ session: h.sessionB })).toBeUndefined()
+      h.a.snapshot.tools.failed = 0
+      h.a.snapshot.context.current_pct = 81
+      await h.command()
+      expect(current()?.tone).toBe('warning')
+      await h.command('statusline off')
+      await h.command()
+      expect(current()).toBeUndefined()
+    } finally { h.dispose() }
+  })
+
   test('native statusline and watch toggles work without backend commands and dispose subscriptions', async () => {
     const h = desktop()
     const pill = h.contributions.get('composer-pill')?.[0] as unknown as { show(input: { session: typeof h.sessionA }): unknown }
@@ -1009,4 +1209,84 @@ describe('built Desktop GUI contract', () => {
       expect(reloaded.context.options).toEqual({ watch: false, statusline: false })
     } finally { reloaded.dispose() }
   })
+})
+
+test('bare /obs opens the live current Desktop panel and last restores the preceding result locally', async () => {
+  const h = desktop()
+  try {
+    h.a.rpc.resolve.mockResolvedValueOnce({ sessionID: 'file', path: '/private/capture.json' })
+    h.a.rpc.run.mockResolvedValueOnce({ text: 'Capture', sessionID: 'file' })
+    await h.command('overview --session /private/capture.json')
+    await h.command('/obs')
+    expect(h.open.mock.calls.at(-1)).toEqual(['trajviz-obs:main', h.sessionA])
+    expect(h.a.rpc.snapshot.mock.calls.at(-1)?.[0]).toEqual({ progressID: expect.any(String), sessionID: h.sessionA.id, useSynced: true })
+    expect(h.dialogs).toHaveBeenCalledTimes(1)
+    await h.command('last')
+    expect(h.dialogs).toHaveBeenCalledTimes(2)
+    expect(h.a.rpc.run).toHaveBeenCalledTimes(1)
+    h.route(h.sessionB)
+    await h.command('last')
+    expect(h.dialogs).toHaveBeenCalledTimes(2)
+    expect(h.b.rpc.run).not.toHaveBeenCalled()
+  } finally { h.dispose() }
+})
+
+test('a pending capture result cannot silently reclaim the current Desktop pane', async () => {
+  const h = connection(), { ui } = controller()
+  try {
+    h.rpc.resolve.mockResolvedValueOnce({ sessionID: 'other' })
+    h.rpc.run.mockResolvedValueOnce({ text: 'Other session', sessionID: 'other', tab: 'issues' })
+    const job = ui.start(h.origin, 'overview --session other', undefined, true)
+    ui.currentOverview(h.origin)
+    await job.done
+    expect(ui.target(h.origin).id).toBe(h.origin.id)
+    expect(ui.view(h.origin).tab).toBe(0)
+    expect(ui.restoreResult(h.origin, job.id)).toBe(true)
+    expect(ui.target(h.origin).id).toBe('other')
+  } finally { ui.dispose() }
+})
+
+test('Desktop retry text bypasses poll and history storage', async () => {
+  const h = connection(), { ui } = controller()
+  try {
+    const prior = ui.start(h.origin, 'help')
+    await prior.done
+    h.rpc.run.mockResolvedValueOnce({ text: 'private prompt', data: { secret: 'private prompt' } })
+    const show = mock((_text: string) => {})
+    const request = ui.start(h.origin, 'auto_fix --retry', undefined, undefined, show)
+    ui.observeResult(request.id)()
+    await request.done
+    expect(h.rpc.start).toHaveBeenCalledTimes(1)
+    expect(show).toHaveBeenCalledWith('private prompt')
+    expect(ui.view(h.origin).latest).toBe(prior.id)
+    expect(ui.jobs.get(request.id)?.unread).toBeUndefined()
+    expect(JSON.stringify(ui.jobs.get(request.id))).not.toContain('private prompt')
+  } finally { ui.dispose() }
+})
+
+test('Desktop routes setup phases to the owning snapshot and cancels without a watch restart', async () => {
+  const h = connection(), other = connection('other-server'), { ui } = controller()
+  const pending = Promise.withResolvers<typeof h.snapshot>()
+  h.rpc.snapshot.mockReturnValueOnce(pending.promise)
+  try {
+    const refresh = ui.refresh(h.origin)
+    await tick()
+    const request = ui.loading(h.origin)!
+    expect(request.progressID).toBeString()
+    ui.progress(request.progressID, 'Unrelated update', other.origin.client())
+    expect(request.text).toBeUndefined()
+    ui.progress(request.progressID, 'One-time setup (2/3) · Installing agent-trajviz…', h.origin.client())
+    expect(request.text).toContain('One-time setup (2/3)')
+    await ui.refresh(h.origin) // a watch event arrives during setup
+    await ui.cancel(h.origin)
+    expect(h.rpc.cancel.mock.calls[0]?.[0]).toEqual({ runID: request.progressID })
+    expect(request.controller.signal.aborted).toBe(true)
+    pending.resolve(h.snapshot)
+    expect(await refresh).toBe('cancelled')
+    expect(ui.loading(h.origin)).toBeUndefined()
+    expect(ui.snapshot(h.origin)).toBeUndefined()
+    expect(ui.error(h.origin)).toContain('cancelled')
+    expect(await ui.refresh(h.origin)).toBe('success')
+    expect(ui.error(h.origin)).toBeUndefined()
+  } finally { ui.dispose() }
 })

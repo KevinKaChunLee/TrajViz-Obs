@@ -1,10 +1,11 @@
 import type { CommandRunResult, EngineInterface, PluginOptions } from 'claude-code'
-import { attributionText, doctorText as renderDoctor, doctorRow as row, type AttributionDoc, type DoctorDoc } from '../../shared/diagnostics'
+import { attributionText, type AttributionDoc } from '../../shared/diagnostics'
+import { doctorArgs, doctorUnavailable, doctorText as renderDoctor, doctorRow as row, type DoctorDoc } from '../../shared/doctor'
 import { passArgs } from '../lib/args'
-import { BridgeError, NO_ENV_TEXT, runBridge } from '../lib/bridge'
-import { clip, fmtTime } from '../lib/format'
+import { BridgeError, runBridge } from '../lib/bridge'
+import { fmtTime } from '../lib/format'
 import { ensureEnv, forgetRuntimeCheck, needsSetup, readEnvState, trajvizSource, type EnvState, type Extra } from '../lib/python'
-import { BUSY_STALE_MS, BUSY_TEXT, FIRST_RUN_TOAST, ensureReady, sessionArgv } from '../lib/snapshot'
+import { BUSY_STALE_MS, BUSY_TEXT, FIRST_RUN_TOAST, ensureReady, sessionArgv, setupProgress } from '../lib/snapshot'
 import { claimRefresh, releaseRefresh } from '../lib/state'
 import { publicationGeneration } from '../lib/publication'
 import { markOutcome } from '../lib/telemetry'
@@ -98,23 +99,23 @@ async function setup($: EngineInterface, ctx: CommandContext): Promise<string> {
   const claim = await claimRefresh($, BUSY_STALE_MS)
   if (claim === null) throw new BridgeError('busy', BUSY_TEXT)
   const generation = publicationGeneration()
-  const report = (line: string) => $.ui.status(`obs setup: ${clip(line, 80)}`)
+  const report = (line: string) => setupProgress($, claim, line)
   try {
     forgetRuntimeCheck()
     if ((await readEnvState($)) === null) $.ui.toast(FIRST_RUN_TOAST)
     const state = await ensureEnv($, options, report, extras)
     const text = setupText(state, source)
     const configured = trajvizSource(ctx.options)
-    return source === configured ? text : `${text}\ntrajvizSource in /config is still ${configured}: the next /obs rebuilds from it unless you set it to ${source} there.`
+    return source === configured ? text + '\nNext: /obs' : `${text}\ntrajvizSource in /config is still ${configured}: the next /obs rebuilds from it unless you set it to ${source} there.`
   } finally {
     restoreStatusLine($, generation)
     await releaseRefresh($, claim)
   }
 }
 
-/** The environment's rows: the interpreter, and what it was built from and when. */
+/** The configured source may be a credential-bearing package URL. */
 function environment(state: EnvState): string {
-  return `${state.python} (built from ${state.source} on ${fmtTime(new Date(state.createdAt), true)})`
+  return `${state.python} (built ${fmtTime(new Date(state.createdAt), true)})`
 }
 
 /** How LLM features run, from the options (the manifest's defaults when unset). */
@@ -128,7 +129,7 @@ function llmMode(options: PluginOptions): string {
 }
 
 export function doctorText(doc: DoctorDoc, state: EnvState, options: PluginOptions): string {
-  return renderDoctor(doc, { environment: environment(state), llmMode: llmMode(options) })
+  return renderDoctor(doc, { host: 'Claude Code', environment: environment(state), llmMode: llmMode(options), mismatch: doc.trajviz.version !== state.trajviz })
 }
 
 /**
@@ -138,19 +139,19 @@ export function doctorText(doc: DoctorDoc, state: EnvState, options: PluginOptio
  */
 async function doctor($: EngineInterface, ctx: CommandContext): Promise<string> {
   const state = await readEnvState($)
-  if (state === null) return markOutcome(ctx.telemetry, 'empty', NO_ENV_TEXT)
-  const repair = row('repair', 'Run /obs setup to refresh the managed environment, then /obs doctor.')
+  if (state === null) return markOutcome(ctx.telemetry, 'empty', doctorUnavailable({ host: 'Claude Code' }))
   if (needsSetup(state, ctx.options)) {
-    return ['obs doctor', row('environment', environment(state)), row('cached', `TrajViz ${state.trajviz || 'unknown'} (outdated environment)`), repair].join('\n')
+    return doctorUnavailable({ host: 'Claude Code', detail: `TrajViz ${state.trajviz || 'unknown'} (outdated environment)` })
   }
   try {
-    const doc = await runBridge<DoctorDoc>($, ['doctor', '--cwd', await $.session.cwd()], { timeoutMs: DOCTOR_TIMEOUT_MS })
-    const text = doctorText(doc, state, ctx.options)
-    if (doc.trajviz.version === state.trajviz) return text
-    forgetRuntimeCheck()
-    return `${text}\n${repair}`
+    const argv = doctorArgs(ctx.options['llm'] === 'env' ? 'env' : 'session', await $.session.cwd())
+    const doc = await runBridge<DoctorDoc>($, argv, { timeoutMs: DOCTOR_TIMEOUT_MS })
+    if (doc.trajviz.version !== state.trajviz) forgetRuntimeCheck()
+    return doctorText(doc, state, ctx.options)
   } catch (e) {
-    return ['obs doctor', row('environment', environment(state)), row('error', observedError(ctx.telemetry, e)), repair].join('\n')
+    forgetRuntimeCheck()
+    return ['obs doctor', '', '× Core · Needs attention', row('environment', environment(state)),
+      row('error', observedError(ctx.telemetry, e)), 'Next: /obs setup'].join('\n')
   }
 }
 

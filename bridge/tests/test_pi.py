@@ -330,6 +330,19 @@ def test_invalid_native_tokens_remain_unknown_without_breaking_other_measurement
     assert snap["timing"]["avg_step_s"] == .75
 
 
+def test_pi_cost_hotspots_exclude_inactive_branches_and_auxiliary_tool_usage(tmp_path):
+    rows = entries()
+    rows[2]["message"]["usage"]["cost"] = {"total": 999}
+    rows[3]["message"]["usage"]["cost"] = {"total": .5, "totalFromProvider": True}
+    ranked = snapshot(write(tmp_path, rows))["patterns"]["hotspots"]["costliest"]
+    assert ranked == [{"index": 1, "usd": .5, "source": "provider"}]
+    rows = native_tool_rows()
+    ranked = snapshot(write(tmp_path, rows))["patterns"]["hotspots"]["costliest"]
+    assert ranked == [{"index": 1, "usd": .037, "source": "estimate"}]
+    del rows[2]["message"]["usage"]["cost"]
+    assert "costliest" not in snapshot(write(tmp_path, rows))["patterns"]["hotspots"]
+
+
 def test_reported_cost_requires_all_selected_model_calls_and_excludes_siblings(tmp_path):
     rows = native_tool_rows()
     rows.insert(2, {**copy.deepcopy(rows[2]), "id": "sibling", "parentId": "user"})

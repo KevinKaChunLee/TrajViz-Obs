@@ -23,7 +23,7 @@ const activation = {
   opencode: {
     step: 'Verify that the connected server and interface loaded the updated build',
     check: 'Check the loaded server and UI versions to confirm the build is active.',
-    updated: 'OpenCode can load the rebuilt plugin automatically. After the interface reconnects, run /obs update --check to verify. If the earlier build is still loaded, finish current work, restart the connected server with its matching-version CLI and original launch environment, then reopen the terminal or Desktop.',
+    updated: 'OpenCode can load the rebuilt plugin automatically.\nAfter reconnecting, run /obs update --check to verify activation.',
   },
   pi: {
     step: 'Reload Pi extensions after the update when Pi is idle',
@@ -320,7 +320,7 @@ export class LocalCheckoutUpdater {
             const outputs = await Promise.all(requiredOutputs[this.adapter].map(file => lstat(path.join(provenance.adapter, file)).catch(() => undefined)))
             if (outputs.some(output => !output?.isFile() || output.mtimeMs < startedAt)) {
               const adapterName = this.adapter === 'opencode' ? 'OpenCode' : 'DevEco Code'
-              return { state: 'current', text: `Another adapter advanced this checkout to ${state.current.slice(0, 12)}. Rebuild the ${adapterName} adapter with bun install --frozen-lockfile and bun run build in the ${this.adapter} directory, then restart ${adapterName}.` }
+              return { state: 'current', text: `Another adapter advanced this checkout to ${state.current.slice(0, 12)}.\nRebuild the ${adapterName} adapter in the ${this.adapter} directory.\n1. bun install --frozen-lockfile\n2. bun run build\n3. Restart ${adapterName}.` }
             }
           }
           if (matchesRevision && matchesAdapter && saved.version === state.version && saved.restartRequired === true
@@ -331,7 +331,7 @@ export class LocalCheckoutUpdater {
         } catch { /* An older checkout may have no receipt. */ }
         const needsRestart = finishedAt !== undefined && this.loadedAt < finishedAt
         const restart = this.activation.check
-        return { state: 'current', text: `${header}\nThe checkout is current.${needsRestart ? ` A completed local update was recorded. ${restart}` : ''}`,
+        return { state: 'current', text: `${header}\nThe checkout is current.${needsRestart ? `\nA completed local update was recorded.\n${restart}` : ''}`,
           installedVersion: state.version, ...(finishedAt !== undefined ? { finishedAt, previousVersion } : {}),
           ...(needsRestart ? { restartRequired: true as const, receipt } : {}) }
       }
@@ -344,7 +344,7 @@ export class LocalCheckoutUpdater {
         steps: ['Fetch the reviewed main revision', 'Fast-forward this shared checkout without resetting local files',
           ...(this.adapter === 'pi' ? [] : ['bun install --frozen-lockfile', 'bun run build']), this.activation.step] }
       this.plans.set(plan.token, { plan: { ...plan, steps: [...plan.steps] }, provenance })
-      return { state: 'available', plan, text: `${header}\nAn update is available. This checkout may also serve other projects and plugins; its shared files${this.adapter === 'pi' ? '' : ' and generated adapter outputs'} will change. Configuration, credentials, and telemetry preferences are not changed. ${this.adapter === 'pi' ? 'Pi reloads when idle afterward.' : this.activation.check}` }
+      return { state: 'available', plan, text: `${header}\nAn update is available for all projects sharing this checkout.\nSettings, credentials and telemetry preferences stay in place.${this.adapter === 'pi' ? '\nPi reloads when idle afterward.' : ''}` }
     } catch (error) {
       return { state: signal?.aborted ? 'cancelled' : 'blocked', text: `Obs local update: ${message(error)}` }
     }

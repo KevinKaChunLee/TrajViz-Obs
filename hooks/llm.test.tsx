@@ -44,6 +44,8 @@ type World = {
   /** What the person answers an ask; `dismiss` closes the dialog. */
   answer?: string
   onCompletion?: () => void
+  beforePlan?: () => Promise<void>
+  waitForProvider?: () => Promise<void>
   apply?: (argv: readonly string[], files: Record<string, string>) => Promise<RunAnswer>
   onTelemetry?: (argv: readonly string[]) => void
 }
@@ -56,9 +58,11 @@ type Host = {
   files: Record<string, string>
   completions: Completion[]
   asked: string[]
+  choices: string[][]
   timeline: string[]
   rows: string[]
   progress: string[]
+  feedback: { key: string; text: string }[]
 }
 
 /** What every answered completion costs. */
@@ -71,9 +75,11 @@ function host(on: On, world: World = {}): Host {
   const spawned: string[][] = []
   const completions: Completion[] = []
   const asked: string[] = []
+  const choices: string[][] = []
   const timeline: string[] = []
   const rows: string[] = []
   const progress: string[] = []
+  const feedback: Host['feedback'] = []
   const files: Record<string, string> = { [STATE_PATH]: STATE_JSON }
   const answers = bridgeOf(world.bridge ?? {})
   const replies = [...(world.replies ?? ['ok'])]
@@ -97,7 +103,8 @@ function host(on: On, world: World = {}): Host {
   })
   on('fs.exists', (_, e) => ({ value: e.path === VENV_PY || e.path === DERIVED }))
   on('ui.toast', (_, e) => {
-    if (e.key === 'obs-label' && e.place === 'bar') progress.push(e.isRemoval ? 'cleared' : e.text)
+    if (e.key && e.place === 'bar') feedback.push({ key: e.key, text: e.isRemoval ? 'cleared' : e.text })
+    if (e.key && /^obs-(fixes|label|analyze)-/.test(e.key) && e.place === 'bar') progress.push(e.isRemoval ? 'cleared' : e.text)
     return { value: undefined }
   })
   on('ui.status', () => ({ value: undefined }))
@@ -107,8 +114,11 @@ function host(on: On, world: World = {}): Host {
     return { value: undefined }
   })
   on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
-    const questions = (e as { questions?: { question: string }[] }).questions ?? []
-    for (const q of questions) asked.push(q.question)
+    const questions = (e as { questions?: { question: string; options: { label: string }[] }[] }).questions ?? []
+    for (const q of questions) {
+      asked.push(q.question)
+      choices.push(q.options.map(option => option.label))
+    }
     timeline.push('ask')
     const answer = world.answer ?? 'Run'
     if (answer === 'dismiss') return { deny: 'the dialog was dismissed' }
@@ -131,6 +141,7 @@ function host(on: On, world: World = {}): Host {
     }
     timeline.push(`bridge:${e.argv[3]}`)
     ran.push([...e.argv])
+    if (e.argv[3] === 'llm-prompt') await world.beforePlan?.()
     const a = e.argv[3] === 'llm-apply' && world.apply ? await world.apply(e.argv, files) : answers(e.argv)
     if (!a) return { deny: `cannot start ${e.argv[0]}` }
     return { value: { exitCode: a.exitCode, stdout: a.stdout, stderr: a.stderr ?? '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -140,14 +151,18 @@ function host(on: On, world: World = {}): Host {
     spawned.push([...e.argv])
     const a = answers(e.argv)
     if (!a) return { deny: `cannot start ${e.argv[0]}` }
-    if (a.stderr) yield { stream: 'stderr' as const, text: a.stderr }
+    if (a.stderr) {
+      yield { stream: 'stderr' as const, text: a.stderr.slice(0, 10) }
+      yield { stream: 'stderr' as const, text: a.stderr.slice(10) }
+    }
+    await world.waitForProvider?.()
     // In pieces, as a long run's output arrives.
     const cut = Math.floor(a.stdout.length / 2)
     if (cut) yield { stream: 'stdout' as const, text: a.stdout.slice(0, cut) }
     if (a.stdout) yield { stream: 'stdout' as const, text: a.stdout.slice(cut) }
     return { value: { code: a.exitCode, signal: null } }
   })
-  return { clock, ran, spawned, files, completions, asked, timeline, rows, progress }
+  return { clock, ran, spawned, files, completions, asked, choices, timeline, rows, progress, feedback }
 }
 
 const json = (doc: unknown): RunAnswer => ({ exitCode: 0, stdout: `${JSON.stringify(doc)}\n` })
@@ -189,7 +204,7 @@ const ONE_CALL_USAGE = 'usage: 1,000 input · 200 cache read · 300 cache write 
 const replyFile = (files: Record<string, string>, feature: string): string => Object.keys(files).find(path => path.startsWith(`${ARTIFACTS}/replies-${feature}-`)) ?? ''
 
 test('native AI card buttons reach the configured provider without command re-entry and print multiline results', { options: { llm: 'env' } }, async ($, on) => {
-  const { ran, completions, rows } = host(on, { bridge: {
+  const { ran, completions, rows, feedback } = host(on, { bridge: {
     'llm-prompt': [json(planOf('fixes', 1)), json(planOf('analyze', 1))],
     fixes: json({ issues: [], errors: [], text: 'First fix.\n\nSecond fix.' }),
     ask: json({ reply: 'Analysis answer.', history_path: null }),
@@ -203,6 +218,10 @@ test('native AI card buttons reach the configured provider without command re-en
   const card = await $.ui.mount({ plugin: 'trajviz-obs', surface: 'terminal', component: 'CommandOutput', requestId: 'ai-card', props: { command: 'obs', args: '', text: 'trajviz-obs: obs snapshot 1 · now', isErrored: false }, viewport: { columns: 80, rows: 40, isFullscreen: true } })
   await card.press({ key: 'fixes' })
   await card.press({ key: 'analyze' })
+  expect(feedback.map(e => e.text)).toEqual([
+    '⏳ Preparing AI fixes…', 'cleared', '⏳ Reviewing 1 issue…', 'cleared',
+    '⏳ Preparing AI analysis…', 'cleared', '⏳ Analyzing session…', 'cleared',
+  ])
   expect(bridgeCalls(ran).map(call => call[0])).toEqual(['llm-prompt', 'fixes', 'llm-prompt', 'ask'])
   expect(completions).toEqual([])
   expect(rows).toContain('First fix.')
@@ -211,6 +230,29 @@ test('native AI card buttons reach the configured provider without command re-en
   expect(rows).toContain('Analysis answer.')
   expect(rows.every(line => !line.includes('\n'))).toBe(true)
   await card.unmount()
+})
+
+test('concurrent actions keep separate keys and release only their own progress on failure or success', async ($, on) => {
+  let release!: () => void, waiting!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const started = new Promise<void>(resolve => { waiting = resolve })
+  let plans = 0
+  const { clock, feedback: events } = host(on, {
+    beforePlan: async () => { if (++plans === 1) { waiting(); await gate } },
+    bridge: { 'llm-prompt': [{ exitCode: 1, stdout: '', stderr: 'private' }, json({ empty: true })] },
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const pending = obs($, 'analyze')
+  await started
+  await obs($, 'fixes')
+  await clock.advance(32_000)
+  release()
+  expect((await pending).text).toBe(EMPTY_TEXT)
+  await clock.advance(65_000)
+  expect(events.map(e => e.text)).toEqual(['⏳ Preparing AI analysis…', '⏳ Preparing AI fixes…', 'cleared', '⏳ Preparing AI analysis… · 30s elapsed', 'cleared'])
+  const [first, second] = events
+  expect(first!.key).not.toBe(second!.key)
+  expect(events.map(e => e.key)).toEqual([first!.key, second!.key, second!.key, first!.key, first!.key])
 })
 
 test('analyze asks the question as typed, runs one completion, writes the replies and applies them', async ($, on) => {
@@ -231,7 +273,7 @@ test('analyze asks the question as typed, runs one completion, writes the replie
   expect(repliesPath).toMatch(/replies-analyze-\d+-\d+\.json$/)
   expect(JSON.parse(files[repliesPath] as string)).toEqual({ hash: 'h1', replies: [{ index: 0, text: 'The session spent 40% of its tokens re-reading files.' }] })
   expect(bridgeCalls(ran)[1]).toEqual(['llm-apply', ...SESSION_ARGV, '--feature', 'analyze', '--replies', repliesPath, '--question', "why's it slow?"])
-  expect(out.text).toBe(['analyze: 1 call · ~7k input tokens · model sonnet', 'The session spent 40% of its tokens re-reading files.', '', ONE_CALL_USAGE].join('\n'))
+  expect(out.text).toBe(['analyze: 1 call · ~7k input tokens · model sonnet', 'The session spent 40% of its tokens re-reading files.', '', ONE_CALL_USAGE, 'Next: /obs analyze --new <question>'].join('\n'))
   // No question: TrajViz's first pass, nothing passed; `--session` is read off the raw text too.
   await obs($, 'analyze')
   expect(bridgeCalls(ran)[2]).toEqual(['llm-prompt', ...SESSION_ARGV, '--feature', 'analyze'])
@@ -262,6 +304,39 @@ test('analyzeArgs keeps apostrophes and lifts --session out of the question', ()
   expect(analyzeArgs('analyze is it done? --session=abc')).toEqual({ question: 'is it done?', session: 'abc' })
   expect(analyzeArgs('analyze --session "/tmp/my run.jsonl" why is it slow?')).toEqual({ question: 'why is it slow?', session: '/tmp/my run.jsonl' })
   expect(analyzeArgs("analyze why's it slow? --session='/tmp/my run.jsonl'")).toEqual({ question: "why's it slow?", session: '/tmp/my run.jsonl' })
+})
+
+for (const mode of ['session', 'env']) test(`analysis displays its actual thread turn once, preserving reset and one-off modes (${mode})`, { options: { llm: mode } }, async ($, on) => {
+  const model = mode === 'env' ? 'env-analysis-model' : undefined
+  const labels = ['Analysis · Turn 4 · /obs analyze --new starts a new thread', 'Analysis · Turn 1', 'Analysis · One-off']
+  const results = labels.map(thread_text => json({ thread_text, reply: 'Answer', usage_text: 'Provider usage' }))
+  const { ran } = host(on, { bridge: {
+    'llm-prompt': json(planOf('analyze', 1, { env_model: model })),
+    'llm-apply': results, ask: results,
+  } })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  for (const [input, flags, heading] of [
+    ['What happened?', [], labels[0]!], ['--reset Why?', ['--new'], labels[1]!], ['--once Why?', ['--once'], labels[2]!],
+  ] as const) {
+    const result = await obs($, 'analyze ' + input)
+    const [plan, apply] = bridgeCalls(ran).slice(-2)
+    expect(result.text).toContain(heading + '\n\nAnswer')
+    expect(result.text?.split(heading)).toHaveLength(2)
+    expect(result.text?.endsWith('Next: /obs analyze --new <question>')).toBe(!input.startsWith('--once'))
+    for (const arg of flags) {
+      expect(plan).toContain(arg)
+      expect(apply).toContain(arg)
+    }
+    if (model) {
+      expect(plan).toContain('--env-plan')
+      expect(apply?.slice(-2)).toEqual(['--plan-hash', 'h1'])
+      expect(result.text).toContain(model)
+      expect(result.text).toContain('Answer\n\nProvider usage')
+    } else {
+      expect(result.text).not.toContain('Provider usage')
+      expect(result.text).toContain(ONE_CALL_USAGE)
+    }
+  }
 })
 
 test('concurrent model plans never read each other\'s replies during apply', async ($, on) => {
@@ -298,12 +373,56 @@ test('the cost plan is visible before a completion or confirmation', async ($, o
   expect(timeline.slice(0, 4)).toEqual(['bridge:llm-prompt', 'plan:fixes: 5 calls · ~35k input tokens · model sonnet', 'ask', 'completion'])
 })
 
-test('a plan over 4 calls is asked in an interactive session; Cancel and a dismissed ask run nothing', async ($, on) => {
-  const { ran, completions, asked } = host(on, { bridge: { 'llm-prompt': json(planOf('fixes', 6)) }, answer: 'Cancel' })
+test('a stale analysis thread shows the completed call’s usage alongside the error', async ($, on) => {
+  const { completions } = host(on, { bridge: {
+    'llm-prompt': json(planOf('analyze', 1)),
+    'llm-apply': { exitCode: 1, stdout: JSON.stringify({ error: { code: 'stale_prompts', message: 'History changed.' } }) },
+  } })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  expect((await obs($, 'analyze')).text).toContain('History changed.\n\n' + ONE_CALL_USAGE)
+  expect(completions).toHaveLength(1)
+})
+
+for (const key of ['cancel', 'accept'] as const) test(`the narrow model confirmation shows cost and waits for ${key} before any call`, { options: { analysisModel: 'session' } }, async ($, on) => {
+  const h = host(on, { model: 'claude-sonnet-4-5', bridge: {
+    'llm-prompt': json(planOf('fixes', 8)), 'llm-apply': json({ issues: [], text: 'Review finished' }),
+  } })
+  let opened!: (id: string) => void
+  const ready = new Promise<string>(resolve => { opened = resolve })
+  let close!: (value: unknown) => void
+  const pending = new Promise<unknown>(resolve => { close = resolve })
+  on('ui.open', async (_, e) => {
+    opened(e.id)
+    return { value: { isPlaced: true, origin: { kind: 'plugin' }, value: await pending } }
+  })
+  on('ui.close', (_, e) => { close(e.value); return { value: undefined } })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const request = obs($, 'fixes')
+  const ui = await $.ui.mount({
+    plugin: 'trajviz-obs', surface: 'terminal', component: 'Pane', requestId: await ready,
+    props: { title: 'Review', isFocused: true, bodyColumns: 44, placement: 'full', scroll: { offset: 0, bodyRows: 14 }, view: {} },
+  })
+  expect(await ui.find({ type: 'Text', text: 'Run 8 model calls with claude-sonnet-4-5 (~56k input tokens)?' })).toBeDefined()
+  expect((await ui.find({ key: 'cancel' }))?.props).toMatchObject({ label: 'Cancel', hotkey: 'n', autoFocus: true })
+  expect((await ui.find({ key: 'accept' }))?.props).toMatchObject({ label: 'Run', hotkey: 'y' })
+  expect((await ui.find({ key: 'accept' }))?.props.autoFocus).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'y or Tab then Enter to run · Esc/n cancel' })).toBeDefined()
+  expect(h.feedback.map(e => e.text)).toEqual(['⏳ Preparing AI fixes…', 'cleared'])
+  expect(h.completions).toHaveLength(0)
+  await ui.press({ key })
+  await ui.unmount()
+  expect((await request).text).toContain(key === 'accept' ? 'Review finished' : 'Cancelled')
+  expect(h.completions).toHaveLength(key === 'accept' ? 8 : 0)
+  if (key === 'cancel') expect(h.progress).toEqual([])
+})
+
+for (const surface of ['terminal', 'desktop', 'vscode'] as const) test(`${surface} fallback review lists Cancel first and sends no model calls after cancellation`, async ($, on) => {
+  const { ran, completions, asked, choices } = host(on, { bridge: { 'llm-prompt': json(planOf('fixes', 6)) }, answer: 'Cancel' })
+  await $.session.start({ cwd: CWD, surface, isInteractive: surface === 'terminal' })
   const out = await obs($, 'fixes --limit 6')
   expect(bridgeCalls(ran)).toEqual([['llm-prompt', ...SESSION_ARGV, '--feature', 'fixes', '--limit', '6']])
-  expect(asked).toEqual(['Run 6 model calls?'])
+  expect(asked).toEqual(['Run 6 model calls with sonnet (~42k input tokens)?'])
+  expect(choices).toEqual([['Cancel', 'Run']])
   expect(completions).toEqual([])
   expect(out.text).toBe('fixes: 6 calls · ~42k input tokens · model sonnet\nCancelled: no model call was made.')
 })
@@ -312,7 +431,7 @@ test('a dismissed ask is no', async ($, on) => {
   const { ran, completions, asked } = host(on, { bridge: { 'llm-prompt': json(planOf('fixes', 5)) }, answer: 'dismiss' })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const out = await obs($, 'fixes')
-  expect(asked).toEqual(['Run 5 model calls?'])
+  expect(asked).toEqual(['Run 5 model calls with sonnet (~35k input tokens)?'])
   expect(completions).toEqual([])
   expect(bridgeCalls(ran)).toHaveLength(1)
   expect(out.text).toContain('Cancelled')
@@ -323,7 +442,7 @@ test('Run proceeds; up to 4 calls are never asked', async ($, on) => {
   const { completions, asked } = host(on, { bridge: { 'llm-prompt': [json(planOf('fixes', 6)), json(planOf('fixes', 4))], 'llm-apply': json(fixes) } })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const out = await obs($, 'fixes')
-  expect(asked).toEqual(['Run 6 model calls?'])
+  expect(asked).toEqual(['Run 6 model calls with sonnet (~42k input tokens)?'])
   expect(completions).toHaveLength(6)
   expect(out.text).toBe(['fixes: 6 calls · ~42k input tokens · model sonnet', fixes.text, '', 'usage: 6,000 input · 1,200 cache read · 1,800 cache write · 300 output tokens'].join('\n'))
   await obs($, 'fixes')
@@ -342,6 +461,18 @@ test('a headless session runs 6 calls without asking', async ($, on) => {
   expect(JSON.parse(files[repliesPath] as string).replies).toHaveLength(6)
   expect(bridgeCalls(ran)[1]).toEqual(['llm-apply', ...SESSION_ARGV, '--feature', 'fixes', '--replies', repliesPath])
   expect(out.text).toContain(fixes.text)
+})
+
+test('fixes shows progress for each native call, including failed calls, and removes its timer', async ($, on) => {
+  const { progress, clock } = host(on, {
+    bridge: { 'llm-prompt': json(planOf('fixes', 3)), 'llm-apply': json({ text: 'Fixes', errors: ['Failed to answer.'] }) },
+    replies: ['first', { reason: 'api-error', status: 500 }, 'last'],
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const result = await obs($, 'fixes --limit 3')
+  await clock.advance(100_000)
+  expect(progress).toEqual(['⏳ Reviewing issue 1 of 3…', '⏳ Reviewing issue 2 of 3…', '⏳ Reviewing issue 3 of 3…', 'cleared'])
+  expect(result.text).toContain('usage: 2,000 input · 400 cache read · 600 cache write · 100 output tokens')
 })
 
 test('a failed request is forwarded to llm-apply and counted as a telemetry error', async ($, on) => {
@@ -381,20 +512,20 @@ test("analysisModel 'session' uses the session's model", { options: { analysisMo
 })
 
 test('label takes its flags, labels with labelModel (or --model), and names the sidecar', async ($, on) => {
-  const labelled = { path: '/tmp/l.json', summary: { classification_rate: 0.9 }, text: 'Labels: 3 steps\nphases: understand 2, build 1', errors: [] }
+  const labelled = { path: '/tmp/l.json', summary: { classification_rate: 0.9 }, text: 'Labels: 3 steps\nphases: understand 2, build 1\n\n/obs labels /tmp/l.json', errors: [] }
   const { ran, completions, asked, files, progress } = host(on, { bridge: { 'llm-prompt': json(planOf('label', 3)), 'llm-apply': json(labelled) } })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const out = await obs($, 'label -o /tmp/l.json --assistant-only --max-steps 3')
   expect(bridgeCalls(ran)[0]).toEqual(['llm-prompt', ...SESSION_ARGV, '--feature', 'label', '--max-steps', '3', '--assistant-only', '--out', '/tmp/l.json'])
   expect(completions.map(c => c.model)).toEqual(['haiku', 'haiku', 'haiku'])
-  expect(progress).toEqual(['Labeling step 1 of 3…', 'Labeling step 2 of 3…', 'Labeling step 3 of 3…', 'cleared'])
+  expect(progress).toEqual(['⏳ Labeling step 1 of 3…', '⏳ Labeling step 2 of 3…', '⏳ Labeling step 3 of 3…', 'cleared'])
   expect(completions[0]).toEqual({ model: 'haiku', system: 'SYS', prompt: 'P0', maxTokens: 4096, effort: undefined, timeoutMs: 120_000 })
   expect(asked).toEqual([])
   expect(bridgeCalls(ran)[1]).toEqual([
     'llm-apply', ...SESSION_ARGV, '--feature', 'label', '--replies', replyFile(files, 'label'),
     '--max-steps', '3', '--assistant-only', '--out', '/tmp/l.json', '--model', 'haiku',
   ])
-  expect(out.text).toBe(['label: 3 calls · ~21k input tokens · model haiku', labelled.text, '', 'Sidecar written to /tmp/l.json', '', 'usage: 3,000 input · 600 cache read · 900 cache write · 150 output tokens'].join('\n'))
+  expect(out.text).toBe(['label: 3 calls · ~21k input tokens · model haiku', labelled.text, '', 'usage: 3,000 input · 600 cache read · 900 cache write · 150 output tokens'].join('\n'))
   // `--model M` is the completion model and the sidecar's.
   await obs($, 'label --model opus --max-steps 3')
   expect(completions.slice(3).map(c => c.model)).toEqual(['opus', 'opus', 'opus'])
@@ -405,13 +536,14 @@ for (const mode of ['session', 'env']) {
   test(`label footers form a paragraph after the phase table (${mode})`, { options: { llm: mode } }, async ($, on) => {
     const path = `${ARTIFACTS}/labels.json`
     const table = '| phase | steps | time |\n|---|---|---|\n| validate | 1 | 1.0s |'
-    const labelled = { path, summary: {}, text: `Labels: 1 step\n\n${table}`, errors: [] }
+    const labelled = { path, summary: {}, text: `Labels: 1 step\n\n${table}\n\nPreloaded for /obs dashboard · /obs labels ${path}`, errors: [] }
     const { completions } = host(on, { bridge: { 'llm-prompt': json(planOf('label', 1)), 'llm-apply': json(labelled), label: json(labelled) } })
     await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
     const out = await obs($, 'label --max-steps 1')
-    expect(out.text).toContain(`${table}\n\nSidecar written to ${path}`)
+    expect(out.text).toContain(labelled.text)
+    expect(out.text?.split(path)).toHaveLength(2)
     expect(completions).toHaveLength(mode === 'session' ? 1 : 0)
-    if (mode === 'session') expect(out.text).toContain(`Sidecar written to ${path}\n\n${ONE_CALL_USAGE}`)
+    if (mode === 'session') expect(out.text).toContain(`${labelled.text}\n\n${ONE_CALL_USAGE}`)
   })
 }
 
@@ -441,9 +573,9 @@ test('a headless label is capped at labelMaxSteps, an interactive one asks', { o
   await obs($, 'label')
   // Interactive: the bridge's default of 50, asked.
   expect(bridgeCalls(ran)[2]).toEqual(['llm-prompt', ...SESSION_ARGV, '--feature', 'label'])
-  expect(asked).toEqual(['Run 50 model calls?'])
+  expect(asked).toEqual(['Run 50 model calls with haiku (~350k input tokens)?'])
   expect(completions).toHaveLength(52)
-  expect(progress.slice(-2)).toEqual(['Labeling step 50 of 50…', 'cleared'])
+  expect(progress.slice(-2)).toEqual(['⏳ Labeling step 50 of 50…', 'cleared'])
 })
 
 test('custom label options reach capture and replay and use the requested reply limit', async ($, on) => {
@@ -465,7 +597,7 @@ test('env label options and sampling settings reach both planning and the actual
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
   await obs($, 'label --max-steps 1 --taxonomy "/tmp/my taxonomy.md" --user-phase request --user-action question --max-content-chars 400 --max-tokens 256 --delay 0.25 --temperature 0.37')
   const flags = ['--max-steps', '1', '--taxonomy', '/tmp/my taxonomy.md', '--user-phase', 'request', '--user-action', 'question', '--max-content-chars', '400', '--max-tokens', '256', '--delay', '0.25', '--temperature', '0.37']
-  expect(bridgeCalls(ran)[0]).toEqual(['llm-prompt', ...SESSION_ARGV, '--feature', 'label', ...flags])
+  expect(bridgeCalls(ran)[0]).toEqual(['llm-prompt', ...SESSION_ARGV, '--feature', 'label', ...flags, '--env-plan'])
   expect(bridgeCalls(spawned)).toEqual([['label', ...SESSION_ARGV, ...flags]])
   expect(completions).toEqual([])
 })
@@ -518,7 +650,59 @@ test('the label progress bar clears on a direct provider failure', { options: { 
   } })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   expect((await obs($, 'label --max-steps 3')).text).toContain('provider unavailable')
-  expect(progress).toEqual(['Labeling 3 steps…', 'cleared'])
+  expect(progress).toEqual(['⏳ Labeling 3 steps…', 'cleared'])
+})
+
+for (const feature of ['fixes', 'label'] as const) test(`env ${feature} streams only validated step numbers and refreshes past a minute`, { options: { llm: 'env' } }, async ($, on) => {
+  const model = feature === 'label' ? 'label-test' : 'analysis-test'
+  const name = feature === 'label' ? 'Labeling step' : 'Reviewing issue'
+  const args = feature === 'label' ? ['--max-steps', '5', '--model', model] : ['--limit', '5']
+  const stderr = [`obs-model: ${feature} 1/5`, 'private stderr', 'obs-model: analyze 2/5',
+    `obs-model: ${feature} 2/9`, `obs-model: ${feature} 6/5`, `obs-model: ${feature} 2/5\r`,
+    `obs-model: ${feature} 1/5`, ''].join('\n')
+  let release!: () => void, waiting!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const started = new Promise<void>(resolve => { waiting = resolve })
+  const { progress, asked, ran, spawned, clock } = host(on, {
+    bridge: {
+      'llm-prompt': json(planOf(feature, 5, { env_model: model })),
+      [feature]: { ...json({ text: 'Result', errors: [], usage_text: 'usage: 123 input · 4 output tokens' }), stderr },
+    },
+    waitForProvider: () => { waiting(); return gate },
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const task = obs($, [feature, ...args].join(' '))
+  await started
+  expect(asked).toEqual([`Run 5 model calls with ${model} (env) (~35k input tokens)?`])
+  expect(bridgeCalls(ran)[0]).toEqual(['llm-prompt', ...SESSION_ARGV, '--feature', feature, ...args, '--env-plan'])
+  expect(bridgeCalls(spawned)[0]).toEqual([feature, ...SESSION_ARGV, ...args, '--plan-hash', 'h1'])
+  expect(progress.slice(1)).toEqual([`⏳ ${name} 1 of 5…`, `⏳ ${name} 2 of 5…`])
+  await clock.advance(91_000)
+  expect(progress.at(-1)).toBe(`⏳ ${name} 2 of 5… · 1m30s elapsed`)
+  release()
+  const result = await task
+  expect(result.text).toContain('Result\n\nusage: 123 input · 4 output tokens')
+  expect(result.text).not.toContain('private stderr')
+  await clock.advance(95_000)
+  expect(progress.at(-1)).toBe('cleared')
+})
+
+test('an interactive env fixes timeout clears progress and stops waiting on the provider', { options: { llm: 'env' } }, async ($, on) => {
+  let release!: () => void, waiting!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const started = new Promise<void>(resolve => { waiting = resolve })
+  const { progress, clock } = host(on, {
+    bridge: { 'llm-prompt': json(planOf('fixes', 2, { env_model: 'provider-test' })), fixes: json({ text: 'Too late.' }) },
+    waitForProvider: () => { waiting(); return gate },
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const task = obs($, 'fixes --limit 2')
+  await started
+  await clock.advance(610_000)
+  expect((await task).text).toContain('timed out')
+  release()
+  await clock.advance(95_000)
+  expect(progress.at(-1)).toBe('cleared')
 })
 
 test('env mode plans first, then runs ask, fixes and label through the bridge and no completion', { options: { llm: 'env' } }, async ($, on) => {
@@ -527,26 +711,26 @@ test('env mode plans first, then runs ask, fixes and label through the bridge an
       'llm-prompt': [json(planOf('analyze', 1)), json(planOf('fixes', 3)), json(planOf('label', 10)), json(planOf('label', 10))],
       ask: json({ reply: 'Answer.', history_path: `${ARTIFACTS}/analyze.json` }),
       fixes: json({ issues: [], errors: [], text: 'Fixes…' }),
-      label: json({ path: `${ARTIFACTS}/labels.json`, summary: {}, text: 'Labels', errors: [] }),
+      label: json({ path: `${ARTIFACTS}/labels.json`, summary: {}, text: `Labels\n\nPreloaded for /obs dashboard · /obs labels ${ARTIFACTS}/labels.json`, errors: [] }),
     },
     answer: 'Cancel',
   })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  expect((await obs($, "analyze what's up")).text).toBe('analyze: 1 call · ~7k input tokens · model ANALYZE_MODEL (env)\nAnswer.')
+  expect((await obs($, "analyze what's up")).text).toBe('analyze: 1 call · ~7k input tokens · model ANALYZE_MODEL (env)\nAnswer.\nNext: /obs analyze --new <question>')
   expect(bridgeCalls(ran).slice(0, 2)).toEqual([
-    ['llm-prompt', ...SESSION_ARGV, '--feature', 'analyze', '--question', "what's up"],
+    ['llm-prompt', ...SESSION_ARGV, '--feature', 'analyze', '--question', "what's up", '--env-plan'],
     ['ask', ...SESSION_ARGV, '--question', "what's up"],
   ])
   expect((await obs($, 'fixes --limit 3')).text).toBe('fixes: 3 calls · ~21k input tokens · model ANALYZE_MODEL (env)\nFixes…')
   expect(bridgeCalls(ran)[3]).toEqual(['fixes', ...SESSION_ARGV, '--limit', '3'])
   // Over 4 calls: asked as in session mode; Cancel runs nothing.
   expect((await obs($, 'label --model gpt-x --max-steps 10')).text).toBe('label: 10 calls · ~70k input tokens · model gpt-x (env)\nCancelled: no model call was made.')
-  expect(asked).toEqual(['Run 10 model calls?'])
+  expect(asked).toEqual(['Run 10 model calls with gpt-x (env) (~70k input tokens)?'])
   expect(bridgeCalls(ran)).toHaveLength(5)
   expect(spawned).toEqual([])
   // Headless: no ask; the direct `label` (one request per step, no deadline) is spawned, not run.
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  expect((await obs($, 'label --model gpt-x --max-steps 10')).text).toBe(`label: 10 calls · ~70k input tokens · model gpt-x (env)\nLabels\n\nSidecar written to ${ARTIFACTS}/labels.json`)
+  expect((await obs($, 'label --model gpt-x --max-steps 10')).text).toBe(`label: 10 calls · ~70k input tokens · model gpt-x (env)\nLabels\n\nPreloaded for /obs dashboard · /obs labels ${ARTIFACTS}/labels.json\nNext: /obs dashboard`)
   expect(bridgeCalls(spawned)).toEqual([['label', ...SESSION_ARGV, '--max-steps', '10', '--model', 'gpt-x']])
   expect(bridgeCalls(ran)).toHaveLength(6)
   expect(bridgeCalls(ran).map(a => a[0])).not.toContain('label')

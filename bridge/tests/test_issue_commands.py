@@ -2,12 +2,15 @@
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
 from trajviz_obs.issue_guidance import issue_export
+from trajviz_obs.paths import project_slug
 
 
 def git(cwd, *args):
@@ -64,7 +67,8 @@ def test_issue_export_matches_live_projection_and_protects_sources(run_cli, fixt
 
 
 def test_export_shows_approval_ids_without_source_text(run_cli, checkout, command, tmp_path):
-    code, result = run_cli(["issue_export", *command[1:3], "--artifacts", str(tmp_path)])
+    current = [*command[1:3], "--artifacts", str(tmp_path), "--kind", "current"]
+    code, result = run_cli(["issue_export", *current])
     assert code == 0
     report = json.loads(Path(result["path"]).read_text())
     assert report["issue_count"] > 0 and "private trace" not in result["text"]
@@ -75,7 +79,29 @@ def test_export_shows_approval_ids_without_source_text(run_cli, checkout, comman
         assert line.startswith(f"#{row['id']} {row['title']}")
         assert ("[auto-fix]" in line) is row["has_predefined_instruction"]
     _, plan = run_cli(command)
+    code, page = run_cli(["view", *current, "issues"])
+    assert code == 0
+    assert f"#{plan['issue']} [auto-fix]" in page["inline"]["table"]
+    assert f"+ {plan['instruction']}" in plan["preview"]
+    assert "output characters" in plan["preview"] and "Inspect with /obs step" in plan["preview"]
     assert f"#{plan['issue']} Oversized tool output" in result["text"] and "[auto-fix]" in result["text"]
+
+
+def test_saved_issue_drilldown_keeps_ids_and_guidance_without_live_actions(run_cli, checkout, command, tmp_path):
+    _, plan = run_cli(command)
+    issue_id = plan["issue"]
+    saved = [*command[1:3], "--kind", "other", "--artifacts", str(tmp_path)]
+    _, snap = run_cli(["snapshot", *saved])
+    issue = next(row for row in snap["issues"] if row["issue_id"] == issue_id)
+    assert issue["suggestion"] and issue["auto_fix_id"] is None
+    _, page = run_cli(["view", *saved, "issues"])
+    table = page["inline"]["table"]
+    assert f"#{issue_id}" in table and "[auto-fix]" not in table
+    _, export = run_cli(["issue_export", *saved])
+    assert f"#{issue_id} Oversized tool output" in export["text"] and "[auto-fix]" not in export["text"]
+    assert all(not item["auto_fix"] for item in export["index"])
+    report = json.loads(Path(export["path"]).read_text())
+    assert report["issues"][issue_id - 1]["has_predefined_instruction"]
 
 
 def approval(run_cli, command):
@@ -107,6 +133,9 @@ def test_preview_and_single_instruction_only_after_fork(run_cli, checkout, comma
     assert git(tree, "status", "--porcelain") == ""
     code, result = run_cli([*pending, "--fork-id", "new-child"])
     assert code == 0 and result["fork_id"] == "new-child", result
+    assert result["text"].splitlines()[-1] == "Next: " + result["launch_command"]
+    if os.name != "nt":
+        assert shlex.split(result["launch_command"]) == ["cd", "--", str(tree), "&&", "pi", "--session", "new-child"]
     assert "Turn 1 excerpt · fix the tests" in result["text"]
     assert "fix the tests" not in marker.read_text()
     assert json.loads(marker.read_text())["fork_id"] == "new-child"
@@ -146,13 +175,20 @@ def test_host_fork_failure_releases_only_its_own_reservation(run_cli, checkout, 
     assert tree.is_dir()
 
 
-@pytest.mark.parametrize("filename", ["AGENTS.md", "ignored", "untracked"])
-def test_host_fork_failure_preserves_changes(run_cli, checkout, command, filename):
+@pytest.mark.parametrize(("filename", "index_flag"), [
+    ("AGENTS.md", None), ("ignored", None), ("untracked", None),
+    ("AGENTS.md", "--assume-unchanged"), ("AGENTS.md", "--skip-worktree"),
+])
+def test_host_fork_failure_preserves_changes(run_cli, checkout, command, filename, index_flag):
     (checkout / ".git/info/exclude").write_text("ignored\n")
     argv = approval(run_cli, command)
     _, plan = run_cli(argv)
     tree = Path(plan["worktree"])
+    if index_flag:
+        git(tree, "update-index", index_flag, filename)
     (tree / filename).write_text("keep me")
+    if index_flag:
+        assert git(tree, "status", "--porcelain") == ""
     rollback = [*argv, "--discard-unforked", "--fork-token", plan["fork_token"]]
     assert run_cli(rollback) == (0, {"discarded": False})
     assert (tree / filename).read_text() == "keep me"
@@ -274,6 +310,7 @@ def test_dirty_preview_never_issues_or_accepts_approval(run_cli, checkout, comma
     assert "Read-only preview" in preview["text"] and "local changes" in preview["text"]
     assert "For large results" in preview["text"] and "--apply" not in preview["text"]
     assert "token" not in preview and "Uncommitted" not in preview["text"]
+    assert preview["text"].endswith("\n" + preview["instruction"])
     code, error = run_cli(apply)
     assert code == 1 and "local changes" in error["error"]["message"]
     assert not (checkout.parent / ".trajviz-obs").exists()
@@ -328,7 +365,10 @@ def test_expired_approval_and_changed_directory_are_rejected(run_cli, checkout, 
 def test_existing_instruction_is_not_duplicated(run_cli, checkout, command):
     code, preview = run_cli(command)
     assert code == 0
-    line = next(line for line in preview["text"].splitlines() if line.startswith("- "))
+    line = preview["instruction"]
+    (checkout / "AGENTS.md").write_text("  * " + line[2:] + "\n")
+    code, dirty = run_cli([*command, "--issue", str(preview["issue"])])
+    assert code == 0 and "already" in dirty["text"] and "token" not in dirty
     (checkout / "AGENTS.md").write_text(line + "\n")
     git(checkout, "-c", "user.email=qa@example.invalid", "-c", "user.name=Test", "commit", "-am", "instruction")
     code, result = run_cli([*command, "--issue", str(preview["issue"])])
@@ -343,6 +383,8 @@ def test_approval_rejects_history_changes_even_if_the_ranked_issue_is_unchanged(
     if mutation == "edited_attachment":
         rows[3]["message"]["content"].append({"type": "image", "source": {"type": "base64", "data": "YQ=="}})
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        warning = run_cli(command)[1]["preview"]
+        assert "⚠" in warning and "attachments" in warning and "YQ==" not in warning
     argv = approval(run_cli, command)
     if mutation == "new_turn":
         user, reply = rows[3], rows[6]
@@ -415,3 +457,271 @@ def test_untracked_subdirectory_rejected_before_approval(run_cli, checkout, comm
     code, result = run_cli(command)
     assert code == 1 and "project root" in result["error"]["message"]
     assert not (checkout.parent / ".trajviz-obs").exists()
+
+
+def test_resume_commands_quote_the_fork_directory_for_the_host_shell():
+    from trajviz_obs.errors import BridgeError
+    from trajviz_obs.issue_commands import _resume
+
+    path = Path("/work/It's a $(project); #1")
+    for host, flags in [("claude", ["claude", "--resume"]), ("pi", ["pi", "--session"]),
+                        ("opencode", ["opencode", "--session"])]:
+        command = _resume(host, path, "child", powershell=False)
+        assert shlex.split(command) == ["cd", "--", str(path), "&&", *flags, "child"]
+    command = _resume("pi", path, "child", powershell=True)
+    assert "Set-Location -LiteralPath '" in command and "It''s a $(project); #1'" in command
+    assert "-ErrorAction Stop) { pi --session child }" in command
+    with pytest.raises(BridgeError):
+        _resume("opencode", Path("project\nbad"), "child", powershell=False)
+
+
+@pytest.fixture
+def native_fork(run_cli, checkout, command, monkeypatch, tmp_path):
+    """A real detached Git checkout and native Claude fork, without model calls."""
+    parent = tmp_path / "projects" / "source" / f"{command[6]}.jsonl"
+    parent.parent.mkdir(parents=True)
+    rows = [json.loads(line) for line in Path(command[2]).read_text().splitlines()][3:7]
+    rows[0]["message"]["content"][0]["text"] = "Please check the tests.\nShow the first error."
+    previous = None
+    for row in rows:
+        row.update(uuid=str(uuid4()), parentUuid=previous, cwd=str(checkout))
+        previous = row["uuid"]
+    parent.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    command[2], command[4] = str(parent), "claude"
+    code, applied = run_cli(approval(run_cli, command))
+    assert code == 0 and "fork_id" in applied, applied
+    tree, fork = Path(applied["worktree"]), applied["fork_id"]
+    assert applied["text"].splitlines()[-1] == "Next: " + applied["launch_command"]
+    assert f"claude --resume {fork}" in applied["launch_command"] and "/obs auto_fix --retry" in applied["text"]
+    child = parent.parent.parent / project_slug(str(tree.resolve())) / f"{fork}.jsonl"
+    command[2], command[6] = str(child), fork
+    monkeypatch.chdir(tree)
+    return command, tree, child
+
+
+def test_retry_and_finish_are_read_only_and_never_copy_prompt_text_into_reports(
+        run_cli, checkout, native_fork, tmp_path):
+    command, tree, child = native_fork
+    marker = tree.parent / "auto-fix.json"
+    before = child.read_bytes(), marker.read_bytes(), (tree / "CLAUDE.md").read_bytes()
+    assert run_cli([*command, "--retry"]) == (0, {"text": "Please check the tests.\nShow the first error."})
+    assert "pending" in run_cli([*command, "--finish"])[1]["text"]
+    assert before == (child.read_bytes(), marker.read_bytes(), (tree / "CLAUDE.md").read_bytes())
+    assert b"Please check" not in before[1] and str(checkout) not in marker.read_text()
+
+    rows = [json.loads(line) for line in child.read_text().splitlines()]
+    previous = rows[-1]["uuid"]
+    for i, row in enumerate(rows):
+        row.update(uuid=str(uuid4()), parentUuid=previous, timestamp=f"2026-10-22T10:01:0{i}.000Z")
+        previous = row["uuid"]
+    rows[1]["message"]["id"], rows[3]["message"]["id"] = "tool-retry", "answer-retry"
+    rows[1]["message"]["content"][0]["id"] = rows[2]["message"]["content"][0]["tool_use_id"] = "call-retry"
+    rows[2]["message"]["content"][0]["content"] = "ok"
+    with child.open("a") as output:
+        output.writelines(json.dumps(row) + "\n" for row in rows)
+    code, doc = run_cli([*command, "--finish"])
+    assert code == 0 and "Auto-fix improved" in doc["text"], doc
+    assert all(label in doc["text"] for label in ("Flagged steps", "Tool calls", "Tool errors", "Largest output", "Tokens", "Time"))
+    assert "append only this line" in doc["text"] and (tree / "CLAUDE.md").read_text().strip() in doc["text"]
+    assert "/obs auto_fix cleanup " in doc["text"] and "worktree remove" not in doc["text"]
+    assert "Please check" not in doc["text"]
+    _, report = run_cli(["issue_export", "--transcript", str(child), "--artifacts", str(tmp_path)])
+    assert "Please check" not in json.dumps(json.loads(Path(report["path"]).read_text())["auto_fix_comparison"])
+    inherited = next(row for row in report["index"] if row["category"] == "oversized_output")
+    assert inherited["auto_fix"] is False
+    _, view = run_cli(["view", "--transcript", str(child), "--artifacts", str(tmp_path), "issues"])
+    assert f"| #{inherited['id']} |" in view["inline"]["table"]
+    assert git(checkout, "status", "--porcelain") == ""
+
+    (checkout / "CLAUDE.md").write_text("Independent edits\n")
+    assert "append only this line" not in run_cli([*command, "--finish"])[1]["text"]
+    (tree / "CLAUDE.md").unlink()
+    finish = run_cli([*command, "--finish"])[1]["text"]
+    assert "/obs auto_fix cleanup " in finish and "--force" not in finish
+    assert tree.is_dir() and (checkout / "CLAUDE.md").read_text() == "Independent edits\n"
+
+
+def test_retry_and_finish_refuse_ambiguous_or_unverified_forks(run_cli, native_fork):
+    command, tree, child = native_fork
+    for action in ("--retry", "--finish"):
+        for args in [["--current-id", "other"], ["--kind", "other"], ["--host", "pi"],
+                     ["--issue", "1"], ["--apply", "a" * 24], ["--retry", "--finish"]]:
+            assert run_cli([*command, action, *args])[0] in (1, 2)
+    child.write_text(child.read_text().replace("Please check", "Something else"))
+    code, error = run_cli([*command, "--retry"])
+    assert code == 1 and "history" in error["error"]["message"]
+    (tree.parent / "auto-fix.json").write_text("[]")
+    for action in ("--retry", "--finish"):
+        assert run_cli([*command, action])[0] == 1
+
+
+@pytest.mark.parametrize("change", ["ignored", "untracked", "staged", "edited", "committed"])
+def test_finish_preserves_further_work_and_withholds_cleanup(run_cli, native_fork, checkout, change):
+    command, tree, _ = native_fork
+    if change == "ignored":
+        (checkout / ".git/info/exclude").write_text("ignored\n")
+    path = tree / ("CLAUDE.md" if change == "edited" else change)
+    path.write_text("independent edit\n")
+    if change in ("staged", "committed"):
+        git(tree, "add", change)
+    if change == "committed":
+        git(tree, "-c", "user.email=qa@example.invalid", "-c", "user.name=Test", "commit", "-qm", "new work")
+    code, result = run_cli([*command, "--finish"])
+    assert code == 0 and "worktree remove" not in result["text"] and "delete the new" not in result["text"]
+    assert "Cleanup paused" in result["text"] or "Preserve the fork" in result["text"]
+    assert path.read_text() == "independent edit\n" and git(checkout, "status", "--porcelain") == ""
+
+
+def cleanup_preview(run_cli, command, tree):
+    key = tree.parent.name.removeprefix("obs-")
+    review = [*command, "--cleanup", key]
+    current = run_cli([*command, "--cleanup", "current"])[1]["text"]
+    assert f"/obs auto_fix cleanup {key} --confirm " in current and str(tree) in current
+    code, preview = run_cli(review)
+    assert code == 0 and str(tree) in preview["text"], preview
+    line = preview["text"].splitlines()[-1]
+    assert line.startswith(f"/obs auto_fix cleanup {key} --confirm ") and tree.is_dir()
+    return [*review, "--confirm", line.split()[-1]]
+
+
+def test_cleanup_from_native_fork_points_back_to_original_session(run_cli, checkout, native_fork, monkeypatch, tmp_path):
+    command, tree, _ = native_fork
+    key = tree.parent.name.removeprefix("obs-")
+    handoff = run_cli([*command, "--cleanup", "current"])[1]["text"]
+    assert handoff.endswith(f"/obs auto_fix cleanup {key}")
+    assert run_cli([*command, "--cleanup", key])[0] == 1
+    source = next((tmp_path / "projects/source").glob("*.jsonl"))
+    command[2], command[6] = str(source), source.stem
+    monkeypatch.chdir(checkout)
+    confirm = cleanup_preview(run_cli, command, tree)
+    (checkout / "CLAUDE.md").write_text("Independent work\n")
+    assert run_cli(confirm)[0] == 0
+    assert not tree.parent.exists() and (checkout / "CLAUDE.md").read_text() == "Independent work\n"
+    assert not list(tree.parent.parent.glob(".fork-*"))
+    assert run_cli(confirm)[0] == 1
+
+
+@pytest.fixture
+def cleanup_copy(run_cli, checkout, command):
+    argv = approval(run_cli, command)
+    code, pending = run_cli(argv)
+    assert code == 0
+    code, result = run_cli([*argv, "--fork-token", pending["fork_token"], "--fork-id", "cleanup-fork"])
+    assert code == 0
+    return Path(result["worktree"])
+
+
+@pytest.mark.parametrize("host", ["pi", "opencode"])
+def test_cleanup_only_removes_reviewed_worktree_and_requires_fresh_confirmation(
+        run_cli, checkout, command, host, monkeypatch):
+    monkeypatch.setattr("trajviz_obs.issue_commands.time.time", lambda: 1800000000)
+    command[4] = host
+    argv = approval(run_cli, command)
+    _, pending = run_cli(argv)
+    code, result = run_cli([*argv, "--fork-token", pending["fork_token"], "--fork-id", "fork1"])
+    assert code == 0
+    tree = Path(result["worktree"])
+    confirm = cleanup_preview(run_cli, command, tree)
+    for extra in [["--current-id", "other"], ["--host", "claude"], ["--issue", "1"], ["--kind", "other"]]:
+        assert run_cli([*confirm, *extra])[0] == 1
+    assert run_cli([*confirm[:-1], argv[-1]])[0] == 1
+    with monkeypatch.context() as patch:
+        patch.setattr("trajviz_obs.issue_commands.time.time", lambda: int(confirm[-1][:8], 16) + 900)
+        code, error = run_cli(confirm)
+        assert code == 1 and "/obs auto_fix cleanup " in error["error"]["message"]
+    if host == "opencode":
+        git(tree, "-c", f"core.hooksPath={os.devnull}", "restore", "--", "AGENTS.md")
+        assert run_cli(confirm)[0] == 1
+        confirm = cleanup_preview(run_cli, command, tree)
+    assert tree.exists()
+    code, result = run_cli(confirm)
+    assert code == 0 and "Removed the detached worktree" in result["text"], result
+    assert not tree.parent.exists() and str(tree) not in git(checkout, "worktree", "list", "--porcelain")
+    assert git(checkout, "status", "--porcelain") == ""
+    assert "No managed copy" in run_cli([*command, "--cleanup", "current"])[1]["text"]
+    assert run_cli(argv)[0] == 1
+    assert approval(run_cli, command)[-1] != argv[-1]
+
+
+@pytest.mark.parametrize("change", [
+    "edited", "untracked", "staged", "ignored", "committed", "hidden", "locked", "metadata", "missing_git",
+])
+def test_cleanup_rechecks_changes_between_review_and_confirmation(run_cli, checkout, command, cleanup_copy, change):
+    tree = cleanup_copy
+    confirm = cleanup_preview(run_cli, command, tree)
+    path = tree / "AGENTS.md"
+    if change == "locked":
+        git(checkout, "worktree", "lock", str(tree))
+    elif change == "metadata":
+        marker = tree.parent / "auto-fix.json"
+        data = json.loads(marker.read_text())
+        del data["checkout"]["existed"]
+        marker.write_text(json.dumps(data))
+    elif change == "missing_git":
+        (tree / ".git").unlink()
+    else:
+        if change == "ignored":
+            (checkout / ".git/info/exclude").write_text("ignored\n")
+        if change == "hidden":
+            git(tree, "update-index", "--assume-unchanged", "AGENTS.md")
+        path = path if change in ("edited", "hidden") else tree / change
+        path.write_text("Save my changes\n")
+        if change in ("staged", "committed"):
+            git(tree, "add", path.name)
+        if change == "committed":
+            git(tree, "-c", "user.email=qa@example.invalid", "-c", "user.name=Test", "commit", "-qm", "work")
+    before = path.read_bytes()
+    code, error = run_cli(confirm)
+    assert code == 1 and error["error"]["code"] == "auto_fix", error
+    assert tree.exists() and path.read_bytes() == before
+    assert git(checkout, "status", "--porcelain") == ""
+
+
+def test_cleanup_preserves_concurrent_editor_save(run_cli, checkout, command, cleanup_copy, monkeypatch):
+    tree = cleanup_copy
+    confirm = cleanup_preview(run_cli, command, tree)
+    file = tree / "AGENTS.md"
+    reviewed = file.read_bytes()
+    rename = Path.rename
+
+    def save_after_rename(path, target):
+        result = rename(path, target)
+        if path == file:
+            file.write_text("New changes from the editor\n")
+        return result
+
+    monkeypatch.setattr(Path, "rename", save_after_rename)
+    code, result = run_cli(confirm)
+    assert code == 1 and "saved instructions" in result["error"]["message"]
+    assert file.read_text() == "New changes from the editor\n"
+    assert next(tree.parent.glob(".reviewed-*")).read_bytes() == reviewed
+    assert git(checkout, "status", "--porcelain") == ""
+
+
+def test_cleanup_accepts_full_size_source_plus_reviewed_line(run_cli, checkout, command):
+    original = b"x" * (256 * 1024)
+    (checkout / "AGENTS.md").write_bytes(original)
+    git(checkout, "-c", "user.email=qa@example.invalid", "-c", "user.name=Test", "commit", "-am", "long")
+    argv = approval(run_cli, command)
+    _, pending = run_cli(argv)
+    code, result = run_cli([*argv, "--fork-token", pending["fork_token"], "--fork-id", "limit"])
+    assert code == 0
+    tree = Path(result["worktree"])
+    assert (tree / "AGENTS.md").stat().st_size > len(original)
+    assert run_cli(cleanup_preview(run_cli, command, tree))[0] == 0
+    assert (checkout / "AGENTS.md").read_bytes() == original and not tree.exists()
+
+
+def test_multiple_copies_require_an_explicit_selection(run_cli, checkout, command, monkeypatch):
+    trees = []
+    for index in (1, 2):
+        monkeypatch.setattr("trajviz_obs.issue_commands.time.time", lambda i=index: 1800000000 + i)
+        argv = approval(run_cli, command)
+        _, pending = run_cli(argv)
+        _, result = run_cli([*argv, "--fork-token", pending["fork_token"], "--fork-id", f"fork-{index}"])
+        trees.append(Path(result["worktree"]))
+    code, doc = run_cli([*command, "--cleanup", "current"])
+    assert code == 0 and "fork-1" in doc["text"] and "fork-2" in doc["text"]
+    assert doc["text"].count("/obs auto_fix cleanup ") == 2 and "--confirm" not in doc["text"]
+    assert run_cli([*command, "--cleanup", "current", "--confirm", argv[-1]])[0] == 1
+    assert all(tree.exists() for tree in trees)

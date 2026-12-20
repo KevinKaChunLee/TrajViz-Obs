@@ -106,9 +106,6 @@ const tileCells = (tile: Found): number => Math.max(0, ...kids(tile).map(t => te
 /** The cells each KPI row (a row Box under the Box keyed `kpis`) takes: its tiles plus three between each pair. */
 const kpiRowCells = (kpis: unknown): number[] => kids(kpis).map(row => kids(row).reduce((sum, tile, i) => sum + tileCells(tile) + (i > 0 ? 3 : 0), 0))
 
-/** The cells of each Text on the ribbon (the Box keyed `phases`). */
-const ribbonCells = (ribbon: unknown): number[] => kids(ribbon).map(t => textOf(t).length)
-
 /** Visible text below an element, including styled Text spans. */
 const treeText = (node: unknown): string => typeof node === 'string' ? node :
   typeof node === 'object' && node !== null && Array.isArray((node as Found).children)
@@ -132,14 +129,18 @@ test('cards and panes use the health cache efficiency rather than a differently 
   await measured.unmount()
   health = [{ metric: 'Cache Efficiency', status: 'unavailable', label: 'N/A', detail: 'No measured efficiency' }]
   const unknown = await $.ui.mount({ ...pane(100), surface: 'terminal' })
-  expect(await unknown.findAll({ type: 'Text', text: /^unavailable$/ })).toHaveLength(2)
+  expect(await unknown.findAll({ type: 'Text', text: /^—$/ })).toHaveLength(2)
   expect(await unknown.find({ type: 'Text', text: /^95%$/ })).toBeUndefined()
   await unknown.unmount()
   health = [{ metric: 'Cache Efficiency', status: 'unknown', label: '?', detail: '' }]
   const missing = await $.ui.mount({ ...pane(100), surface: 'terminal' })
-  expect(await missing.find({ type: 'Text', text: /^○ Cache efficiency —$/ })).toBeDefined()
+  expect(await missing.find({ type: 'Text', text: /^— Cache efficiency$/ })).toBeDefined()
   expect(await missing.findAll({ type: 'Text', text: /^—$/ })).toHaveLength(2)
   await missing.unmount()
+  health = [{ metric: 'Tool Success', status: 'bad', label: 'bad', detail: '' }]
+  const failed = await $.ui.mount({ ...pane(100), surface: 'terminal' })
+  expect((await failed.find({ type: 'Text', text: '× Tool success Needs attention' }))?.props.color).toBe('error')
+  await failed.unmount()
   health = []
   const fallback = await $.ui.mount({ ...pane(100), surface: 'terminal' })
   expect(await fallback.findAll({ type: 'Text', text: /^Cache read$/ })).toHaveLength(2)
@@ -160,12 +161,35 @@ test('pane metrics keep fixed columns across pane widths and preserve every prim
       expect(widths).toEqual([Math.floor((columns - 2) / 2), Math.floor((columns - 2) / 2)])
       expect(widths.reduce((sum, n) => sum + n, 2)).toBeLessThanOrEqual(columns)
     }
-    expect(rows.flatMap(row => kids(row).map(cell => treeText(kids(cell)[0])))).toEqual(['Steps', 'Tools', 'Tokens', 'Cost', 'Context', 'Cache read', 'Agents', 'Elapsed'])
+    expect(rows.flatMap(row => kids(row).map(cell => treeText(kids(cell)[0])))).toEqual(['Steps', 'Tools', 'Tokens', columns < 72 ? 'Cache' : 'Cache read', 'Context', 'Elapsed', 'Agents', 'Cost'])
     for (const value of ['311', '196', '4.8M', '$1.25', '24%', '95%', '2', '52m02s']) expect(await ui.find({ type: 'Text', text: value })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /7 prompts · 1 compaction · 96% tool success · p95 31s/ })).toBeDefined()
+    if (columns >= 56) {
+      const text = rows.map(treeText).join('\n')
+      for (const note of ['7 prompts', '✓ 96%, 7 failed', '/ 1M · 1 comp', 'p95 31s']) expect(text).toContain(note)
+    }
     expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
     await ui.unmount()
   }
+})
+
+test('the 56-column dock pairs long values and attaches health to the correct metric', async ($, on) => {
+  const snap = { ...SNAPSHOT, health: [...SNAPSHOT.health, { metric: 'Cache Efficiency', status: 'good', label: '94%', detail: '' }] }
+  const usage = { cost: { usd: 1234567.89 } }
+  on('ui.render', { component: 'Pane', requestId: 'widgets-probe' }, ($, e) =>
+    PaneMetrics({ els: $.ui.resolve(e), snap, usage, columns: e.props.bodyColumns }))
+  const ui = await $.ui.mount({ ...pane(56), surface: 'terminal' })
+  const rows = kids(await ui.find({ key: 'pane-metric-rows' }))
+  expect(rows).toHaveLength(4)
+  for (const row of rows) {
+    expect(kids(row)).toHaveLength(2)
+    for (const cell of kids(row)) {
+      expect(kids(cell)[0]?.props?.width).toBe(7)
+      expect(treeText(kids(cell)[1]).length).toBeLessThanOrEqual(19)
+    }
+  }
+  const text = rows.map(treeText).join('\n')
+  for (const signal of ['Tools196 ✓ 96%, 7 failed', 'Cache✓ 94%', 'Context! 71% / 1M · 1 comp', 'Cost$1234567.89']) expect(text).toContain(signal)
+  await ui.unmount()
 })
 
 test('summary and pane show compact elapsed time alongside per-step timing', async ($, on) => {
@@ -198,8 +222,8 @@ test('pane metrics reduce inline rows and wrap large values without inventing co
   usage = { ...USAGE, cost: { usd: 1_234_567_890_123_456 } }
   ui = await $.ui.mount({ ...pane(40), surface: 'terminal' })
   const rows = kids(await ui.find({ key: 'pane-metric-rows' }))
-  expect(rows).toHaveLength(8)
-  for (const row of rows) expect(kids(row)[0]?.props?.['width']).toBe(40)
+  expect(rows).toHaveLength(4)
+  for (const row of rows) expect(kids(row).map(k => k.props?.width)).toEqual([19, 19])
   expect(await ui.find({ type: 'Text', text: '$1234567890123456.00' })).toBeDefined()
   await ui.unmount()
   usage = undefined
@@ -224,7 +248,7 @@ test('pane trends align sparklines with explicit units at narrow and wide widths
     const lines = await Promise.all(['tokens', 'durations', 'context'].map(key => ui.find({ key: `trend:${key}` }).then(treeText)))
     expect(lines[0]).toMatch(/^Tokens\/step +[▁▂▃▄▅▆▇█—]+ +max 70$/)
     expect(lines[1]).toMatch(/^Step time +[▁▂▃▄▅▆▇█—]+ +max 1m05s$/)
-    expect(lines[2]).toMatch(/^Context est\. +[▁▂▃▄▅▆▇█—]+ +max 50%$/)
+    expect(lines[2]).toMatch(/^Context est\. +▁+▄+ +max 50%$/)
     expect(new Set(lines.map(line => line.length)).size).toBe(1)
     for (const line of lines) expect(line.length).toBeLessThanOrEqual(columns)
     expect(await ui.find({ type: 'Text', text: 'Trends · earlier → later' })).toBeDefined()
@@ -277,29 +301,32 @@ test('missing measurements stay unknown while observed zeros remain visible', as
   for (const surface of SURFACES) for (const columns of [32, 80, 120]) {
     const ui = await $.ui.mount({ ...pane(columns), surface })
     expect(await ui.find({ type: 'Text', text: /0 observed failures · 1 unknown outcome/ })).toBeDefined()
-    const health = await ui.find({ type: 'Text', text: /○ Tool Success unavailable/ })
+    const health = await ui.find({ type: 'Text', text: /— Tool success/ })
     expect(health?.props['dimColor']).toBe(true)
     expect(health?.props['color']).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: /Data quality: usage incomplete/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /\/obs view data_quality/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /Token total incomplete/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /fields? (?:unavailable|partial|unknown)/ })).toBeUndefined()
     expect(treeText(await ui.find({ key: 'trend:tokens' }))).not.toMatch(/max 0$/)
     await ui.unmount()
   }
   snap = ZERO_SNAPSHOT
   const ui = await $.ui.mount({ ...pane(80), surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: '0' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /100% ok · 0 failed/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Tool success 100% · 0 failed/ })).toBeDefined()
   expect(await ui.find({ key: 'data-quality' })).toBeUndefined()
-  expect(qualitySummary({ ...ZERO_SNAPSHOT, data_quality: { ...ZERO_SNAPSHOT.data_quality!, capture_complete: false } })).toBe('Data quality: capture incomplete')
+  expect(qualitySummary({ ...ZERO_SNAPSHOT, data_quality: { ...ZERO_SNAPSHOT.data_quality!, capture_complete: false } })).toBe('! Partial data')
   expect(await ui.find({ type: 'Text', text: /fields unavailable|usage incomplete/ })).toBeUndefined()
   expect(treeText(await ui.find({ key: 'trend:tokens' }))).toMatch(/max 0$/)
   await ui.unmount()
 })
 
-test('evidence summaries qualify issue claims and use singular and plural field counts', () => {
-  expect(qualitySummary(PARTIAL_SNAPSHOT)).toBe('Data quality: usage incomplete · 1 unknown tool outcome · 1 field unavailable · 1 field unknown · 1 field partial')
+test('secondary missing fields use one badge, primary gaps name the affected metrics', () => {
+  expect(qualitySummary(ZERO_SNAPSHOT)).toBe('')
+  expect(qualitySummary({ ...ZERO_SNAPSHOT, tokens: { ...ZERO_SNAPSHOT.tokens, reasoning: null } })).toBe('! Partial data')
+  expect(qualitySummary({ ...ZERO_SNAPSHOT, tools: { ...ZERO_SNAPSHOT.tools, failed: null } })).toBe('! Tool outcomes incomplete')
+  expect(qualitySummary(PARTIAL_SNAPSHOT)).toBe('! Token total incomplete · 1 unknown tool outcome')
   const plural = { ...PARTIAL_SNAPSHOT, tools: { ...PARTIAL_SNAPSHOT.tools, unknown: 2 }, data_quality: { ...PARTIAL_SNAPSHOT.data_quality!, fields: { ...PARTIAL_SNAPSHOT.data_quality!.fields, 'tokens.output': { status: 'unavailable' as const }, duration: { status: 'partial' as const }, text: { status: 'unknown' as const } } } }
-  expect(qualitySummary(plural)).toBe('Data quality: usage incomplete · 2 unknown tool outcomes · 2 fields unavailable · 2 fields unknown · 2 fields partial')
+  expect(qualitySummary(plural)).toBe('! Token total incomplete · 2 unknown tool outcomes')
 })
 
 test('stacked charts keep missing component gaps, measured zeros, and actual bucket compositions', () => {
@@ -310,7 +337,7 @@ test('stacked charts keep missing component gaps, measured zeros, and actual buc
   ], 3, 1)
   expect(chart.cells).toBe(encodeCells([
     { cp: 0xb7, fg: DEFAULT_COLOR, bg: DEFAULT_COLOR },
-    { cp: 0x2581, fg: color, bg: DEFAULT_COLOR },
+    { cp: 0x2581, fg: DEFAULT_COLOR, bg: DEFAULT_COLOR },
     { cp: 0xb7, fg: DEFAULT_COLOR, bg: DEFAULT_COLOR },
   ]))
   const bucket = stackedRaster([{ values: [10, 0], fg: color }, { values: [0, 10], fg: 0x445566 }], 1, 1)
@@ -324,7 +351,7 @@ test('the widgets draw on every surface; Rasters only on the terminal', async ($
     const ui = await $.ui.mount({ ...pane(100), surface })
 
     // Health chips take the theme's status colours.
-    expect((await ui.find({ type: 'Text', text: /tool success/ }))?.props['color']).toBe('success')
+    expect((await ui.find({ type: 'Text', text: /Tool success/ }))?.props['color']).toBe('success')
     expect((await ui.find({ type: 'Text', text: /context/ }))?.props['color']).toBe('warning')
 
     // The KPI row: a tile is a dim label over its value (wide layout).
@@ -362,20 +389,29 @@ test('the widgets draw on every surface; Rasters only on the terminal', async ($
 
     // Tool bars: a name, a bar and the counts; errors in the error colour.
     expect(await ui.find({ type: 'Text', text: /^Bash/ })).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: /5 err/ }))?.props['color']).toBe('error')
+    expect((await ui.find({ type: 'Text', text: /× 5 failed/ }))?.props['color']).toBe('error')
     expect(await ui.find({ type: 'Text', text: /^█+/ })).toBeDefined()
 
-    // The phase ribbon names each band.
-    for (const name of ['explore', 'implement', 'verify']) expect(await ui.find({ type: 'Text', text: name })).toBeDefined()
-    // The bands meet with no overlap and no gap: three Texts, 100 cells in all.
-    const bands = ribbonCells(await ui.find({ key: 'phases' }))
-    expect(bands).toEqual([13, 61, 26])
+    // Phase names retain their positions on the timeline, without reversed colors.
+    const ribbon = await ui.find({ key: 'phases' })
+    const line = treeText(ribbon)
+    expect(line.length).toBe(100)
+    expect(line).toMatch(/^explore ─+→ implement ─+→ verify ─+┤$/)
+    expect(line.indexOf('implement')).toBe(13)
+    expect(line.indexOf('verify')).toBe(74)
+    expect(kids(ribbon)[0]?.props?.['backgroundColor']).toBeUndefined()
 
-    // Issues to the limit: title, steps, evidence, dim why.
+    // Issues keep their severity and inset even when the full advice wraps.
     expect(await ui.find({ type: 'Text', text: /Edit loop on hooks\/lib\/state\.ts/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /steps 140, 142, 144/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /Edit: hooks\/lib\/state\.ts/ })).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: /Run the test after each edit/ }))?.props['dimColor']).toBe(true)
+    expect((await ui.find({ key: 'issue-body:0' }))?.props.paddingLeft).toBe(2)
+    const advice = await ui.find({ type: 'Text', text: /^Run the test after each edit/ })
+    expect(advice?.props.wrap).toBe('wrap')
+    expect(advice?.props.dimColor).not.toBe(true)
+    expect(await ui.find({ type: 'Text', text: /^× 2\. claude plugin/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^✓ Tool success/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^! context/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /Compaction at 62%/ })).toBeUndefined()
 
     // Warnings in the warning colour.
@@ -383,8 +419,8 @@ test('the widgets draw on every surface; Rasters only on the terminal', async ($
 
     // A Markdown table to the limit, the rest counted.
     const table = await ui.find({ type: 'Markdown' })
-    expect(table?.text).toContain('| label | steps | tokens |')
-    expect(table?.text).toContain('| main | 262 | 4120000 |')
+    expect(table?.text).toContain('| Agent | Steps | Tokens |')
+    expect(table?.text).toContain('| main | 262 | 4,120,000 |')
     expect(table?.text).not.toContain('Builder check')
     expect(await ui.find({ type: 'Text', text: /1 more/ })).toBeDefined()
 
@@ -425,6 +461,46 @@ test('seriesOf draws the three series the card and the pane share, in order', as
       const glyphs = await ui.findAll({ type: 'Text', text: /^[▁▂▃▄▅▆▇█—]{20,}$/ })
       expect(glyphs).toHaveLength(3)
       expect(glyphs.map(g => g.props['color'])).toEqual(['success', 'warning', 'permission'])
+    }
+    await ui.unmount()
+  }
+})
+
+test('seriesOf scales context by capacity and keeps token peaks visible even for subpixel components', async ($, on) => {
+  const snap = { ...SNAPSHOT, context: { ...SNAPSHOT.context, window: 1000 }, series: { ...SNAPSHOT.series,
+    context: { turns: [1], occupancy: [120], compactions: [] },
+    tokens: { steps: [1], fresh: [10], cache_read: [20000], cache_write: [19], output: [17] },
+  } }
+  on('ui.render', { component: 'Pane', requestId: 'widgets-probe' }, ($, e) => {
+    const els = $.ui.resolve(e)
+    return <els.Box flexDirection="column">{seriesOf({ els, surface: e.surface, snap, columns: 1 })}</els.Box>
+  })
+  const ui = await $.ui.mount({ ...pane(56), surface: 'terminal' })
+  expect((await ui.find({ key: 'context' }))?.props['cells']).toBe(encodeCells([
+    ...[0, 1, 2].map(() => ({ cp: 0x20, fg: DEFAULT_COLOR, bg: DEFAULT_COLOR })),
+    { cp: 0x2584, fg: 0xc64786, bg: DEFAULT_COLOR },
+  ]))
+  for (const text of ['Peak 12% of 1k', 'Peak 20k tokens', 'Channel peaks', '10', '20k', '19', '17']) expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  await ui.unmount()
+  const desktop = await $.ui.mount({ ...pane(56), surface: 'desktop' })
+  expect((await desktop.find({ type: 'Text', text: '▁' }))?.props['color']).toBe('permission')
+  await desktop.unmount()
+})
+
+test('series distinguish a measured zero from missing samples and an unknown context capacity', async ($, on) => {
+  const snap = { ...SNAPSHOT, context: { ...SNAPSHOT.context, window: null }, series: {
+    tokens: { steps: [1], fresh: [10], cache_read: [null], cache_write: [0], output: [0] },
+    durations: { steps: [1], seconds: [0], outliers: [] },
+    context: { turns: [1], occupancy: [500], compactions: [] },
+  } }
+  on('ui.render', { component: 'Pane', requestId: 'widgets-probe' }, ($, e) => {
+    const els = $.ui.resolve(e)
+    return <els.Box flexDirection="column">{seriesOf({ els, surface: e.surface, snap, columns: 20 })}</els.Box>
+  })
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...pane(56), surface })
+    for (const text of ['Peak — tokens', 'Peak 0.0s', 'context tokens · relative', 'Peak 500 tokens']) {
+      expect(await ui.find({ type: 'Text', text })).toBeDefined()
     }
     await ui.unmount()
   }
@@ -479,6 +555,39 @@ test('table selection accounts for separator width and preserves Unicode and mul
   }
 })
 
+test('expanding Agents keeps labels, formatted values and unknown fields consistent', async ($, on) => {
+  on('ui.render', { component: 'Pane', requestId: 'widgets-probe' }, ($, e) => MdTable({
+    els: $.ui.resolve(e), rows: SNAPSHOT.agents,
+    columns: ['label', 'type', 'steps', 'tokens', 'tool_calls', 'errors', 'duration_s', 'cache_pct'],
+    limit: 5, width: e.props.bodyColumns,
+  }))
+  for (const surface of SURFACES) {
+    const dock = await $.ui.mount({ ...pane(56), surface })
+    for (const text of ['1. Agent: main', 'Type: —', 'Tokens: 4,120,000', 'Tool calls: 160', 'Duration: 52m02s', 'Cache: 94%']) {
+      expect(await dock.find({ type: 'Text', text })).toBeDefined()
+    }
+    await dock.unmount()
+    const wide = await $.ui.mount({ ...pane(140), surface })
+    const table = (await wide.find({ type: 'Markdown' }))?.text
+    expect(table).toContain('| Agent | Type | Steps | Tokens | Tool calls | Errors | Duration | Cache |')
+    expect(table).toContain('| main | — | 262 | 4,120,000 | 160 | 6 | 52m02s | 94% |')
+    expect(table).toContain('| Builder check | general-purpose | 49 | 692,330 | 36 | 1 | 6m52s | 91% |')
+    await wide.unmount()
+  }
+})
+
+test('a table must fit the formatted values including thousands separators', async ($, on) => {
+  on('ui.render', { component: 'Pane', requestId: 'widgets-probe' }, ($, e) => MdTable({
+    els: $.ui.resolve(e), rows: [{ tokens: 4120000 }], columns: ['tokens'], limit: 1, width: e.props.bodyColumns,
+  }))
+  const dock = await $.ui.mount({ ...pane(12), surface: 'terminal' })
+  expect(await dock.find({ type: 'Text', text: '1. Tokens: 4,120,000' })).toBeDefined()
+  await dock.unmount()
+  const wide = await $.ui.mount({ ...pane(13), surface: 'terminal' })
+  expect((await wide.find({ type: 'Markdown' }))?.text).toContain('| 4,120,000 |')
+  await wide.unmount()
+})
+
 test('narrow diagnostic records use readable numeric units and preserve every field', async ($, on) => {
   on('ui.render', { component: 'Pane', requestId: 'widgets-probe' }, ($, e) => MdTable({
     els: $.ui.resolve(e), rows: [{ label: 'Builder', steps: 1234, tokens: 4120000, tool_calls: 90, duration_s: 95, cache_pct: 94.5, errors: 0 }],
@@ -512,11 +621,14 @@ test('the KPI tiles and the phase ribbon fit their columns at every breakpoint',
     })
     // Every tile is drawn once, in order.
     expect(kids(kpis).flatMap(row => kids(row).map(tile => textOf(kids(tile)[0] ?? {})))).toEqual(labels)
-    // The ribbon is exactly `columns` wide, each phase one band, in order.
-    const bands = ribbonCells(await ui.find({ key: 'phases' }))
-    expect(bands.length).toBe(3)
-    expect(bands.reduce((a, b) => a + b, 0)).toBe(columns)
-    expect(kids(await ui.find({ key: 'phases' })).map(t => textOf(t).trim())).toEqual(['explore', 'implement', 'verify'])
+    // Use the whole scale when labels fit. Otherwise show a readable sequence.
+    const line = treeText(await ui.find({ key: 'phases' }))
+    expect(line.length).toBeLessThanOrEqual(columns)
+    if (columns === 72) expect(line).toBe('explore → implement → verify')
+    else {
+      expect(line.length).toBe(columns)
+      expect(line).toMatch(/^explore ─*→ implement ─+→ verify ─+┤$/)
+    }
     await ui.unmount()
   }
 })
@@ -533,14 +645,23 @@ test('the phase ribbon leaves blank cells where no phase is, and never exceeds i
   })
   const ui = await $.ui.mount({ ...pane(50), surface: 'desktop' })
   const ribbon = await ui.find({ key: 'phases' })
-  // A spacer before `plan` (steps 1-9), one between the phases (41-59), 50 cells in all.
-  expect(ribbonCells(ribbon)).toEqual([5, 15, 10, 20])
-  const texts = kids(ribbon)
-  expect(textOf(texts[0] ?? {})).toBe('     ')
-  expect(texts[0]?.props?.['backgroundColor']).toBeUndefined()
-  expect(textOf(texts[1] ?? {}).trim()).toBe('plan')
-  expect(texts[1]?.props?.['backgroundColor']).toBeDefined()
-  expect(textOf(texts[3] ?? {}).trim()).toBe('build')
+  const line = treeText(ribbon)
+  expect(line.length).toBe(50)
+  expect(line.indexOf('plan')).toBe(5)
+  expect(line.indexOf('build')).toBe(30)
+  expect(line.slice(21, 30)).toBe(' '.repeat(9))
+  await ui.unmount()
+})
+
+test('the compact phase line leaves names legible at 56 columns, including wide glyphs', async ($, on) => {
+  const phases = [{ name: 'verify', start: 50, end: 99 }, { name: '分析', start: 0, end: 49 }]
+  on('ui.render', { component: 'Pane', requestId: 'widgets-probe' }, ($, e) => PhaseRibbon({
+    els: $.ui.resolve(e), phases, total: 100, columns: e.props.bodyColumns, compact: true,
+  }))
+  const ui = await $.ui.mount({ ...pane(56), surface: 'terminal' })
+  // The plot gets 49 columns after its label. The first phase gets 24 cells,
+  // four for its name, three for the separator and seventeen for the line.
+  expect(treeText(await ui.find({ key: 'phases' }))).toBe('Phases 分析 ' + '─'.repeat(17) + '→ verify')
   await ui.unmount()
 })
 
@@ -558,7 +679,9 @@ test('more phases than cells and more than 256 agents stay inside native render 
   })
   for (const columns of [1, 5, 80, 512]) {
     const ui = await $.ui.mount({ ...pane(columns), surface: 'terminal' })
-    expect(ribbonCells(await ui.find({ key: 'phases' })).reduce((a, b) => a + b, 0)).toBe(columns)
+    const line = treeText(await ui.find({ key: 'phases' }))
+    expect(line.length).toBeLessThanOrEqual(columns)
+    if (columns >= 80) expect(line).toMatch(/^… → .* → phase 599$/)
     const raster = await ui.find({ key: 'swimlane' })
     expect(raster?.props['rows']).toBe(256)
     expect(raster?.props['columns']).toBeLessThanOrEqual(columns)

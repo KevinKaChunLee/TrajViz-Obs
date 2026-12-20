@@ -48,9 +48,12 @@ def test_current_apply_uses_captured_input_and_original_provenance(feature, chan
     assert result["source"]["path"] == str(source)
     if feature == "analyze":
         assert result["reply"] == REPLIES[feature]
+        assert result["thread_text"] == plan["thread_text"] and "Turn 1" in result["thread_text"]
     elif feature == "fixes":
         assert result["issues"][0]["judgment"]["fix"] == "check x" and result["errors"] == []
     else:
+        assert "\n\nPreloaded for /obs dashboard" in result["text"]
+        assert result["labels_command"] in result["text"]
         sidecar = json.loads(Path(result["path"]).read_text())
         assert sidecar["trajectory_file"] == str(source)
         assert result["summary"]["classified"] == 2 and result["errors"] == []
@@ -180,6 +183,27 @@ def test_env_analysis_does_not_overwrite_history_changed_during_provider_latency
     assert caught.value.code == "stale_prompts" and json.loads(history.read_text())["history"] == concurrent
 
 
+def test_failed_env_reset_preserves_history(fixture_run, fixture_session, tmp_path, monkeypatch, no_llm_env):
+    from agent_trajviz.insight import assistant
+
+    monkeypatch.chdir(tmp_path)
+    for key, value in (("BASE_URL", "http://127.0.0.1:9"), ("API_KEY", "synthetic"), ("MODEL", "test")):
+        monkeypatch.setenv(f"ANALYZE_{key}", value)
+    history = tmp_path / "analyze.json"
+    old = json.dumps({"history": [{"role": "user", "content": "Original exchange"}]})
+    history.write_text(old)
+
+    def fail(*_args):
+        raise OSError("delivery failure")
+
+    monkeypatch.setattr(assistant, "complete_chat", fail)
+    with pytest.raises(BridgeError, match="saved thread is unchanged"):
+        llm_cmd.direct(fixture_run, "analyze", transcript_path=str(fixture_session), question="Why?", fresh=True,
+                       history_path=history, limit=1, language=None, max_steps=1, assistant_only=False,
+                       out_path=tmp_path / "unused.json")
+    assert history.read_text() == old
+
+
 def test_label_replay_cannot_replace_the_replies_input_file(fixture_session, tmp_path, run_cli):
     base = ["--transcript", str(fixture_session), "--artifacts", str(tmp_path / "artifacts"),
             "--feature", "label", "--max-steps", "1"]
@@ -254,3 +278,100 @@ def test_history_lock_cannot_alias_the_input_session(fixture_session, tmp_path, 
     code, result = run_cli(["llm-apply", "--feature", "analyze", "--transcript", str(fixture_session),
                             "--artifacts", str(tmp_path), "--replies", _reply_file(plan, "analyze", tmp_path)])
     assert code == 1 and result["error"]["code"] == "bad_output"
+
+
+def test_analysis_thread_modes_only_replace_history_after_success(fixture_session, tmp_path, run_cli):
+    history = tmp_path / "analyze.json"
+    old = json.dumps({"history": [{"role": "user", "content": "unrelated sentinel"}]})
+    history.write_text(old)
+    base = ["--transcript", str(fixture_session), "--artifacts", str(tmp_path),
+            "--feature", "analyze", "--question", "Inspect"]
+
+    def plan(flag):
+        code, result = run_cli(["llm-prompt", *base, flag])
+        assert code == 0 and "unrelated sentinel" not in json.dumps(result["prompts"])
+        return result
+
+    once = plan("--once")
+    fresh = plan("--new")
+    assert once["hash"] != fresh["hash"]
+    code, result = run_cli(["llm-apply", *base, "--once", "--replies", _reply_file(once, "analyze", tmp_path)])
+    assert code == 0 and result["history_path"] is None and history.read_text() == old
+    apply = ["llm-apply", *base, "--new", "--replies", _reply_file(fresh, "analyze", tmp_path)]
+    history.write_text(old.replace("unrelated", "updated"))
+    code, stale = run_cli(apply)
+    assert code == 1 and stale["error"]["code"] == "stale_prompts"
+    history.write_text(old)
+    code, result = run_cli(apply)
+    assert code == 0 and "sentinel" not in history.read_text()
+    assert json.loads(history.read_text())["history"][-1]["content"] == REPLIES["analyze"]
+
+
+@pytest.mark.parametrize("flag", ["--new", "--reset", ""])
+@pytest.mark.parametrize("reply", [{"text": "   "}, {"error": "cancelled"}])
+def test_failed_analysis_does_not_add_a_turn_or_replace_a_thread(fixture_session, tmp_path, run_cli, flag, reply):
+    history = tmp_path / "analyze.json"
+    original = json.dumps({"history": [{"role": "user", "content": "Previous question"},
+                                       {"role": "assistant", "content": "Previous reply"}]})
+    history.write_text(original)
+    base = ["--transcript", str(fixture_session), "--artifacts", str(tmp_path),
+            "--feature", "analyze", "--question", "Inspect"]
+    if flag:
+        base.append(flag)
+    code, plan = run_cli(["llm-prompt", *base])
+    assert code == 0
+    assert plan["thread"]["turn"] == (1 if flag else 2)
+    assert ("Previous reply" in json.dumps(plan["prompts"])) is (not flag)
+    response = tmp_path / "reply.json"
+    response.write_text(json.dumps({"hash": plan["hash"], "replies": [{"index": 0, **reply}]}))
+    code, result = run_cli(["llm-apply", *base, "--replies", str(response)])
+    assert code == 0 and result["error"] and "No turn saved" in result["thread_text"]
+    assert result["history_path"] is None and history.read_text() == original
+
+
+def test_long_analysis_threads_count_all_turns_and_protect_unsent_history(fixture_session, tmp_path, run_cli):
+    history = tmp_path / "analyze.json"
+    rows = [{"role": role, "content": f"prior {i} {role}"}
+            for i in range(12) for role in ("user", "assistant")]
+    history.write_text(json.dumps({"history": rows}))
+    base = ["--transcript", str(fixture_session), "--artifacts", str(tmp_path),
+            "--feature", "analyze", "--question", "Follow up"]
+    _, plan = run_cli(["llm-prompt", *base])
+    assert plan["thread"] == {"mode": "continue", "turn": 13, "prior_turns": 12}
+    assert "Turn 13" in plan["thread_text"]
+    prompt = plan["prompts"][0]["prompt"]
+    assert "prior 0 user" not in prompt and "prior 11 assistant" in prompt
+    rows[0]["content"] = "Concurrent change outside the provider context"
+    history.write_text(json.dumps({"history": rows}))
+    code, result = run_cli(["llm-apply", *base, "--replies", _reply_file(plan, "analyze", tmp_path)])
+    assert code == 1 and result["error"]["code"] == "stale_prompts"
+    assert json.loads(history.read_text())["history"] == rows
+
+
+def test_custom_label_hint_quotes_paths_and_opens_phase_summary(fixture_session, tmp_path, run_cli, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    base = ["--transcript", str(fixture_session), "--artifacts", str(tmp_path),
+            "--feature", "label", "--out", "user's custom 中文 labels.json", "--max-steps", "1"]
+    _, plan = run_cli(["llm-prompt", *base])
+    code, result = run_cli(["llm-apply", *base, "--replies", _reply_file(plan, "label", tmp_path)])
+    assert code == 0 and "Preloaded" not in result["text"]
+    assert result["labels_command"].startswith("/obs labels ") and result["labels_command"] in result["text"]
+    path = json.loads(result["labels_command"].removeprefix("/obs labels "))
+    assert Path(path).is_absolute() and result["path"] == path
+    code, summary = run_cli(["labels", "--sidecar", path, "--artifacts", str(tmp_path)])
+    assert code == 0 and summary["summary"]["classified"] == 1
+    assert "\n\nLabel views written" in summary["text"]
+
+
+def test_ambiguous_reply_cannot_erase_saved_thread(fixture_session, tmp_path, run_cli):
+    history = tmp_path / "analyze.json"
+    original = json.dumps({"history": [{"role": "user", "content": "Original question"}]})
+    history.write_text(original)
+    base = ["--transcript", str(fixture_session), "--artifacts", str(tmp_path), "--feature", "analyze", "--reset"]
+    _, plan = run_cli(["llm-prompt", *base])
+    response = tmp_path / "replies.json"
+    response.write_text(json.dumps({"hash": plan["hash"], "replies": [
+        {"index": 0, "error": "cancelled", "text": "private partial answer"}]}))
+    code, doc = run_cli(["llm-apply", *base, "--replies", str(response)])
+    assert code == 1 and doc["error"]["code"] == "bad_replies" and "private" not in json.dumps(doc)
+    assert history.read_text() == original

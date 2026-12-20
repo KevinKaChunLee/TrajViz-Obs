@@ -69,6 +69,13 @@ export type Tools = {
 export type HealthRow = { metric: string; status: string; label: string; detail: string }
 
 export type Issue = {
+  /** Dashboard/export number. Null means there is no exact match. */
+  issue_id?: number | null
+  /** Detector category from the bridge, without paths or input excerpts. */
+  category?: string
+  /** Matched dashboard issue id, only when the issue has a safe automatic suggestion. */
+  auto_fix_id?: number | null
+  suggestion?: string
   kind: string
   title: string
   detail: string
@@ -125,7 +132,7 @@ export type Swimlane = {
   lanes: { id: string; label: string; segments: (Segment & { tokens?: number | null; tool_calls?: number })[] }[]
 }
 
-/** Each list top 8 (hotspots top 5); rows are TrajViz's own, drawn as given. */
+/** Top 8 per pattern, top 5 per hotspot. Cost ranks use native message prices when available. */
 export type Patterns = {
   tool_sequences: Record<string, unknown>[]
   failure_patterns: Record<string, unknown>[]
@@ -142,6 +149,8 @@ export type Patterns = {
 
 export type TimelineRow = {
   step: number
+  /** Main-agent prompt ordinal. Null before the first prompt. */
+  turn?: number | null
   role: string
   category: string
   agent: string
@@ -225,6 +234,8 @@ export type Snapshot = {
   patterns: Patterns
   /** The last 60 steps. */
   timeline: TimelineRow[]
+  /** A bounded selection of earlier failures and steps cited by the snapshot. */
+  timeline_history?: { steps: TimelineRow[]; omitted_errors: number }
   /** The `diagnostics` view as is. */
   diagnostics: Record<string, unknown>
   files: Files
@@ -243,17 +254,27 @@ export type EmptySnapshot = {
   transcript: Partial<TranscriptInfo> & { path: string }
 }
 
+/** A saved source belongs to the pane alone. The live snapshot stays available to the agent. */
+export type SavedPane = {
+  path: string
+  label: string
+  captureSessionId?: string
+  snap: Snapshot | EmptySnapshot
+}
+
 export type SessionState = {
   /** The immutable Python environment selected by this Claude session. */
   environment?: { revision?: number; pythonOption?: string; sourceCwd?: string; python: string; trajviz: string | null; extras: string[]; source: string; createdAt: number }
   transcriptPath: string | null
   sessionId: string | null
+  /** Legacy global pin, cleared on the first reload after an upgrade. */
   selected: { path: string; id: string; label: string; captureSessionId?: string } | null
 }
 
 export type Flags = {
   watch: boolean
   statusline: boolean
+  statuslineOptOut?: boolean
   isInteractive: boolean
   envReady: boolean
 }
@@ -269,6 +290,8 @@ export type RefreshState = {
   lastSize: number
   lastMtimeMs: number
   busy: boolean
+  /** Short, allowlisted progress text for the current refresh only. */
+  phase?: string
   /** When `busy` was claimed (the host's clock, ms since the epoch); 0 while clear. A claim older than the longest run is stale and reclaimed. */
   busySince: number
 }
@@ -285,6 +308,7 @@ declare module 'claude-code' {
       session: ObsSessionState
       flags: Flags
       dashboards: Dashboards
+      savedPane: SavedPane | null
       paneTab: number
       refresh: RefreshState
     }

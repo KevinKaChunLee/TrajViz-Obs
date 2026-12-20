@@ -59,6 +59,28 @@ class BootstrapTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_stages_are_flushed_before_each_operation_and_not_on_reuse(self):
+        from io import StringIO
+
+        stderr = StringIO()
+        phases = []
+
+        def record(argv, **kwargs):
+            phases.append(stderr.getvalue().strip().splitlines()[-1])
+            if "--version" not in argv and "-c" in argv and kwargs.get("capture"):
+                return "0.7.1"
+            if "venv" in argv:
+                python = Path(argv[-1]) / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+                python.parent.mkdir()
+                python.write_text("0.7.1", encoding="utf-8")
+
+        with patch.object(sys, "stderr", stderr), patch.object(b, "run_command", side_effect=record):
+            b.setup(request(self.cache))
+            self.assertEqual(phases, ["obs-phase: create", "obs-phase: install", "obs-phase: verify"])
+            before = stderr.getvalue()
+            b.setup(request(self.cache), probe=fake_probe)
+            self.assertEqual(stderr.getvalue(), before)
+
     def test_adapter_and_installer_defaults_match_the_bridge_dependency(self):
         bridge = Path(b.__file__).parent
         dependency, = tomllib.loads((bridge / "pyproject.toml").read_text())["project"]["dependencies"]

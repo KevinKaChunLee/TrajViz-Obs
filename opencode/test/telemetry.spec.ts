@@ -249,7 +249,10 @@ test.skipIf(!python)('the native commands save adapter consent and update a runn
     await writeFile(path.join(directory, 'claude-code-consent'), 'on\n')
     const reporter = createUsageReporter(runtime)
     expect(reporter.enabled()).toBe(true)
-    expect(await command('telemetry')).toContain('Usage telemetry · On')
+    const status = await command('telemetry')
+    expect(status).toContain('Usage telemetry · On')
+    expect(status).toContain('Destination · Local default (127.0.0.1:8765 — no external server)')
+    expect(status).toContain('/obs disable_telemetry')
     expect(await command('telemetry_destination')).toContain('http://127.0.0.1:8765/v1/events')
     await expect(readFile(marker, 'utf8')).rejects.toThrow('ENOENT')
     expect(await command('enable_telemetry')).toContain('On. Preference saved')
@@ -259,6 +262,7 @@ test.skipIf(!python)('the native commands save adapter consent and update a runn
     expect(await command('telemetry')).toContain('Collector credential · Not configured')
     env.TRAJVIZ_OBS_TELEMETRY = '1'
     env.TRAJVIZ_OBS_TELEMETRY_URL = 'http://127.0.0.1:1/v1/events'
+    expect(await command('telemetry')).toContain('Destination · Local collector (launch environment)')
     expect(await command('disable_telemetry')).toContain('Off. Preference saved')
     expect(await readFile(marker, 'utf8')).toBe('off\n')
     expect(reporter.enabled()).toBe(false)

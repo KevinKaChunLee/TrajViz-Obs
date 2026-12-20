@@ -1,55 +1,114 @@
 import { Command, ComposerPill, MenuItem, Panel, Plugin, Store, Style, createKeyed, type SessionRef, type PanelProps } from '@opencode/plugin/gui'
 import { Schema } from 'effect'
 import { ErrorBoundary, For, Show, createEffect, createRoot, createSignal, getOwner, onCleanup, onMount, runWithOwner } from 'solid-js'
-import { DesktopDiagnostics } from './gui-diagnostics.js'
+import { CANCELLED, statusLineLabel } from './shared/display.js'
+import { claim, scrollKey, shortcut, tabTarget } from './gui-keys.js'
+import { CommandBar, paneTab } from './gui-command.js'
+import { DesktopResult, resultStyles } from './gui-result.js'
+import { chartStyles } from './gui-charts.js'
+import { DesktopDiagnostics, FixReview, diagnosticsStyles } from './gui-diagnostics.js'
 import { captureSession } from './collect.js'
 import { GuiController, type GuiOrigin } from './gui-controller.js'
 import { Obs } from './rpc.js'
 import { parseArgs } from './shared/args.js'
 import { validateArguments } from './command-args.js'
+import { canCheckForUpdates } from './shared/update-notice.js'
 import { usageFeature } from './usage-features.js'
-import { errorMessage as errorText, resultNavigation, localTime, watchLabel, type PageRequest, safeText, TABS, statusText } from './tui-model.js'
-import { resultFragments } from './presentation.js'
+import { ASK_ISSUE, COMPACT_TABS, fixCopyAction, modelCopyAction, privateRetry, errorMessage as errorText, resultNavigation, localTime, watchLabel, type PageRequest, safeText, TABS, statusEnabled, statusLine } from './tui-model.js'
+import { elapsedLabel } from './activity.js'
 
 const PANEL = 'main'
 const declaration = Plugin.define({ stores: {
   settings: Store.global(Schema.Struct({ watch: Schema.NullOr(Schema.Boolean), statusline: Schema.NullOr(Schema.Boolean) }), { watch: null, statusline: null }),
-  updateNotices: Store.global(Schema.Struct({ values: Schema.Record(Schema.String, Schema.Struct({ checkedAt: Schema.Number, shown: Schema.optionalKey(Schema.String) })) }), { values: {} }),
+  updateNotices: Store.global(Schema.Struct({ values: Schema.Record(Schema.String, Schema.Struct({ checkedAt: Schema.Number, shown: Schema.optionalKey(Schema.String), shownAt: Schema.optionalKey(Schema.Number) })) }), { values: {} }),
 } })
 type GuiContext = Parameters<Plugin.Setup<typeof declaration>>[0]
 const css = `
-.obs-ui{--obs-danger:color-mix(in srgb,var(--v2-state-fg-danger,var(--text-diff-delete-base,var(--text-on-critical-base,var(--icon-critical-base,light-dark(#b82d35,#f17471))))) 70%,var(--text-strong));--obs-success:color-mix(in srgb,var(--v2-state-fg-success,var(--text-diff-add-base,var(--text-on-success-base,var(--icon-success-base,light-dark(#198b43,#6bd586))))) 55%,var(--text-strong));--obs-warning:color-mix(in srgb,var(--v2-state-fg-warning,var(--icon-warning-base,light-dark(#cb9f34,#f2cf76))) 45%,var(--text-strong));--obs-agent:color-mix(in srgb,var(--icon-agent-plan-base) 85%,var(--text-strong));--obs-info:color-mix(in srgb,var(--text-interactive-base) 90%,var(--text-strong));--obs-neutral:color-mix(in srgb,var(--text-base) 85%,var(--text-strong));font:inherit;font-size:13px;line-height:1.5;color:inherit;min-width:0;box-sizing:border-box}
+.obs-ui{--obs-danger:color-mix(in srgb,var(--v2-state-fg-danger,var(--text-diff-delete-base,var(--text-on-critical-base,var(--icon-critical-base,light-dark(#b82d35,#f17471))))) 70%,var(--text-strong));--obs-success:color-mix(in srgb,var(--v2-state-fg-success,var(--text-diff-add-base,var(--text-on-success-base,var(--icon-success-base,light-dark(#198b43,#6bd586))))) 55%,var(--text-strong));--obs-warning:light-dark(#995000,#ffc363);--obs-agent:color-mix(in srgb,var(--icon-agent-plan-base) 85%,var(--text-strong));--obs-info:color-mix(in srgb,var(--text-interactive-base) 90%,var(--text-strong));--obs-neutral:color-mix(in srgb,var(--text-base) 85%,var(--text-strong));font:inherit;font-size:13px;line-height:1.5;color:inherit;min-width:0;box-sizing:border-box}
 .obs-ui *{box-sizing:border-box}.obs-ui button,.obs-ui input{font:inherit;color:inherit}
-.obs-pane{height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden}
-.obs-header{padding:14px 16px 10px;flex-shrink:0;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent)}
-.obs-header>.obs-muted{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}.obs-heading{font-size:15px;font-weight:600;margin:0;overflow-wrap:anywhere}.obs-muted{color:var(--obs-neutral)}.obs-small{font-size:12px}
-.obs-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.obs-actions{margin-top:10px}.obs-button{appearance:none;border:1px solid color-mix(in srgb,currentColor 20%,transparent);border-radius:6px;padding:5px 9px;background:transparent;cursor:pointer;min-height:30px;white-space:normal;text-align:center}
-.obs-button:hover{background:color-mix(in srgb,currentColor 7%,transparent)}.obs-button:focus-visible,.obs-input:focus-visible,.obs-scroll:focus-visible{outline:2px solid var(--border-interactive-focus,var(--text-interactive-base));outline-offset:2px}
-.obs-button:disabled{opacity:.4;cursor:default}.obs-tabs{display:flex;gap:5px;flex-wrap:wrap;margin-top:12px}.obs-tab[aria-selected=true]{color:var(--obs-info);font-weight:600;background:color-mix(in srgb,currentColor 10%,transparent);border-color:currentColor}
+.obs-pane{container:obs-pane / inline-size;height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.obs-header{padding:6px 10px 0;flex:none;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent)}
+.obs-source{display:flex;gap:8px;align-items:center;white-space:nowrap}
+.obs-source>span{overflow:hidden;text-overflow:ellipsis;flex:1}
+.obs-source time{font-variant-numeric:tabular-nums}
+.obs-muted{color:var(--obs-neutral)}.obs-small{font-size:12px}
+.obs-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.obs-button{appearance:none;border:1px solid color-mix(in srgb,currentColor 20%,transparent);border-radius:6px;padding:5px 9px;background:transparent;cursor:pointer;min-height:30px;white-space:normal;text-align:center}
+.obs-button:hover{background:color-mix(in srgb,currentColor 7%,transparent)}
+.obs-button:focus-visible,.obs-input:focus-visible,.obs-scroll:focus-visible{outline:2px solid var(--border-interactive-focus,var(--text-interactive-base));outline-offset:1px}
+.obs-button:disabled{opacity:.5;cursor:default}.obs-step{max-width:100%;overflow-wrap:anywhere;text-align:left}
+.obs-actions,.obs-tabs{display:flex;align-items:center;gap:3px;margin-top:4px}
+.obs-header .obs-button{position:relative;min-width:28px;font-size:12px;white-space:nowrap;min-height:28px;border:0;padding:3px 6px;display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.obs-header [data-hint]:hover::after,.obs-actions [data-hint]:focus-visible::after{content:attr(data-hint);position:absolute;top:calc(100% + 4px);left:0;z-index:3;pointer-events:none;background:light-dark(#242730,#f1f2f4);color:light-dark(white,#181a21);font:12px/1.5 system-ui;padding:4px 8px;border-radius:5px;box-shadow:0 2px 6px #0002}
+.obs-header [data-hint]:nth-last-child(-n+3)::after{left:auto;right:0}
+.obs-header .obs-tab[data-hint]:hover::after{top:auto;bottom:calc(100% + 3px)}
+.obs-actions .obs-button[aria-pressed=true]{background:color-mix(in srgb,currentColor 8%,transparent)}
+.obs-new{font-size:11px;color:var(--obs-info)}
+@container obs-pane (min-width:507px){.obs-new{display:none}}
+.obs-actions .obs-button[data-unread=true]::before{content:'';position:absolute;right:1px;top:0;width:7px;height:7px;border-radius:50%;background:var(--obs-info)}
+.obs-actions .obs-spacer{flex:1}
+.obs-actions svg{flex:none}
+.obs-header .obs-tabs{gap:0;justify-content:space-between}
+.obs-header .obs-tab{border-radius:4px 4px 0 0;border-bottom:2px solid transparent;flex:auto;padding:4px 3px}
+.obs-tab[aria-selected=true]{color:var(--obs-info);font-weight:600;background:color-mix(in srgb,currentColor 7%,transparent);border-bottom-color:currentColor}
+.obs-header kbd{font:11px/1.3 ui-monospace,monospace;text-transform:uppercase;color:var(--obs-neutral);padding:0 3px;border:1px solid color-mix(in srgb,currentColor 20%,transparent);border-radius:4px}
+.obs-header .obs-back{color:var(--obs-info);padding:0;min-height:20px}
+@container obs-pane (max-width:669px){.obs-actions kbd,.obs-tabs kbd{display:none}}
+@container obs-pane (max-width:535px){.obs-actions .obs-secondary{display:none}}
+@container obs-pane (max-width:389px){
+  .obs-header{padding-inline:6px}
+  .obs-actions .obs-primary,.obs-tabs .obs-tab span{display:none}
+  .obs-tabs .obs-tab::before{content:attr(data-short)}
+  .obs-source time{display:none}
+}
 .obs-scroll{container:obs-content / inline-size;overflow:auto;min-height:0;flex:1;padding:16px;overscroll-behavior:contain;overflow-wrap:anywhere}
-.obs-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:14px}.obs-card{padding:7px 10px;border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:8px;min-width:0}.obs-value{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.obs-tone-neutral{color:var(--obs-neutral)}.obs-tone-info{color:var(--obs-info)}.obs-tone-success{color:var(--obs-success)}.obs-tone-warning{color:var(--obs-warning)}.obs-tone-danger{color:var(--obs-danger)}.obs-tone-agent{color:var(--obs-agent)}.obs-key,.obs-emphasis{font-weight:600}.obs-label{font-weight:500;color:var(--obs-neutral)}.obs-chips{display:flex;flex-wrap:wrap;gap:7px}.obs-chip{border:1px solid color-mix(in srgb,currentColor 28%,transparent);border-radius:6px;padding:4px 7px;background:color-mix(in srgb,currentColor 5%,transparent);font-size:12px}.obs-chip-status{font-weight:600}.obs-agent-name{font-weight:600}.obs-button[aria-pressed=true]{color:var(--obs-info);border-color:var(--obs-info)}
+.obs-tone-neutral{color:var(--obs-neutral)}.obs-tone-info{color:var(--obs-info)}.obs-tone-success{color:var(--obs-success)}.obs-tone-warning{color:var(--obs-warning)}.obs-tone-danger{color:var(--obs-danger)}.obs-tone-agent{color:var(--obs-agent)}.obs-key,.obs-emphasis{font-weight:600}.obs-label{font-weight:500;color:var(--obs-neutral)}.obs-agent-name{font-weight:600}.obs-button[aria-pressed=true]{color:var(--obs-info);border-color:var(--obs-info)}
 .obs-section{margin:0 0 20px}.obs-section h3{font-size:13px;font-weight:600;margin:0 0 7px;text-transform:none}.obs-line{margin:0 0 6px;white-space:pre-wrap;overflow-wrap:anywhere}.obs-verdict{padding:10px 12px;border-inline-start:3px solid currentColor;border-radius:5px;background:color-mix(in srgb,currentColor 7%,transparent);margin-bottom:14px}
 .obs-verdict h3{margin:0 0 3px}.obs-verdict p{margin:0;color:var(--text-strong)}
-.obs-quality{font-size:12px;margin:0 0 14px}
-.obs-section.obs-health{margin-bottom:12px}.obs-issues .obs-button{margin-top:3px;font-size:12px}
+.obs-diff{padding:8px 12px;font:12px/1.5 ui-monospace,monospace;border-inline-start:3px solid currentColor;background:color-mix(in srgb,currentColor 8%,transparent)}
+.obs-quality{font-size:12px;margin:0 0 10px;padding:2px 8px;border:1px solid currentColor;border-radius:6px;width:fit-content;max-width:100%;box-sizing:border-box}
+.obs-issues details{padding:6px 0;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent)}.obs-issues summary{cursor:pointer}.obs-issues summary:focus-visible{outline:2px solid var(--obs-info)}.obs-issues .obs-row{gap:5px}.obs-issues .obs-evidence{font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}.obs-issues .obs-button{margin:2px 0 4px;font-size:12px;padding:3px 7px;min-height:24px}
 .obs-charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:12px;margin-bottom:18px}.obs-charts>.obs-chart:last-child:nth-child(odd){grid-column:1/-1}.obs-chart{border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:8px;padding:10px;min-width:0}.obs-chart h4{font-size:13px;font-weight:600;color:var(--obs-info);margin:0 0 6px}.obs-chart-plot{min-width:0;width:100%}.obs-chart svg{display:block;fill:var(--obs-neutral);font-size:10px;overflow:visible}.obs-chart-grid{stroke:color-mix(in srgb,currentColor 15%,transparent);stroke-width:1}.obs-chart-legend{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:11px;margin-top:5px}.obs-chart-legend>span{display:inline-flex;align-items:center;gap:4px}.obs-chart-swatch{width:9px;height:9px;border-radius:2px;display:inline-block;flex-shrink:0}.obs-chart-caption{font-size:11px;color:var(--obs-neutral);margin:7px 0 0}.obs-chart-caption summary{cursor:pointer;width:fit-content}.obs-chart-caption summary:hover{text-decoration:underline}.obs-chart-caption p{margin:5px 0 0}.obs-chart-empty{font-size:12px;color:var(--obs-neutral);padding:20px 0}
 .obs-footer{padding:9px 16px;border-top:1px solid color-mix(in srgb,currentColor 14%,transparent);flex-shrink:0;overflow-wrap:anywhere}.obs-error{padding:12px;color:var(--obs-danger);border:1px solid color-mix(in srgb,var(--obs-danger) 60%,transparent);border-radius:6px;margin-bottom:12px}
-.obs-result{width:100%;max-height:min(82vh,100vh - 120px);display:flex;flex-direction:column;min-height:0}.obs-result .obs-scroll{flex:auto}.obs-result pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
-.obs-input{border:1px solid color-mix(in srgb,currentColor 25%,transparent);background:transparent;border-radius:6px;padding:6px 9px;min-width:0;flex:1;width:100%}.obs-command{display:flex;gap:8px;margin-top:10px}.obs-path{font-family:ui-monospace,monospace;font-size:11px;overflow-wrap:anywhere}.obs-pending{margin-bottom:12px;white-space:pre-wrap}.obs-expanded{height:min(82vh,100vh - 120px);width:100%}.obs-result-actions{padding:12px 0;border-top:1px solid color-mix(in srgb,currentColor 14%,transparent);flex-shrink:0}
-@container obs-content (min-width:415px){.obs-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
-@container obs-content (max-width:649px){
-  .obs-card{padding:6px 7px}.obs-card .obs-small{font-size:11px}.obs-value{font-size:16px}
-  .obs-grid,.obs-chips{gap:5px}.obs-chip{padding:2px 5px;font-size:11px}
-  .obs-card:last-child:nth-child(odd){grid-column:span 2}
-}
-@container obs-content (max-width:414px){
-  .obs-card{display:grid;grid-template-columns:1fr auto;align-items:center;column-gap:4px}
-  .obs-card .obs-muted{grid-column:1/-1}
-}
-@media(max-width:480px){.obs-header,.obs-scroll{padding:12px}.obs-command{flex-wrap:wrap}}
+.obs-result{width:100%;max-height:min(82vh,100vh - 120px);display:flex;flex-direction:column;min-height:0}.obs-result .obs-scroll{flex:auto}
+.obs-pane>.obs-footer{padding:7px 10px}
+.obs-command{display:flex;align-items:center;gap:6px}
+.obs-command .obs-button{padding:3px 8px;font-size:12px}
+.obs-field{position:relative;min-width:0;flex:1}
+.obs-input{border:1px solid color-mix(in srgb,currentColor 25%,transparent);background:transparent;border-radius:6px;padding:4px 8px;width:100%;height:30px}
+.obs-options{position:absolute;bottom:100%;left:0;z-index:2;width:max(100%,180px);margin:0 0 5px;padding:4px;border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:8px;background:var(--background-base,Canvas);box-shadow:0 3px 16px #0002;list-style:none}
+.obs-options li{padding:4px 8px;cursor:pointer;border-radius:4px}
+.obs-options li:hover,.obs-options li[aria-selected=true]{background:color-mix(in srgb,var(--obs-info) 10%,transparent);color:var(--obs-info)}
+.obs-path{font-family:ui-monospace,monospace;font-size:11px;overflow-wrap:anywhere}.obs-pending{margin-bottom:12px;white-space:pre-wrap}.obs-expanded{height:min(82vh,100vh - 120px);width:100%}.obs-result-actions{padding:12px 0;border-top:1px solid color-mix(in srgb,currentColor 14%,transparent);flex-shrink:0}
+@container obs-pane (max-width:490px){.obs-pane>.obs-scroll{padding:12px}}
 @media(max-height:610px){.obs-pane,.obs-result{overflow-y:auto}.obs-pane .obs-scroll,.obs-result .obs-scroll{min-height:120px}}
 `
+const icons = {
+  refresh: 'M21 10a9 9 0 1 0-2 8M21 4v6h-6',
+  watch: 'M2 12Q12-3 22 12Q12 27 2 12ZM15 12a3 3 0 1 0-6 0 3 3 0 1 0 6 0',
+  dashboard: 'M3 3h18v18H3zM7 16v-3M12 16V7M17 16v-6',
+  last: 'M3 5v6h6M3 11a9 9 0 1 1 2 7M12 7v5l3 2',
+  expand: 'M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6',
+  collapse: 'M9 3v6H3M21 9h-6V3M15 21v-6h6M3 15h6v6',
+  close: 'M5 5l14 14M19 5 5 19',
+}
+function Action(props: {
+  label: string; icon: keyof typeof icons; shortcut: string; run(): void
+  pressed?: boolean; disabled?: boolean; unread?: boolean; primary?: boolean
+}) {
+  return <button class="obs-button" type="button" disabled={props.disabled} aria-pressed={props.pressed}
+    aria-label={props.label} data-unread={props.unread} aria-keyshortcuts={props.shortcut}
+    data-hint={props.label + ' (' + props.shortcut.toUpperCase().replace(' ', ' or ') + ')' + (props.unread ? ' · Unread' : '')} onClick={props.run}>
+    <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d={icons[props.icon]} />
+      <Show when={props.pressed === false}><path d="M3 3 21 21" /></Show>
+    </svg>
+    <span class={props.primary ? 'obs-primary' : 'obs-secondary'}>{props.label}</span>
+    <kbd>{props.shortcut.split(' ')[0]}</kbd>
+    <Show when={props.unread}><span class="obs-new" role="status">New</span></Show>
+  </button>
+}
+
 /** Native Desktop commands do not submit prompts or alter the conversation. */
 export function setup(ctx: GuiContext): () => void {
   const confirmationOwner = getOwner()
@@ -60,6 +119,7 @@ export function setup(ctx: GuiContext): () => void {
       const finish = (accepted: boolean) => {
         if (settled) return
         settled = true; signal.removeEventListener('abort', abort); resolve(accepted); dispose()
+        if (!accepted && !signal.aborted && !ctx.signal.aborted) notice(CANCELLED)
       }
       const abort = () => finish(false)
       onCleanup(() => { signal.removeEventListener('abort', abort); if (!settled) { settled = true; resolve(false) } })
@@ -74,12 +134,14 @@ export function setup(ctx: GuiContext): () => void {
         // Keep shortcuts local to the review. Never listen on the composer or
         // accept a repeated Enter from the command that opened this dialog.
         const Review = () => {
+          const fix = action === 'Apply fix'
           let body: HTMLDivElement | undefined
+          // Focus the review text, never an action. An Enter held across the
+          // command that opened this dialog cannot confirm the review.
           onMount(() => body?.focus())
           onCleanup(() => { if (!settled) abort() })
           const key = (event: KeyboardEvent) => {
-            if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return
-            if (!['Enter', 'Escape', 'y', 'n'].includes(event.key)) return
+            if (!shortcut(event) || !['Enter', 'Escape', 'y', 'n'].includes(event.key)) return
             const button = (event.target as HTMLElement)?.closest('button')
             if (button && event.key === 'Enter' && !event.repeat) return
             event.stopPropagation()
@@ -88,12 +150,14 @@ export function setup(ctx: GuiContext): () => void {
           }
           return <ctx.ui.Dialog title={title} size="large">
             <div class="obs-ui obs-result" ref={body} tabIndex={-1} onKeyDown={key} aria-keyshortcuts="Enter y Escape n">
-              <div class="obs-scroll"><div class="obs-line">{description}</div></div>
-              <footer class="obs-footer obs-row">
-                <button class="obs-button obs-tone-info" onClick={() => finish(true)}>{action}</button>
-                <button class="obs-button" onClick={abort}>Cancel</button>
-                <span class="obs-small obs-muted">Enter/y confirm · Esc/n cancel</span>
-              </footer>
+              {fix ? <FixReview message={description} cancel={abort} apply={() => finish(true)} /> : <>
+                <div class="obs-scroll"><div class="obs-line">{description}</div></div>
+                <footer class="obs-footer obs-row">
+                  <button class="obs-button obs-tone-info" onClick={() => finish(true)}>{action}</button>
+                  <button class="obs-button" onClick={abort}>Cancel</button>
+                  <span class="obs-small obs-muted">Enter/y confirm · Esc/n cancel</span>
+                </footer>
+              </>}
             </div>
           </ctx.ui.Dialog>
         }
@@ -103,8 +167,8 @@ export function setup(ctx: GuiContext): () => void {
     }))
   })
   const [revision, setRevision] = createSignal(0)
-  const settings = () => ({ watch: ctx.stores.settings.value.watch ?? (ctx.options.watch !== false), statusline: ctx.stores.settings.value.statusline ?? (ctx.options.statusline === true) })
-  const notice = (text: string, error = false) => { ctx.toast.show({ title: 'TrajViz Obs', description: safeText(text), variant: error ? 'error' : 'default' }) }
+  const settings = () => ({ watch: ctx.stores.settings.value.watch ?? (ctx.options.watch !== false), statusline: ctx.stores.settings.value.statusline ?? (typeof ctx.options.statusline === 'boolean' ? ctx.options.statusline : null) })
+  const notice = (text: string, error = false, duration?: number) => { ctx.toast.show({ ...(duration ? { duration } : {}), title: 'TrajViz Obs', description: safeText(text), variant: error ? 'error' : 'default' }) }
   const controller = new GuiController({
     changed: () => setRevision(value => value + 1), notice,
     updateNoticeStorage: { read: key => ctx.stores.updateNotices.value.values[key], write: (key, value) => ctx.stores.updateNotices.set({ values: { ...ctx.stores.updateNotices.value.values, [key]: value } }) },
@@ -114,20 +178,21 @@ export function setup(ctx: GuiContext): () => void {
   const origin = (session: SessionRef): GuiOrigin => ({ key: session.key, id: session.id, client: () => session.server.client, connected: () => session.server.connected, current: () => ctx.sessions.current()?.key === session.key, location: () => session.location, server: session.server.name })
   const read = <T,>(get: () => T): T => { revision(); return get() }
   const active = () => ctx.sessions.current()
+  const showStatus = (source: GuiOrigin) => statusEnabled(settings().statusline, read(() => controller.snapshot(source)))
   const currentOrigin = async (): Promise<GuiOrigin> => {
     const session = active()
     if (session) return origin(session)
     const server = ctx.servers.list().map(id => ctx.servers.get(id)).find(server => server?.builtin)
     if (!server) throw new Error('Open a project or connect a server first.')
-    return { key: `${server.id}\nhome`, id: 'home', client: () => server.client, connected: () => server.connected, location: () => undefined, server: server.name }
+    return { key: `${server.id}\nhome`, id: 'home', client: () => server.client, connected: () => server.connected, current: () => !active(), location: () => undefined, server: server.name }
   }
-  const openPane = (session?: SessionRef) => {
+  const openPane = (session?: SessionRef, feature: 'pane' | 'overview' = 'pane') => {
     const target = session ?? active()
     if (!target) { notice('Open a session before opening the live pane.', true); return }
     const started = performance.now()
     let outcome: 'success' | 'error' = 'error'
     try { ctx.layout.open(key, target); outcome = 'success' }
-    finally { controller.interaction(origin(target), 'pane', outcome, started) }
+    finally { controller.interaction(origin(target), feature, outcome, started) }
   }
   const openURL = (value: string) => {
     try {
@@ -144,8 +209,16 @@ export function setup(ctx: GuiContext): () => void {
     const model = ctx.screen.current()?.composer.model()
     return model ? { providerID: model.providerID, id: model.modelID, ...(model.variant === undefined ? {} : { variant: model.variant }) } : undefined
   }
-  function showResult(id: string, back?: PageRequest) { ctx.dialogs.open(dialog => <ctx.ui.Dialog title={`TrajViz Obs · ${read(() => controller.jobs.get(id)?.args) || 'Overview'}`} size="x-large"><Result id={id} back={back} close={() => dialog.close()} /></ctx.ui.Dialog>) }
-  async function command(raw = '', session?: SessionRef, follow = false): Promise<void> {
+  function showResult(id: string, back?: PageRequest, retry?: () => string) {
+    const args = controller.jobs.get(id)?.args ?? ''
+    const sub = parseArgs(args).sub
+    // A question can be several pages long. Keep the title to a single command.
+    const title = ['analyze', 'auto_fix'].includes(sub) || args.length > 64 ? sub : args
+    ctx.dialogs.open(dialog => <ctx.ui.Dialog title={'TrajViz Obs · ' + (safeText(title) || 'Overview')} size="x-large">
+      <Result id={id} back={back} retry={retry} close={() => dialog.close()} />
+    </ctx.ui.Dialog>)
+  }
+  async function command(raw = '', session?: SessionRef, follow = false, accepted?: () => void): Promise<void> {
     try {
       let args = raw.trim().replace(/^\/obs(?:\s+|$)/, '')
       const invalid = validateArguments(args)
@@ -156,46 +229,81 @@ export function setup(ctx: GuiContext): () => void {
         throw new Error(invalid)
       }
       const source = session ? origin(session) : await currentOrigin(), parsed = parseArgs(args)
-      if (parsed.sub !== 'update' && parsed.sub !== 'cancel') controller.checkUpdateNotice(source)
-      if (parsed.sub === 'cancel') { await controller.cancel(source); return }
+      if (parsed.sub === 'last') {
+        const id = controller.view(source).latest
+        const previous = id ? controller.jobs.get(id) : undefined
+        if (!previous || previous.pending) notice('No completed Obs result in this session.')
+        else showResult(previous.id)
+        accepted?.()
+        return
+      }
+      if (canCheckForUpdates(parsed.sub)) controller.checkUpdateNotice(source)
+      if (parsed.sub === 'cancel') { await controller.cancel(source); accepted?.(); return }
       if (parsed.sub === 'watch' || parsed.sub === 'statusline') {
         const option = parsed.positional[0]
         if (parsed.positional.length > 1 || option && !['on', 'off'].includes(option) || Object.keys(parsed.flags).length || parsed.passthrough.length) throw new Error(`Usage: /obs ${parsed.sub} [on|off]`)
-        const enabled = option ? option === 'on' : !settings()[parsed.sub]
+        const enabled = option ? option === 'on' : !(parsed.sub === 'statusline' ? showStatus(source) : settings().watch)
         const started = performance.now()
         let outcome: 'success' | 'error' = 'error'
         try { ctx.stores.settings.set({ ...ctx.stores.settings.value, [parsed.sub]: enabled }); outcome = 'success' }
         finally { controller.interaction(source, parsed.sub, outcome, started) }
-        notice(parsed.sub === 'watch' ? watchLabel(enabled) : `${parsed.sub} ${enabled ? 'on' : 'off'}`)
+        accepted?.()
+        notice(parsed.sub === 'watch' ? watchLabel(enabled) : statusLineLabel(enabled))
         if (enabled && source.id !== 'home' && !controller.refreshing(source)) void controller.refresh(source)
         return
       }
       if (follow) {
-        if (parsed.sub === 'auto_fix' && controller.target(source).id !== source.id) notice('Auto-fix uses the current session. Saved sessions are read-only.')
+        if (parsed.sub === 'auto_fix' && controller.saved(source)) throw new Error('Saved sessions are read-only. Choose Back to live session to preview a fix.')
         args = controller.follow(source, args)
       }
+      if (!args && source.id !== 'home') {
+        const target = session ?? active()
+        if (!target || target.key !== source.key) return
+        accepted?.()
+        controller.currentOverview(source)
+        openPane(target, 'overview')
+        if (!controller.view(source).running && !controller.refreshing(source)) await controller.refresh(source)
+        return
+      }
       if (parsed.sub === 'pane') {
-        if (parsed.positional[0] === 'close') { const target = session ?? active(); if (target) ctx.layout.close(key, target); return }
+        if (parsed.positional[0] === 'close') { const target = session ?? active(); if (target) ctx.layout.close(key, target); accepted?.(); return }
         const target = session ?? active()
         if (!target) {
           controller.interaction(source, 'pane', 'rejected', performance.now())
           throw new Error('Open a session before opening the live pane.')
         }
         openPane(target)
-        if (parsed.flags.session) { const run = controller.start(source, args.replace(/^pane\b/, 'overview'), selectedModel(), true); await run.done }
-        else await controller.refresh(source)
+        if (parsed.flags.session) {
+          const run = controller.start(source, args.replace(/^\S+/, 'overview'), selectedModel(), true)
+          accepted?.()
+          await run.done
+          const job = controller.jobs.get(run.id)
+          if (job && !job.target && source.current?.() !== false) notice(job.text, true)
+        }
+        else { accepted?.(); if (!controller.refreshing(source)) await controller.refresh(source) }
         return
       }
-      const run = controller.start(source, args, selectedModel())
-      showResult(run.id)
+      const running = controller.view(source).running
+      if (parsed.sub === 'setup' && running && controller.jobs.get(running)?.args === args) {
+        accepted?.()
+        showResult(running)
+        return
+      }
+      const retry = privateRetry(args) ? createSignal('') : undefined
+      const run = controller.start(source, args, selectedModel(), undefined, retry?.[1])
+      accepted?.()
+      showResult(run.id, undefined, retry?.[0])
       await run.done
       const job = controller.jobs.get(run.id)
       if (job?.url && ctx.options.openBrowser === true) openURL(job.url)
     } catch (error) { notice(errorText(error), true) }
   }
 
-  function Result(props: { id: string; back?: PageRequest; close(): void }) {
+  function Result(props: { id: string; back?: PageRequest; retry?: () => string; close(): void }) {
     const job = () => read(() => controller.jobs.get(props.id))
+    const elapsed = elapsedLabel(() => job()?.pending ? job()?.started : undefined)
+    onCleanup(controller.observeResult(props.id))
+    const text = () => props.retry?.() || job()?.text || ''
     const page = () => resultNavigation(job()?.args ?? '', job()?.data, props.back)
     const go = (request?: PageRequest) => {
       const current = job()
@@ -216,13 +324,30 @@ export function setup(ctx: GuiContext): () => void {
       if (current.target && !controller.restoreResult(origin(session), current.id)) { notice('This result is no longer available. Run its command again.'); return }
       props.close(); openPane(session); void controller.refresh(origin(session))
     }
-    return <div class="obs-ui obs-result">
-      <Show when={job()?.pending}><div class="obs-muted obs-small" role="status">Working…</div></Show>
-      <div class="obs-scroll" ref={scroll} tabIndex={0} aria-label="Command result">
+    const copyResult = () => {
+      const current = job()
+      if (!current || current.pending || !text()) return
+      if (current.origin.current?.() === false) return notice('Return to the result’s session to copy it.')
+      const action = modelCopyAction(current) ?? fixCopyAction(current)
+      if (current.url) void copy(current.url, 'Dashboard URL')
+      else if (action) void copy(action.value, action.label)
+      else void copy(text(), 'Result')
+    }
+    const onKey = (event: KeyboardEvent) => {
+      const key = shortcut(event)
+      if (!key || scrollKey(event, scroll)) return
+      if (key !== 'c' && key !== 'n' && key !== 'b') return
+      claim(event)
+      if (event.repeat || job()?.pending) return
+      if (key === 'c') copyResult()
+      else go(key === 'b' ? page()?.previous : page()?.next)
+    }
+    onMount(() => scroll?.focus())
+    return <div class="obs-ui obs-result" onKeyDown={onKey} aria-keyshortcuts="b n c">
+      <Show when={job()?.pending}><div class="obs-tone-info obs-small" role="status">⏳ Working…{elapsed()}</div></Show>
+      <div class="obs-scroll" ref={scroll} tabIndex={0} aria-label="Command result. Press c to copy, b or n to change page.">
         <Show when={overview()} fallback={
-          <pre aria-live="polite"><For each={resultFragments(job()?.text || 'Loading…', job()?.snapshot, job()?.data)}>{fragment =>
-            <span class={`obs-tone-${fragment.tone ?? 'neutral'}${fragment.emphasis === 'key' ? ' obs-key' : fragment.emphasis === 'value' ? ' obs-emphasis' : ''}`}>{fragment.text}</span>
-          }</For></pre>
+          <DesktopResult text={text() || 'Loading…'} args={job()?.args ?? ''} data={job()?.data} snapshot={job()?.snapshot} />
         }>{snapshot => <>
           <Show when={issues()}><button type="button" class="obs-button obs-section" onClick={toggleIssues}>← Back to overview</button></Show>
           <DesktopDiagnostics snapshot={snapshot()} tab={issues() ? 2 : 0} openIssues={toggleIssues} />
@@ -232,15 +357,25 @@ export function setup(ctx: GuiContext): () => void {
       <footer class="obs-result-actions obs-row">
         <Show when={job()?.pending}><ctx.ui.Button onClick={() => { const current = job(); if (current) void controller.cancel(current.origin) }}>Cancel</ctx.ui.Button></Show>
         <Show when={job()?.url}><ctx.ui.Button onClick={() => openURL(job()!.url!)}>Open dashboard</ctx.ui.Button><ctx.ui.Button onClick={() => { void copy(job()!.url!, 'Dashboard URL') }}>Copy URL</ctx.ui.Button></Show>
+        <Show when={fixCopyAction(job())}>{action =>
+          <ctx.ui.Button onClick={() => { void copy(action().value, action().label) }}>Copy {action().label.toLowerCase()}</ctx.ui.Button>
+        }</Show>
         <Show when={page()}>{current => <>
-          <Show when={current().previous || current().next}><ctx.ui.Button disabled={!current().previous} onClick={() => go(current().previous)}>Previous</ctx.ui.Button></Show>
+          <Show when={current().previous || current().next}><ctx.ui.Button disabled={!current().previous} aria-keyshortcuts="b" onClick={() => go(current().previous)}>Previous (b)</ctx.ui.Button></Show>
           <span class="obs-small obs-muted">{current().label}</span>
-          <Show when={current().previous || current().next}><ctx.ui.Button disabled={!current().next} onClick={() => go(current().next)}>Next</ctx.ui.Button></Show>
+          <Show when={current().previous || current().next}><ctx.ui.Button disabled={!current().next} aria-keyshortcuts="n" onClick={() => go(current().next)}>Next (n)</ctx.ui.Button></Show>
         </>}</Show>
-        <ctx.ui.Button onClick={livePane}>Live pane</ctx.ui.Button>
-        <ctx.ui.Button disabled={job()?.pending || !job()?.text} onClick={() => { void copy(job()?.text ?? '', 'Result') }}>
-          {issues() ? 'Copy overview' : 'Copy result'}
-        </ctx.ui.Button>
+        <ctx.ui.Button disabled={job()?.pending} onClick={livePane}>{job()?.target ? 'Open in pane' : 'Open pane'}</ctx.ui.Button>
+        <Show when={modelCopyAction(job())} fallback={
+          <ctx.ui.Button disabled={job()?.pending || !text()} onClick={() => { void copy(text(), 'Result') }}>
+            {issues() ? 'Copy overview' : 'Copy result'}
+          </ctx.ui.Button>
+        }>{action =>
+          <ctx.ui.Button onClick={() => {
+            if (job()?.origin.current?.() === false) return notice('Return to the result’s session to copy it.')
+            void copy(action().value, action().label)
+          }}>Copy {action().label.toLowerCase()}</ctx.ui.Button>
+        }</Show>
         <ctx.ui.Button onClick={props.close}>Close</ctx.ui.Button>
       </footer>
     </div>
@@ -253,13 +388,27 @@ export function setup(ctx: GuiContext): () => void {
     const error = () => read(() => controller.error(source()))
     const refreshing = () => read(() => controller.refreshing(source()))
     const job = () => read(() => { const id = controller.view(source()).running; return id ? controller.jobs.get(id) : undefined })
+    const loading = () => read(() => controller.loading(source()))
+    const elapsed = elapsedLabel(() => job()?.started ?? loading()?.started)
     const updated = () => { const snap = snapshot(); return snap && !snap.empty ? `Updated ${localTime(snap.generated_at)}` : 'Waiting for session data' }
-    const [input, setInput] = createSignal('')
     let scroll: HTMLDivElement | undefined
     onMount(() => { if (props.expanded) scroll?.focus() })
     const refresh = () => { if (!refreshing()) void controller.refreshPane(source()) }
-    const toggleWatch = () => { void command('watch', props.session) }
+    const toggleWatch = () => { if (!view().selected?.selector) void command('watch', props.session) }
     const dashboard = () => { if (!job()) void command('dashboard', props.session, true) }
+    const latest = () => read(() => controller.jobs.get(view().latest ?? ''))
+    const last = () => { if (active()?.key === props.session.key) void command('last', props.session) }
+    const inspect = async (args: string) => {
+      const session = props.session, client = session.server.client, target = controller.target(source()).id
+      if (job() || active()?.key !== session.key) return
+      if (args.startsWith('analyze ')) {
+        if (!await confirm(ASK_ISSUE, ctx.signal)) return
+        if (active()?.key !== session.key || props.session.key !== session.key || client !== session.server.client ||
+            !session.server.connected || controller.target(source()).id !== target) return
+      }
+      await command(args, session, true)
+    }
+    const toggleErrors = () => { controller.toggleTimelineErrors(source()); scroll?.scrollTo({ top: 0 }) }
     const selectTab = (index: number) => { controller.selectTab(source(), index); scroll?.scrollTo({ top: 0 }) }
     const expand = () => {
       const session = props.session, started = performance.now()
@@ -271,51 +420,133 @@ export function setup(ctx: GuiContext): () => void {
     }
     createEffect(() => {
       const current = source()
-      if (!snapshot() && !error() && !refreshing()) void controller.refresh(current)
+      if (!snapshot() && !error() && !refreshing() && !job()) void controller.refresh(current)
     })
     const close = () => props.close ? props.close() : ctx.layout.close(key, props.session)
+    const closePane = () => {
+      const session = props.session
+      props.close?.()
+      ctx.layout.close(key, session)
+    }
     const title = () => { const snap = snapshot(); return snap && !snap.empty && snap.title ? safeText(snap.title) : '' }
-    const targetLabel = () => { const selected = view().selected; return selected?.selector ? 'Saved capture' : selected?.id && selected.id !== props.session.id ? 'Selected session' : 'Current session' }
+    const saved = () => read(() => controller.saved(source()))
+    const targetLabel = () => {
+      const selected = view().selected
+      if (!selected || !saved()) return 'Current session'
+      return selected.selector ? 'Saved capture · ' + safeText(selected.captureSessionID || selected.selector.split(/[\\/]/).pop() || selected.id)
+        : 'Saved session · ' + safeText(selected.id)
+    }
+    const backToLive = () => {
+      if (active()?.key !== props.session.key) return
+      controller.currentOverview(source())
+      scroll?.scrollTo({ top: 0 })
+      refresh()
+    }
     const focusTab = (event: KeyboardEvent, index: number) => {
       selectTab(index)
       ;(event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="tab"]')[index]?.focus()
     }
-    const selectKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
-        (event.target as HTMLElement)?.closest('input,textarea,select,[contenteditable]')) return
-      if (/^[1-7]$/.test(event.key)) { event.preventDefault(); selectTab(Number(event.key) - 1) }
-      else if (event.key === 'ArrowRight' && (event.target as HTMLElement)?.getAttribute('role') === 'tab') { event.preventDefault(); focusTab(event, (view().tab + 1) % TABS.length) }
-      else if (event.key === 'ArrowLeft' && (event.target as HTMLElement)?.getAttribute('role') === 'tab') { event.preventDefault(); focusTab(event, (view().tab + TABS.length - 1) % TABS.length) }
-      else if ((event.key === 'Home' || event.key === 'End') && (event.target as HTMLElement)?.getAttribute('role') === 'tab') { event.preventDefault(); focusTab(event, event.key === 'Home' ? 0 : TABS.length - 1) }
-      else {
-        const actions: Record<string, () => void> = { r: refresh, w: toggleWatch, d: dashboard, f: props.expanded ? close : expand, x: close }
-        if (!Object.hasOwn(actions, event.key)) return
-        event.preventDefault()
-        if (!event.repeat) actions[event.key]!()
-      }
-      event.stopPropagation()
+    const prompt = () => {
+      const session = props.session.key
+      if (props.expanded) close()
+      queueMicrotask(() => {
+        if (active()?.key === session) ctx.screen.current()?.composer.focus()
+      })
     }
-    return <div class="obs-ui obs-pane" onKeyDown={selectKey} aria-keyshortcuts="1 2 3 4 5 6 7 r w d f x">
-      <header class="obs-header"><h2 class="obs-heading">TrajViz Obs</h2><div class="obs-muted obs-small">{targetLabel()}{title() && title() !== targetLabel() ? ' · ' + title() : ''}</div>
-        <div class="obs-row obs-actions">
-          <ctx.ui.Button disabled={refreshing()} onClick={refresh}>{refreshing() ? 'Refreshing…' : 'Refresh'}</ctx.ui.Button>
-          <button class="obs-button" aria-pressed={settings().watch} onClick={toggleWatch}>{watchLabel(settings().watch)}</button>
-          <ctx.ui.Button disabled={!!job()} onClick={dashboard}>Dashboard</ctx.ui.Button>
-          <Show when={!props.expanded}><ctx.ui.Button onClick={expand}>Expand</ctx.ui.Button></Show>
-          <ctx.ui.Button onClick={close}>{props.expanded ? 'Collapse' : 'Close'}</ctx.ui.Button>
+    const issueKey = (event: KeyboardEvent) => {
+      const target = (event.target as HTMLElement).closest<HTMLDetailsElement>('[data-obs-issue]')
+        ?? scroll?.querySelector<HTMLDetailsElement>('[data-obs-issue][open]')
+      if (!target?.open) return notice('Open an issue first.')
+      const action = target.querySelector<HTMLButtonElement>(`[aria-keyshortcuts="${event.key}"]`)
+      if (action) action.click()
+      else if (!job()) notice('No automatic fix is available for this issue.')
+    }
+    const selectKey = (event: KeyboardEvent) => {
+      const key = shortcut(event)
+      if (!key) return
+      const index = tabTarget(event, view().tab, TABS.length)
+      if (index !== undefined) {
+        claim(event)
+        focusTab(event, index)
+        return
+      }
+      if ((key === 'ArrowDown' || key === 'ArrowUp') && (event.target as HTMLElement).getAttribute('role') === 'tab') {
+        claim(event)
+        const pane = event.currentTarget as HTMLElement
+        const first = key === 'ArrowUp' ? pane.querySelector<HTMLElement>('.obs-actions button:enabled')
+          : scroll?.querySelector<HTMLElement>('summary,button:enabled,[tabindex="0"]') ?? pane.querySelector('input')
+        first?.focus()
+        return
+      }
+      if (scrollKey(event, scroll)) return
+      const actions: Record<string, () => void> = {
+        r: refresh, w: toggleWatch, d: dashboard, l: last, f: props.expanded ? close : expand,
+        x: closePane, Escape: prompt,
+      }
+      if (saved()) actions['0'] = backToLive
+      if (view().tab === 6) actions.e = toggleErrors
+      if (view().tab === 2) actions.a = actions.i = () => issueKey(event)
+      if (!Object.hasOwn(actions, key)) return
+      claim(event)
+      if (!event.repeat) actions[key]!()
+    }
+    return <div class="obs-ui obs-pane" onKeyDown={selectKey} aria-keyshortcuts="1 2 3 4 5 6 7 r w d l f x e 0 a i Escape j k">
+      <header class="obs-header">
+        <div class="obs-source obs-small obs-muted">
+          <span title={targetLabel() + (title() ? ' · ' + title() : '')}>{targetLabel()}{title() && title() !== targetLabel() ? ' · ' + title() : ''}</span>
+          <Show when={saved()} fallback={<time>{updated()}</time>}>
+            <button type="button" class="obs-button obs-back" aria-keyshortcuts="0" onClick={backToLive}>← Back to live session (0)</button>
+          </Show>
         </div>
-        <nav class="obs-tabs" role="tablist" aria-label="Diagnostic views"><For each={TABS}>{(tab, index) => <button class="obs-button obs-tab" role="tab" aria-selected={view().tab === index()} tabIndex={view().tab === index() ? 0 : -1} aria-controls={`obs-${props.expanded ? 'expanded-' : ''}${props.session.id}-content`} onClick={() => selectTab(index())}>{tab}</button>}</For></nav>
+        <div class="obs-actions" role="group" aria-label="Session actions">
+          <Action icon="refresh" label={refreshing() ? 'Refreshing…' : 'Refresh'} shortcut="r" disabled={refreshing()} run={refresh} />
+          <Action icon="watch" label={view().selected?.selector ? 'Manual refresh' : watchLabel(settings().watch)} primary
+            shortcut="w" pressed={!view().selected?.selector && settings().watch} disabled={!!view().selected?.selector} run={toggleWatch} />
+          <Action icon="dashboard" label="Dashboard" primary shortcut="d" disabled={!!job()} run={dashboard} />
+          <Show when={latest()}>
+            <Action icon="last" label="Last result" shortcut="l" unread={latest()?.unread} run={last} />
+          </Show>
+          <span class="obs-spacer" />
+          <Show when={!props.expanded}><Action icon="expand" label="Expand" shortcut="f" run={expand} /></Show>
+          <Action icon={props.expanded ? 'collapse' : 'close'} label={props.expanded ? 'Collapse' : 'Close'}
+            shortcut={props.expanded ? 'f' : 'x'} run={close} />
+        </div>
+        <nav class="obs-tabs" role="tablist" aria-label="Diagnostic views. Tab cycles views, Down enters content, Up opens controls.">
+          <For each={TABS}>{(tab, index) =>
+            <button class="obs-button obs-tab" role="tab" aria-selected={view().tab === index()} tabIndex={view().tab === index() ? 0 : -1}
+              data-short={COMPACT_TABS[index()]} data-hint={tab + ' (' + (index() + 1) + ')'} aria-label={tab} aria-keyshortcuts={String(index() + 1)}
+              aria-controls={`obs-${props.expanded ? 'expanded-' : ''}${props.session.id}-content`} onClick={() => selectTab(index())}>
+              <kbd>{index() + 1}</kbd><span>{tab}</span>
+            </button>}
+          </For>
+        </nav>
       </header>
       <div class="obs-scroll" ref={scroll} tabIndex={0} role="tabpanel" id={`obs-${props.expanded ? 'expanded-' : ''}${props.session.id}-content`} aria-label={TABS[view().tab]}>
-        <Show when={error()}><div class="obs-error" role="alert">{error()} <ctx.ui.Button onClick={() => { void controller.refreshPane(source()) }}>Retry</ctx.ui.Button></div></Show>
-        <Show when={job()}><div class="obs-pending" role="status">{job()?.text}<div><ctx.ui.Button onClick={() => { void controller.cancel(source()) }}>Cancel</ctx.ui.Button></div></div></Show>
-        <DesktopDiagnostics snapshot={snapshot()} tab={view().tab} openIssues={() => selectTab(2)} />
+        <Show when={error() && !refreshing()}><div class="obs-error" role="alert">× {error()} <ctx.ui.Button onClick={refresh}>Retry</ctx.ui.Button></div></Show>
+        <Show when={job() || loading()}>
+          <div class="obs-pending obs-row"><span role="status" class="obs-tone-info">⏳ {job()?.text ?? loading()?.text ?? 'Loading session data…'}</span>{elapsed()}
+            <ctx.ui.Button onClick={() => { void controller.cancel(source()) }}>Cancel</ctx.ui.Button>
+          </div>
+        </Show>
+        <Show when={snapshot()}><DesktopDiagnostics snapshot={snapshot()} tab={view().tab} openIssues={() => selectTab(2)}
+          errorsOnly={view().errorsOnly} toggleErrors={toggleErrors}
+          actions={job() ? undefined : inspect}
+          canFix={!saved() && !error()} /></Show>
       </div>
-      <footer class="obs-footer"><div class="obs-muted obs-small" role="status">{updated()}{view().selected?.selector ? ' · refresh saved captures manually' : ''}</div><form class="obs-command" onSubmit={event => { event.preventDefault(); const args = input().trim(); if (args) { setInput(''); void command(args, props.session, true) } }}><input class="obs-input" aria-label="Obs command" placeholder="Command, e.g. issues or label --max-steps 10" value={input()} onInput={event => setInput(event.currentTarget.value)} /><ctx.ui.Button type="submit">Run</ctx.ui.Button><ctx.ui.Button type="button" onClick={() => { void command('help', props.session) }}>Help</ctx.ui.Button></form></footer>
+      <footer class="obs-footer">
+        <Show when={JSON.stringify([props.session.key, view().selected?.id])} keyed>{_key =>
+          <CommandBar saved={saved()} help={() => { void command('help', props.session) }}
+            run={(args, accepted) => {
+              const tab = paneTab(args)
+              if (tab < 0) void command(args, props.session, true, accepted)
+              else { selectTab(tab); accepted() }
+            }} />
+        }</Show>
+      </footer>
     </div>
   }
 
-  ctx.add(Style, css)
+  ctx.add(Style, css + diagnosticsStyles + chartStyles + resultStyles)
   ctx.add(Command, { id: 'obs', title: 'TrajViz Obs', description: 'Inspect session health, tools, agents, and context', group: 'TrajViz Obs', slash: { name: 'obs', arguments: true }, run: args => command(args) })
   const panelTab = { id: PANEL, title: 'TrajViz Obs', closable: 'compact' as const, tabbable: true }
   ctx.add(Panel, { id: PANEL, region: 'side', wide: true, mobile: { title: 'TrajViz Obs', order: 50, kind: 'menu', icon: 'window-analytics' }, list: input => input.open.includes(PANEL) ? [panelTab] : [],
@@ -323,7 +554,14 @@ export function setup(ctx: GuiContext): () => void {
     restore: ({ session }) => openPane(session),
     render: (props: PanelProps) => <ErrorBoundary fallback={(_, reset) => <div class="obs-ui obs-scroll" role="alert"><p>Unable to draw the pane.</p><ctx.ui.Button onClick={reset}>Retry</ctx.ui.Button><ctx.ui.Button onClick={() => ctx.layout.close(key, props.session)}>Close</ctx.ui.Button></div>}><PaneView session={props.session} /></ErrorBoundary> })
   ctx.add(MenuItem, { menu: 'session.panel', id: 'open', title: 'TrajViz Obs', icon: 'window-analytics', run: () => openPane() })
-  ctx.add(ComposerPill, { id: 'status', show: input => settings().statusline ? { label: read(() => statusText(controller.snapshot(origin(input.session)))), title: 'TrajViz Obs', icon: 'window-analytics', run: () => openPane(input.session) } : undefined })
+  ctx.add(ComposerPill, { id: 'status', show: input => {
+    const source = origin(input.session)
+    if (!showStatus(source)) return
+    const status = statusLine(controller.snapshot(source), 72, controller.saved(source))
+    const loading = controller.loading(source)?.text
+    return { label: loading ? '⏳ ' + loading : status.text, tone: loading ? undefined : status.tone,
+      title: 'TrajViz Obs', icon: 'window-analytics', run: () => openPane(input.session) }
+  } })
 
   // Keep a responder on every authenticated host, including while the pane/watch is closed.
   createEffect(() => { revision(); controller.cancelStaleUpdates() })
@@ -335,10 +573,10 @@ export function setup(ctx: GuiContext): () => void {
         if (!settings().watch || !session || session.server.client !== client) return
         const source = origin(session), target = controller.target(source)
         if (target.selector) return
-        if ((ctx.layout.state(key, session) === 'visible' || settings().statusline) && (target.id === id || server.data.session.family(target.id).includes(id))) controller.schedule(source)
+        if ((ctx.layout.state(key, session) === 'visible' || showStatus(source)) && (target.id === id || server.data.session.family(target.id).includes(id))) controller.schedule(source)
       }
       const stopChanged = rpc.events.on('changed', event => changed(event.data.sessionID))
-      const stopProgress = rpc.events.on('progress', event => controller.progress(event.data.runID, event.data.text))
+      const stopProgress = rpc.events.on('progress', event => controller.progress(event.data.runID, event.data.text, client))
       const requests = new Map<string, AbortController>()
       const stopCapture = rpc.events.on('capture', event => {
         if (server.client !== client || requests.has(event.data.requestID)) return
@@ -365,7 +603,7 @@ export function setup(ctx: GuiContext): () => void {
       onCleanup(() => { stopChanged(); stopProgress(); stopCapture(); stopNative(); for (const request of requests.values()) request.abort() })
     }
     const session = active()
-    if (session && (settings().statusline || ctx.layout.state(key, session) === 'visible')) controller.schedule(origin(session))
+    if (session && (showStatus(origin(session)) || ctx.layout.state(key, session) === 'visible')) controller.schedule(origin(session))
   }, { equals: (before, after) => before.length === after.length && before.every((host, index) => host.client === after[index]?.client) })
   createEffect(() => {
     const session = active()

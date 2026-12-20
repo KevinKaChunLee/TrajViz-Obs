@@ -2,6 +2,7 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import * as pi from '@earendil-works/pi-coding-agent'
 import { createEventBus, discoverAndLoadExtensions, SessionManager, type ExtensionCommandContext, type ExtensionContext, type Theme } from '@earendil-works/pi-coding-agent'
 import { stripTerminalSequences, visibleWidth, type Component } from '@earendil-works/pi-tui'
 import { Controller } from '../src/index.js'
@@ -56,14 +57,151 @@ async function fixture(mode: ExtensionContext['mode'] = 'tui', deferredUI = fals
 }
 
 describe('Pi controller state and cancellation', () => {
+  test('bare /obs opens one dismissible pane and /obs last restores text only in this session', async () => {
+    setenv('TRAJVIZ_OBS_UPDATE_NOTICES', '0')
+    const h = await fixture()
+    await h.controller.command('', h.context)
+    expect(h.overlays).toHaveLength(1)
+    const screen = h.overlays[0]!
+    expect(frame(screen.component!)).toContain('Top issues')
+    screen.component!.handleInput!('x')
+    expect(screen.closed).toBe(true)
+    expect(h.widgets.filter(Boolean)).toHaveLength(0)
+    await h.controller.execute('overview')
+    expect(h.widgets.at(-1)).toBeDefined()
+    await h.controller.execute('pane close')
+    expect(h.widgets.at(-1)).toBeUndefined()
+    const help = await h.controller.execute('help')
+    expect((await h.controller.execute('last')).text).toBe(help.text)
+    const next = await fixture()
+    expect((await next.controller.execute('last')).text).not.toBe(help.text)
+  })
+
+  test.each(['analyze', 'fixes'])('Esc, l and /obs last restore the same copyable %s answer without calling a model again', async feature => {
+    setenv('TRAJVIZ_OBS_UPDATE_NOTICES', '0')
+    const h = await fixture()
+    let calls = 0
+    h.backend.options.llm = 'env'
+    h.backend.source = async () => ({ sessionID: h.manager.getSessionId(), transcript: path.join(h.directory, 'capture.json'), artifacts: h.directory, argv: [] })
+    h.backend.runtime.run = async <T>(argv: readonly string[]) => {
+      if (argv[0] === 'llm-prompt') return { hash: 'hash', env_model: 'provider/model', plan: { calls: 1, approx_input_tokens: 750 } } as T
+      calls++
+      const response = '\x1b]52;c;c2VjcmV0\x07Fix the loop.\nReview the next step.'
+      return (feature === 'analyze' ? { reply: response, thread_text: 'Analysis · Turn 2' } : { text: response, errors: ['Partial'] }) as T
+    }
+    const copy = spyOn(pi, 'copyToClipboard').mockResolvedValue(undefined)
+    try {
+      const running = h.controller.command(feature, h.context)
+      for (let i = 0; i < 40 && h.overlays.length < 2; i++) await Bun.sleep(5)
+      const target = h.overlays[1]!.component!
+      expect(frame(target)).toContain(feature === 'analyze' ? 'c Copy answer' : 'c Copy fixes')
+      expect(frame(target)).toContain('Fix the loop.')
+      expect(frame(target)).not.toContain('52;c;')
+      target.handleInput!('\x1b')
+      await running
+      expect(copy).not.toHaveBeenCalled()
+      await h.controller.command('', h.context)
+      const pane = h.overlays.at(-1)!.component!
+      expect(frame(pane, 56)).toContain('l Last result')
+      pane.handleInput!('l')
+      const reopened = h.overlays.at(-1)!.component!
+      expect(frame(reopened)).toBe(frame(target))
+      reopened.handleInput!('c')
+      await tick()
+      expect(copy.mock.calls).toEqual([['Fix the loop.\nReview the next step.']])
+      reopened.handleInput!('\x1b')
+      pane.handleInput!('x')
+      const restoring = h.controller.command('last', h.context)
+      for (let i = 0; i < 40 && h.overlays.at(-1)?.closed; i++) await Bun.sleep(5)
+      const restored = h.overlays.at(-1)!.component!
+      expect(frame(restored)).toBe(frame(target))
+      h.manager.getSessionId = () => 'switched'
+      expect(frame(restored)).not.toContain('Fix the loop.')
+      restored.handleInput!('c')
+      await tick()
+      expect(copy).toHaveBeenCalledTimes(1)
+      restored.handleInput!('\x1b')
+      await restoring
+      expect((await h.controller.execute('last')).text).toContain('No previous result')
+      expect(calls).toBe(1)
+      expect(h.manager.getEntries()).toHaveLength(0)
+    } finally { copy.mockRestore() }
+  })
+
+  test('a model answer cannot follow the user across a session change during inference', async () => {
+    const h = await fixture(), reply = deferred<void>(), started = deferred<void>()
+    h.backend.options.llm = 'env'
+    h.backend.source = async () => ({ sessionID: h.manager.getSessionId(), transcript: path.join(h.directory, 'capture.json'), artifacts: h.directory, argv: [] })
+    h.backend.runtime.run = async <T>(argv: readonly string[]) => {
+      if (argv[0] === 'llm-prompt') return { hash: 'hash', env_model: 'provider/model', plan: { calls: 1, approx_input_tokens: 750 } } as T
+      started.resolve()
+      await reply.promise
+      return { reply: 'Private answer' } as T
+    }
+    const pending = h.controller.execute('analyze')
+    await started.promise
+    h.manager.getSessionId = () => 'switched'
+    reply.resolve()
+    expect((await pending).outcome).toBe('cancelled')
+    expect((await h.controller.execute('last')).text).toContain('No previous result')
+  })
+
+  test('bare /obs shows live setup progress, rejects overlapping refresh and stays closed after dismissal', async () => {
+    const h = await fixture()
+    setenv('TRAJVIZ_OBS_UPDATE_NOTICES', '0')
+    const capture = deferred<Snapshot>()
+    let count = 0
+    h.backend.snapshot = async () => { count++; return capture.promise }
+    h.backend.runtime.withSetupProgress = async (report, work) => {
+      report('One-time setup (1/3) · Creating Python environment…')
+      return work()
+    }
+    const pending = h.controller.command('', h.context)
+    await tick()
+    const overlay = h.overlays[0]!
+    expect(frame(overlay.component!, 56)).toContain('⏳ One-time setup (1/3)')
+    expect(frame(overlay.component!, 64)).toContain('Creating Python environment')
+    overlay.component!.handleInput!('r')
+    expect(count).toBe(1)
+    overlay.component!.handleInput!('\x1b')
+    capture.resolve(structuredClone(SNAPSHOT))
+    await pending
+    expect(h.controller.state.setup).toBeUndefined()
+    expect(overlay.closed).toBe(true)
+    expect(h.overlays).toHaveLength(1)
+    expect(h.widgets.filter(Boolean)).toHaveLength(0)
+  })
+
+  test('retry drafts only into an empty editor on request and never sends a message', async () => {
+    const h = await fixture()
+    let draft = ''
+    Object.assign(h.context.ui, { getEditorText: () => draft, setEditorText: (text: string) => { draft = text } })
+    const review = async (key: string, text: string) => {
+      const pending = h.controller.present({ text, retrySession: h.manager.getSessionId() }, h.context, true)
+      const screen = h.overlays.at(-1)!.component!
+      expect(frame(screen)).toContain('Nothing sent')
+      screen.handleInput!(key)
+      await pending
+    }
+    await review('n', 'cancel')
+    expect(draft).toBe('')
+    await review('y', 'two\nlines')
+    expect(draft).toBe('two\nlines')
+    await review('y', 'other prompt')
+    expect(draft).toBe('two\nlines')
+    expect(h.manager.getEntries()).toHaveLength(0)
+  })
+
   test('SDK execute returns read-only results and interactive overview updates only plugin UI', async () => {
     const h = await fixture()
     h.manager.appendMessage({ role: 'user', content: 'Keep this conversation unchanged.', timestamp: Date.now() })
     const before = JSON.stringify(h.manager.getEntries())
-    const result = await h.controller.execute('')
+    const result = await h.controller.execute('overview')
     expect(result.snapshot).toEqual(SNAPSHOT)
     expect(h.widgets.length).toBeGreaterThan(0)
-    expect(h.statuses.at(-1)).toContain('311 steps')
+    expect(h.statuses.at(-1)).toContain('ctx 71%')
+    expect(h.statuses.at(-1)).toContain('7 failed')
+    expect(h.statuses.at(-1)).toContain('edit loop')
     await h.controller.present(result, h.context)
     expect(h.overlays).toHaveLength(0)
     expect(h.notifications).toHaveLength(0)
@@ -71,10 +209,35 @@ describe('Pi controller state and cancellation', () => {
     expect(help.text).toContain('TrajViz for Pi')
     expect(JSON.stringify(h.manager.getEntries())).toBe(before)
     expect(h.tracked.map(({ feature, outcome }) => ({ feature, outcome }))).toEqual([{ feature: 'overview', outcome: 'success' }, { feature: 'help', outcome: 'success' }])
-    h.backend.snapshot = async () => ({ ...structuredClone(SNAPSHOT), counts: { ...SNAPSHOT.counts, issues: 1 } })
+    h.backend.snapshot = async () => ({ ...structuredClone(SNAPSHOT), issues: [], counts: { ...SNAPSHOT.counts, issues: 1 } })
     await h.controller.refresh()
     expect(h.statuses.at(-1)).toContain('1 issue')
     expect(h.statuses.at(-1)).not.toContain('1 issues')
+  })
+
+  test('footer uses host alert colors only for anomalies and honors statusline off and NO_COLOR', async () => {
+    const h = await fixture()
+    setenv('TERM', 'xterm-256color')
+    setenv('NO_COLOR', '1')
+    delete process.env.NO_COLOR
+    Object.assign(h.context.ui, { theme: { fg: (tone: string, text: string) => '[' + tone + '] ' + text } })
+    const snap = structuredClone(SNAPSHOT)
+    snap.engine_usage = { cost: { usd: 1.42 } }
+    h.backend.snapshot = async () => structuredClone(snap)
+    await h.controller.execute('help')
+    expect(h.statuses.at(-1)).toBeUndefined()
+    await h.controller.execute('')
+    expect(h.statuses.at(-1)).toContain('[error] × ctx 71% · $1.42 · 7 failed')
+    snap.tools.failed = 0
+    snap.context.current_pct = 81
+    await h.controller.refresh()
+    expect(h.statuses.at(-1)).toContain('[warning] ! ctx 81%')
+    setenv('NO_COLOR', '1')
+    await h.controller.refresh()
+    expect(h.statuses.at(-1)).toStartWith('! ctx 81%')
+    await h.controller.execute('statusline off')
+    await h.controller.execute('overview')
+    expect(h.statuses.at(-1)).toBeUndefined()
   })
 
   test('overlapping commands reject, cancellation propagates, and a later command recovers', async () => {
@@ -126,6 +289,50 @@ describe('Pi controller state and cancellation', () => {
     delayed.resolve({ ...SNAPSHOT, title: 'old current session' }); await refresh
     expect(oldSignal.aborted).toBe(true)
     expect(h.controller.state.snapshot).toHaveProperty('title', 'selected session')
+  })
+
+  test.each(['snapshot', 'error'])('pinning a saved session invalidates a live %s and timer started during selection', async outcome => {
+    const h = await fixture()
+    await h.controller.execute('pane')
+    const selecting = deferred<void>(), saved = deferred<Snapshot>(), live = deferred<Snapshot>()
+    h.backend.snapshot = async (_ctx, _signal, selector) => {
+      if (!selector) return live.promise
+      selecting.resolve()
+      return saved.promise
+    }
+    const pin = h.controller.execute('pane --session saved')
+    await selecting.promise
+    let progress!: (phase: string) => void
+    h.backend.runtime.withSetupProgress = async (report, work) => { progress = report; return work() }
+    const refreshing = h.controller.refresh()
+    h.controller.schedule(h.context)
+    saved.resolve({ ...SNAPSHOT, title: 'saved' })
+    await pin
+    progress('late live progress')
+    expect(h.controller.state.setup).toBeUndefined()
+    if (outcome === 'error') live.reject(new Error('late live failure'))
+    else live.resolve({ ...SNAPSHOT, title: 'live' })
+    expect(await refreshing).toBe('cancelled')
+    expect(h.controller.state.error).toBeUndefined()
+    expect(h.controller.state.snapshot).toHaveProperty('title', 'saved')
+    expect(h.controller.state.watchPaused).toBe(true)
+    expect((await h.controller.execute('cancel')).text).toBe('No obs command is running.')
+  })
+
+  test('a live refresh error during selection clears when the saved snapshot arrives', async () => {
+    const h = await fixture()
+    await h.controller.execute('pane')
+    const saved = deferred<Snapshot>()
+    h.backend.snapshot = async (_ctx, _signal, selector) => {
+      if (!selector) throw new Error('live refresh failed')
+      return saved.promise
+    }
+    const pin = h.controller.execute('pane --session saved')
+    expect(await h.controller.refresh()).toBe('error')
+    saved.resolve({ ...SNAPSHOT, title: 'saved' })
+    await pin
+    expect(h.controller.state.error).toBeUndefined()
+    expect(h.controller.state.snapshot).toHaveProperty('title', 'saved')
   })
 
   test('manual refresh retains a selected capture and automatic watch stays paused until returning current', async () => {
@@ -256,10 +463,10 @@ describe('Pi controller state and cancellation', () => {
 })
 
 describe('Pi output surfaces and overlays', () => {
-  test.each(['y', '\r', 'n', '\x1b', 'cancel', 'changed'])('auto-fix checks the reviewed token and active Pi branch on %p', async input => {
+  test.each(['y', 'enter', '\r', 'n', '\x1b', 'cancel', 'changed'])('auto-fix checks the reviewed token and active Pi branch on %p', async input => {
     const h = await fixture()
     const token = '0123456789abcdef01234567', calls: string[][] = []
-    const preview = 'Preview · #7\n' + 'Review proposed instructions\n'.repeat(35) + 'Only one new line'
+    const preview = 'Preview · #7\n⚠ Attachment present\n' + 'Review proposed instructions\n'.repeat(35) + '+ - Only one new line'
     const manual = `/obs auto_fix --issue 7 --apply ${token}`
     Object.assign(h.context, { isIdle: () => true, hasPendingMessages: () => false })
     h.manager.getSessionFile = () => path.join(h.directory, 'parent.jsonl')
@@ -280,19 +487,26 @@ describe('Pi output surfaces and overlays', () => {
     expect(overlay.options.blocked.kind).toBe('permission')
     const pane = overlay.component!
     pane.handleInput!('\r') // No acceptance before the first render.
-    expect(frame(pane)).toContain('[Apply fix]')
+    expect(frame(pane)).toContain('Esc/n Cancel · Enter review · y Apply fix')
+    expect(frame(pane)).toContain('⚠ Attachment present')
     pane.handleInput!('\x1b[F')
-    expect(frame(pane)).toContain('Only one new line')
+    expect(frame(pane)).toContain('+ - Only one new line')
     expect(frame(pane)).not.toContain(token)
     pane.handleInput!('\x1b[121;1:3u') // Key release
     pane.handleInput!('\x1b[13;1:2u') // Key repeat
     expect(overlay.closed).toBe(false)
     if (input === 'changed') h.manager.appendMessage({ role: 'user', content: 'New work', timestamp: Date.now() })
     if (input === 'cancel') await h.controller.execute('cancel')
-    else pane.handleInput!(input === 'changed' ? 'y' : input)
+    else if (input === 'enter' || input === '\r') {
+      pane.handleInput!('\r')
+      pane.handleInput!('\r') // queued Enter before the armed state has rendered
+      expect(overlay.closed).toBe(false)
+      expect(frame(pane)).toContain('Enter again to confirm')
+      pane.handleInput!(input === 'enter' ? '\r' : 'n')
+    } else pane.handleInput!(input === 'changed' ? 'y' : input)
     await pending
     expect(overlay.closed).toBe(true)
-    if (input === 'y' || input === '\r') {
+    if (input === 'y' || input === 'enter') {
       expect(forks).toBe(1)
       expect(calls[1]).toEqual([...calls[0]!, '--issue', '7', '--apply', token])
       expect(calls[2]).toEqual([...calls[1]!, '--fork-token', 'nonce', '--fork-id', 'forked'])
@@ -300,8 +514,52 @@ describe('Pi output surfaces and overlays', () => {
     } else {
       expect(forks).toBe(0)
       expect(calls).toHaveLength(1)
-      expect(h.notifications.at(-1)).toContain(input === 'changed' ? 'busy or changed' : 'cancelled')
+      expect(h.notifications.at(-1)).toContain(input === 'changed' ? 'busy or changed' : input === 'cancel' ? 'cancelled' : 'Cancelled — no changes made')
     }
+  })
+
+  test('a dirty preview stays read-only and never inserts the instruction into Pi’s editor', async () => {
+    const h = await fixture()
+    let draft = ''
+    Object.assign(h.context.ui, { getEditorText: () => draft, setEditorText: (value: string) => { draft = value } })
+    const pending = h.controller.present({ text: '⚠ Dirty worktree\n+ - Prefer bounded reads.', fixReview: { dirty: true, owner: h.manager.getSessionId() } }, h.context)
+    const overlay = h.overlays[0]!
+    const pane = overlay.component!
+    expect(frame(pane)).toContain('Read-only preview')
+    expect(frame(pane)).toContain('+ - Prefer bounded reads.')
+    expect(frame(pane)).not.toContain('[Apply fix]')
+    pane.handleInput!('y')
+    pane.handleInput!('\r')
+    expect(overlay.closed).toBe(false)
+    pane.handleInput!('\x1b')
+    await pending
+    expect(draft).toBe('')
+  })
+
+  test.each([true, false])('c explicitly copies only the reviewed line, dirty=%p', async dirty => {
+    const h = await fixture()
+    const owner = h.manager.getSessionId()
+    const line = dirty ? '- Prefer bounded reads.' : "cd -- '/tmp/clean checkout/project' && pi --session reviewed"
+    const copy = spyOn(pi, 'copyToClipboard').mockResolvedValue(undefined)
+    try {
+      const pending = h.controller.present({ text: 'Review\n' + line, fixReview: { dirty, owner, line } }, h.context)
+      const pane = h.overlays[0]!.component!
+      pane.handleInput!('c')
+      expect(frame(pane)).toContain(dirty ? 'c Copy instruction' : 'c Copy launch command')
+      pane.handleInput!('\x1b[99;1:2u') // Key repeat
+      expect(copy).not.toHaveBeenCalled()
+      pane.handleInput!('c')
+      await tick()
+      expect(copy.mock.calls).toEqual([[line]])
+      expect(frame(pane)).toContain('Copied')
+      h.manager.getSessionId = () => 'changed'
+      pane.handleInput!('c')
+      await tick()
+      expect(copy).toHaveBeenCalledTimes(1)
+      expect(frame(pane)).toContain('Cannot copy')
+      pane.handleInput!('\x1b')
+      await pending
+    } finally { copy.mockRestore() }
   })
 
   test('model confirmation owns the viewport and accepted calls restore a cancellable progress panel', async () => {
@@ -325,6 +583,8 @@ describe('Pi output surfaces and overlays', () => {
     expect(h.overlays[0]!.closed).toBe(true)
     expect(h.overlays[1]!.closed).toBe(false)
     expect(frame(h.overlays[1]!.component!)).toContain('Run model analysis?')
+    expect(frame(h.overlays[1]!.component!)).toContain('controlled/model · 5 model calls')
+    expect(frame(h.overlays[1]!.component!)).toContain('~500 input tokens')
     h.overlays[1]!.component!.handleInput!('y')
     await generating.promise
     expect(h.overlays).toHaveLength(3)
@@ -369,6 +629,13 @@ describe('Pi output surfaces and overlays', () => {
     expect(h.overlays[0]!.closed).toBe(true)
     const current = h.overlays[1]!
     expect(current.options.overlayOptions).toEqual({ width: '100%', maxHeight: '100%', anchor: 'top-left' })
+    const compact = current.component!.render(121)
+    expect(compact).toHaveLength(30)
+    expect(compact[0]).toBe(' '.repeat(121))
+    expect(compact[2]?.startsWith(' '.repeat(12))).toBe(true)
+    for (const line of compact) expect(visibleWidth(line)).toBe(121)
+    current.component!.handleInput!('f')
+    expect(current.component!.render(121)[0]?.trim()).not.toBeEmpty()
     const rendered = current.component!.render(80)
     expect(rendered).toHaveLength(30)
     for (const line of rendered) expect(visibleWidth(line)).toBe(80)
@@ -377,6 +644,36 @@ describe('Pi output surfaces and overlays', () => {
     expect(current.renders).toBeGreaterThan(0)
     await h.controller.execute('pane close')
     expect(current.closed).toBe(true)
+  })
+
+  test('Esc releases focus and /obs pane resumes the same tab, while 0 restores live selection', async () => {
+    const h = await fixture()
+    let hidden = false
+    const selectors: (string | undefined)[] = []
+    h.backend.snapshot = async (_ctx, _signal, selector) => {
+      selectors.push(selector)
+      return structuredClone(SNAPSHOT)
+    }
+    await h.controller.execute('pane --session saved')
+    h.controller.openPane()
+    const overlay = h.overlays[0]!
+    const pane = overlay.component!
+    overlay.options.onHandle({ setHidden: (value: boolean) => { hidden = value }, isHidden: () => hidden })
+    pane.handleInput!('6')
+    pane.handleInput!('\x1b')
+    expect(hidden).toBe(true)
+    expect(overlay.closed).toBe(false)
+    await h.controller.command('pane', h.context)
+    expect(hidden).toBe(false)
+    expect(h.overlays).toHaveLength(1)
+    expect(frame(pane)).toContain('Window source')
+    expect(frame(pane)).toContain('0 Live · Saved session')
+    pane.handleInput!('0')
+    await Bun.sleep(15)
+    expect(selectors).toEqual(['saved', undefined])
+    expect(frame(pane)).not.toContain('Saved session')
+    pane.handleInput!('x')
+    expect(overlay.closed).toBe(true)
   })
 
   test('pane dashboard action keeps the selected capture and displays its URL inside the full-screen pane', async () => {
@@ -402,6 +699,12 @@ describe('Pi output surfaces and overlays', () => {
     expect(served[0]).toContain('selected-run')
     expect(frame(pane)).toContain('Dashboard: http://127.0.0.1:7891/')
     expect(h.controller.state.dashboardUrl).toBe('http://127.0.0.1:7891/')
+    const copy = spyOn(pi, 'copyToClipboard').mockResolvedValue(undefined)
+    try {
+      pane.handleInput!('c')
+      await tick()
+      expect(copy.mock.calls).toEqual([['http://127.0.0.1:7891/']])
+    } finally { copy.mockRestore() }
   })
 
   test('pane dashboard links follow their selected session and disappear when that dashboard stops', async () => {
@@ -440,12 +743,67 @@ describe('Pi output surfaces and overlays', () => {
     h.overlays[1]!.mount()
     expect(h.overlays[1]!.closed).toBe(true)
     const next = await fixture('tui', true)
-    await next.controller.command('', next.context)
+    await next.controller.command('overview', next.context)
     expect(next.overlays).toHaveLength(1)
     const laterCommand = next.controller.execute('help')
     next.overlays[0]!.mount()
     expect(next.overlays[0]!.closed).toBe(true)
     await laterCommand
+  })
+
+  test('view navigation uses actual clipped page counts, preserves saved selectors and copies only visible results', async () => {
+    const h = await fixture()
+    const calls: string[] = [], offsets: number[] = []
+    h.backend.source = async (_ctx, selector) => {
+      calls.push(selector!)
+      return { sessionID: 'saved', transcript: 'example', artifacts: h.directory, argv: [] }
+    }
+    h.backend.runtime.run = async <T>(args: readonly string[]) => {
+      const offset = Number(args[args.indexOf('--offset') + 1])
+      offsets.push(offset)
+      const count = offset === 1 ? 2 : 1
+      return { view: { title: 'Timeline' }, path: 'view.json', rows_total: 6, page: { offset, count, total: 6, unit: 'rows' },
+        inline: { series: 'Recorded page ' + offset } } as T
+    }
+    const read = async (n: number) => {
+      for (let i = 0; i < 80 && h.overlays.length < n; i++) await Bun.sleep(5)
+      return h.overlays[n - 1]!.component!
+    }
+    const copy = spyOn(pi, 'copyToClipboard').mockResolvedValue(undefined)
+    try {
+      const run = h.controller.command('timeline --session "saved file" --limit 3 --offset 1', h.context)
+      const first = await read(2)
+      expect(frame(first)).toContain('Rows 2–3 of 6')
+      first.handleInput!('n')
+      const second = await read(4)
+      expect(frame(second)).toContain('Rows 4–4 of 6')
+      expect(frame(second)).toContain('b Previous')
+      second.handleInput!('c')
+      await tick()
+      expect(copy.mock.calls[0]?.[0]).toContain('Recorded page 3')
+      second.handleInput!('b')
+      const back = await read(6)
+      expect(frame(back)).toContain('Rows 2–3 of 6')
+      expect(offsets).toEqual([1, 3, 1])
+      expect(calls).toEqual(['saved file', 'saved file', 'saved file'])
+      back.handleInput!('x')
+      await run
+    } finally { copy.mockRestore() }
+  })
+
+  test('comparison tables keep columns when they fit and reflow on resize', async () => {
+    const h = await fixture()
+    const text = 'Comparison\n\n| Metric | reference | compared |\n|---|---|---|\n| steps | 2 | 5 |\n| tokens | — | 800 |'
+    const showing = h.controller.present({ text, table: true }, h.context)
+    const screen = h.overlays[0]!.component!
+    const wide = frame(screen, 56)
+    expect(wide).toMatch(/Metric +reference +compared/)
+    expect(wide).toMatch(/steps +2 +5/)
+    expect(wide).toMatch(/tokens +— +800/)
+    expect(frame(screen, 25)).toContain('reference: 2')
+    expect(frame(screen, 56)).toBe(wide)
+    screen.handleInput!('\x1b')
+    await showing
   })
 
   test('result screens scroll without source mutations or terminal injection', async () => {
@@ -491,7 +849,8 @@ test('installed Pi loader recognizes the native default extension and command li
   expect(extension.handlers.has('session_switch')).toBe(false)
   const native = extension.commands.get('obs')!
   expect((await native.getArgumentCompletions!('dash'))?.map(row => row.value)).toEqual(['dashboard'])
-  expect((await native.getArgumentCompletions!('help l'))?.map(row => row.value)).toEqual(['help label'])
+  expect((await native.getArgumentCompletions!('help l'))?.map(row => row.value)).toEqual(['help labels', 'help label', 'help last'])
+  expect((await native.getArgumentCompletions!('help a'))?.map(row => row.value)).toContain('help auto_fix')
   for (const command of ['issue_export', 'auto_fix', 'help', 'help label', 'label', 'pane']) expect(await native.getArgumentCompletions!(command)).toBeNull()
   const before = JSON.stringify(h.manager.getEntries())
   for (const handler of extension.handlers.get('session_start')!) await handler({ type: 'session_start', reason: 'startup' }, h.context)

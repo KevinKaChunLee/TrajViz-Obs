@@ -100,7 +100,7 @@ function host(on: On, world: World = {}): Host {
       const state = { ...runtimeState(VENV_PY), pythonOption: req.pythonOption, trajviz: (world.commands?.[VENV_PY]?.stdout.trim() || '0.7.1'), extras: [...new Set(['llm', 'charts', 'zstd', ...req.extras])], source: req.source, ...(req.local ? { sourceCwd: CWD } : {}), createdAt: 1 }
       files[STATE_PATH] = JSON.stringify(state)
 
-      yield { stream: 'stderr' as const, text: 'Installed\n' }
+      yield { stream: 'stderr' as const, text: 'obs-phase: create\nPrivate installer output\nobs-phase: install\nobs-phase: verify\n' }
       yield { stream: 'stdout' as const, text: JSON.stringify(state) }
       return { value: { code: 0, signal: null } }
     }
@@ -198,19 +198,29 @@ test('scorecard resolves every other run and separates its table from the host p
     bridge: { resolve: [resolved('b'), resolved('c')], scorecard: json({ path: `${ARTIFACTS}/compare/scorecard.json`, rows: [], text }) },
   })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  const out = await obs($, 'scorecard b c --labels me,b,c --fuzzy-commands --no-self')
+  const out = await obs($, 'scorecard b c --labels b,c --fuzzy-commands --no-self')
   expect(bridgeCalls(ran)).toEqual([
     [...RESOLVE, '--session', 'b'],
     [...RESOLVE, '--session', 'c'],
-    ['scorecard', ...SESSION_ARGV, '--others', '/x/b.jsonl', '/x/c.jsonl', '--fuzzy-commands', '--labels', 'me,b,c', '--no-self'],
+    ['scorecard', '--transcript', '/x/b.jsonl', '--artifacts', ARTIFACTS, '--others', '/x/b.jsonl', '/x/c.jsonl', '--fuzzy-commands', '--labels', 'b,c', '--no-self'],
   ])
   expect(out.text).toBe(`Scorecard\n\n${text}\n\nScorecard views written to ${ARTIFACTS}/compare/scorecard.json.`)
   const displayed = `trajviz-obs: ${out.text}`
   expect(displayed.split('\n\n')[1]).toBe(text)
-  const usage = 'Usage: /obs scorecard <session|path> [<session|path>...] [--fuzzy-commands] [--labels a,b] [--no-self]'
+  const usage = 'Usage: /obs scorecard <session|path> [<session|path>...] [--fuzzy-commands] [--labels a,b] [--no-self | --reverse]'
   expect((await obs($, 'scorecard')).text).toBe(usage)
   expect((await obs($, 'scorecard b --labels')).text).toBe(usage)
   expect(bridgeCalls(ran)).toHaveLength(3)
+})
+
+test('scorecard accepts the same reverse option as compare and rejects conflicting baselines before loading anything', async ($, on) => {
+  const { ran } = host(on, { bridge: { resolve: resolved('prior'), scorecard: json({ path: '/out.json', text: 'Baseline · current' }) } })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  expect((await obs($, 'scorecard prior --no-self')).text).toContain('at least two')
+  expect((await obs($, 'scorecard prior other --reverse --no-self')).text).toContain('either --reverse or --no-self')
+  expect(bridgeCalls(ran)).toHaveLength(0)
+  expect((await obs($, 'scorecard prior --reverse')).text).toContain('Baseline · current')
+  expect(bridgeCalls(ran)[1]).toEqual(['scorecard', ...SESSION_ARGV, '--others', '/x/prior.jsonl', '--reverse'])
 })
 
 test('converge-cli passes its arguments through and names the report or prints the summary', async ($, on) => {
@@ -369,9 +379,14 @@ test('setup --extras all builds a single generation and reuses it on the next se
   const out = await obs($, 'setup --extras all')
   expect(setupRequests(spawned).map(r => r.extras)).toEqual([['llm', 'charts', 'zstd', 'app']])
   expect(JSON.parse(files[STATE_PATH] as string).extras).toEqual(['llm', 'charts', 'zstd', 'app'])
-  expect(out.text).toBe(`TrajViz 0.7.1 is set up at ${VENV_PY} (source ${SOURCE}; extras llm, charts, zstd, app).`)
+  expect(out.text).toBe(`TrajViz 0.7.1 is set up at ${VENV_PY} (source ${SOURCE}; extras llm, charts, zstd, app).\nNext: /obs`)
   // Progress went to the status line, cleared at the end; the first run's toast, no ask.
-  expect(statuses[0]).toBe('obs setup: Installed')
+  expect(statuses.slice(0, 3)).toEqual([
+    'obs setup: One-time setup (1/3) · Creating Python environment…',
+    'obs setup: One-time setup (2/3) · Installing agent-trajviz…',
+    'obs setup: One-time setup (3/3) · Verifying the runtime…',
+  ])
+  expect(statuses.join('\n')).not.toContain('Private installer')
   expect(statuses[statuses.length - 1]).toBeUndefined()
   expect(toasts).toEqual(['obs: setting up TrajViz for the first time; downloading packages'])
   expect(bridgeCalls(ran)).toEqual([])
@@ -386,7 +401,7 @@ test('setup alone leaves a ready environment alone; --extras names are checked; 
     commands: { uv: { exitCode: 0, stdout: 'uv 0.9.0\n' }, [VENV_PY]: { exitCode: 0, stdout: '0.7.2\n' } },
   })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  expect((await obs($, 'setup')).text).toBe(`TrajViz 0.7.1 is set up at ${VENV_PY} (source ${SOURCE}; extras llm, charts, zstd).`)
+  expect((await obs($, 'setup')).text).toBe(`TrajViz 0.7.1 is set up at ${VENV_PY} (source ${SOURCE}; extras llm, charts, zstd).\nNext: /obs`)
   expect((await obs($, 'setup --extras none')).text).toContain('extras llm, charts, zstd)')
   expect((await obs($, 'setup --extras llm')).text).toContain('extras llm, charts, zstd)')
   expect(spawned).toEqual([])
@@ -463,7 +478,7 @@ test('manual setup and a later automatic rebuild restore the enabled summary aft
   // The source is now different from config, so a regular export rebuilds it.
   await obs($, 'json')
   await h.clock.settle()
-  expect(h.statuses[0]).toBe('obs setup: Installed')
+  expect(h.statuses[0]).toBe('obs setup: One-time setup (1/3) · Creating Python environment…')
   expect(h.statuses.at(-1)).toBe(line)
   expect(setupRequests(h.spawned)).toHaveLength(2)
 })
@@ -516,27 +531,35 @@ test('doctor identifies a stale session pin without launching it and overview re
   expect(bridgeCalls(h.ran).map(argv => argv[0])).toEqual(['snapshot', 'doctor'])
 })
 
-test('doctor is a table of the bridge\'s doctor and the environment', async ($, on) => {
-  const { ran } = host(on, { extras: ['llm', 'charts', 'zstd'], bridge: { doctor: json(DOCTOR) } })
+test('doctor separates core readiness from on-demand features without checking session model credentials', async ($, on) => {
+  const { ran } = host(on, { bridge: { doctor: json(DOCTOR) } })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const out = await obs($, 'doctor')
+  expect(bridgeCalls(ran)).toEqual([['doctor', '--cwd', CWD, '--skip-llm-env']])
+  const lines = out.text!.split('\n')
+  expect(lines.slice(0, 5)).toEqual(['obs doctor', '', 'Core · ✓ Ready', '  host          Claude Code', '  python        3.12.4'])
+  expect(lines[5]).toMatch(/^ {2}trajviz {7}0\.7\.1 at \//)
+  expect(lines[6]).toMatch(new RegExp(`^  environment {3}${VENV_PY} \\(built 2025-10-2[23] \\d\\d:\\d\\d:\\d\\d\\)$`))
+  expect(lines.slice(7)).toEqual([
+    '  plugins       none', '', 'Optional',
+    '  llm mode      session (analysisModel sonnet, labelModel haiku)',
+    '  dashboard     On demand · /obs dashboard',
+    '  extras        llm, charts',
+    '  attribution   Reference diagnosis is off',
+  ])
+  expect(out.text).not.toMatch(/not ready|not available|API_KEY|llm env/)
+})
+
+test('doctor reports missing environment variable names only in env mode', { options: { llm: 'env' } }, async ($, on) => {
+  const { ran } = host(on, { bridge: { doctor: json(DOCTOR) } })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const out = await obs($, 'doctor')
   expect(bridgeCalls(ran)).toEqual([['doctor', '--cwd', CWD]])
-  const lines = out.text!.split('\n')
-  expect(lines[0]).toBe('obs doctor')
-  // `createdAt` (NOW) in local time, as the sessions table prints start times.
-  expect(lines[1]).toMatch(new RegExp(`^  environment {3}${VENV_PY} \\(built from ${SOURCE.replace(/[.<>]/g, '\\$&')} on 2025-10-2[23] \\d\\d:\\d\\d:\\d\\d\\)$`))
-  expect(lines[2]).toBe('  python        3.12.4')
-  expect(lines[3]).toMatch(/^ {2}trajviz {7}0\.7\.1 at \//)
-  expect(lines[4]).toBe('  plugins       none')
-  expect(lines[5]).toBe('  extras        llm, charts installed; app not installed (/obs setup --extras app)')
-  expect(lines[6]).toBe('  attribution   not available: Attribution is not available here.')
-  expect(lines[7]).toBe('  llm env       not ready: ANALYZE_MODEL, ANALYZE_API_KEY unset (names only)')
-  expect(lines[8]).toBe('  reference     TRAJVIZ_REFERENCE_ROOT unset')
-  expect(lines[9]).toBe('  llm mode      session (analysisModel sonnet, labelModel haiku)')
-  expect(lines).toHaveLength(10)
+  expect(out.text).toContain('Core · ✓ Ready')
+  expect(out.text).toContain('  llm env       Set ANALYZE_MODEL, ANALYZE_API_KEY')
 })
 
-test('doctorText: every extra, plugins, a ready llm env, env mode and a reference root', () => {
+test('doctorText reports working extras, attribution and provider settings, and does not echo authenticated package URLs', () => {
   const doc: DoctorDoc = {
     ...DOCTOR,
     plugins: { loaded: ['my_plugin', 'other'], error: null },
@@ -545,39 +568,54 @@ test('doctorText: every extra, plugins, a ready llm env, env mode and a referenc
     llm_env: { available: true, ready: true, missing: [], reason: null },
     reference_root: '/refs',
   }
-  const state = { python: VENV_PY, trajviz: '0.5.1', extras: ['llm', 'charts', 'zstd', 'app'], source: SOURCE, createdAt: NOW }
-  const lines = doctorText(doc, state, { llm: 'env', analysisModel: 'session', labelModel: 'haiku' }).split('\n')
-  expect(lines[4]).toBe('  plugins       my_plugin, other')
-  expect(lines[5]).toBe('  extras        llm, charts, app installed')
-  expect(lines[6]).toBe('  attribution   available')
-  expect(lines[7]).toBe('  llm env       ready')
-  expect(lines[8]).toBe('  reference     /refs')
-  expect(lines[9]).toBe("  llm mode      env (TrajViz's own client from ANALYZE_*/LABEL_*)")
-  const broken = doctorText({ ...doc, plugins: { loaded: [], error: 'my_plugin: ImportError: no' }, llm_env: { available: false, ready: false, missing: [], reason: 'no llm extra' } }, state, {}).split('\n')
-  expect(broken[4]).toBe('  plugins       error: my_plugin: ImportError: no')
-  expect(broken[7]).toBe('  llm env       no llm extra')
-  expect(broken[9]).toBe('  llm mode      session (analysisModel sonnet, labelModel haiku)')
-  const trimmed = doctorText(doc, state, { analysisModel: '  opus  ', labelModel: ' \t ' }).split('\n')
-  expect(trimmed[9]).toBe('  llm mode      session (analysisModel opus, labelModel haiku)')
-  const spaced = doctorText(doc, state, { analysisModel: '  ', labelModel: '  haiku  ' }).split('\n')
-  expect(spaced[9]).toBe('  llm mode      session (analysisModel sonnet, labelModel haiku)')
+  const state = { python: VENV_PY, trajviz: '0.7.1', extras: ['llm', 'charts', 'zstd', 'app'], source: 'https://user:secret@example.invalid', createdAt: NOW }
+  const text = doctorText(doc, state, { llm: 'env', analysisModel: 'session', labelModel: 'haiku' })
+  expect(text).toContain('  plugins       my_plugin, other')
+  expect(text).toContain('  extras        llm, charts, app')
+  expect(text).toContain('  attribution   available')
+  expect(text).toContain('  llm env       ready')
+  expect(text).toContain('  reference     /refs')
+  expect(text).toContain("  llm mode      env (TrajViz's own client from ANALYZE_*/LABEL_*)")
+  expect(text).not.toContain('secret')
+  const broken = doctorText({ ...doc, plugins: { loaded: [], error: 'my_plugin: ImportError: no' } }, state, {})
+  expect(broken).toContain('Core · Needs attention')
+  expect(broken).toContain('  plugins       error · my_plugin: ImportError: no')
+  expect(broken).not.toContain('✓ Ready')
+  const trimmed = doctorText(doc, state, { analysisModel: '  opus  ', labelModel: ' \t ' })
+  expect(trimmed).toContain('  llm mode      session (analysisModel opus, labelModel haiku)')
+  const spaced = doctorText(doc, state, { analysisModel: '  ', labelModel: '  haiku  ' })
+  expect(spaced).toContain('  llm mode      session (analysisModel sonnet, labelModel haiku)')
 })
 
-test('doctor without an environment is the setup line, and a broken one its error under the environment', async ($, on) => {
-  const { ran } = host(on, { extras: null })
+test('doctor never marks a runtime whose version changed as ready', async ($, on) => {
+  const { spawned } = host(on, { bridge: { doctor: json({ ...DOCTOR, trajviz: { ...DOCTOR.trajviz, version: '0.7.2' } }) } })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  expect((await obs($, 'doctor')).text).toBe('TrajViz is not set up yet: run /obs setup, or /obs, which sets it up first.')
-  expect(bridgeCalls(ran)).toEqual([])
+  const text = (await obs($, 'doctor')).text
+  expect(text).toContain('Core · Needs attention')
+  expect(text).toContain('/obs setup')
+  expect(text).not.toContain('✓ Ready')
+  expect(spawned).toEqual([])
+})
+
+test('doctor without an environment offers setup without running it', async ($, on) => {
+  const { ran, spawned } = host(on, { extras: null })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const text = (await obs($, 'doctor')).text
+  expect(text).toContain('Core · Setup needed')
+  expect(text).toContain('/obs setup')
+  expect(text).toContain('No packages were installed.')
+  expect(ran).toEqual([])
+  expect(spawned).toEqual([])
 })
 
 test('doctor with a broken environment keeps the environment lines and ends with the error', async ($, on) => {
   host(on, { bridge: { doctor: envelope('load_error', "agent_trajviz is missing or broken: No module named 'agent_trajviz'") } })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  const lines = (await obs($, 'doctor')).text!.split('\n')
-  expect(lines[0]).toBe('obs doctor')
-  expect(lines[1]).toContain('environment')
-  expect(lines[2]).toBe("  error         agent_trajviz is missing or broken: No module named 'agent_trajviz'")
-  expect(lines[3]).toContain('/obs setup')
+  const text = (await obs($, 'doctor')).text!
+  expect(text).toContain('Core · Needs attention')
+  expect(text).toContain('environment')
+  expect(text).toContain("  error         agent_trajviz is missing or broken: No module named 'agent_trajviz'")
+  expect(text).toContain('/obs setup')
 })
 
 test('setupText', () => {

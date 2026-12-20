@@ -2,9 +2,8 @@
 // trajviz_obs_cli.py <subcommand> …` in the session's working directory,
 // one JSON document back on stdout, the bridge's error envelope raised as a
 // BridgeError. `runBridge` is `$.process.run` under a deadline; `spawnBridge`
-// is `$.process.spawn` with none, for a subcommand whose length is the
-// person's choice (`label`: one request per step). Every helper taking `$`
-// is a function declaration (validate follows `$` into one).
+// is `$.process.spawn` with streamed progress and an optional deadline.
+// Every helper taking `$` is a function declaration (validate follows `$` into one).
 import type { EngineInterface, ProcessRunResult } from 'claude-code'
 import { forgetRuntimeCheck, isProcessWithheld, readEnvState } from './python'
 
@@ -131,14 +130,14 @@ export async function runBridge<T>($: EngineInterface, argv: string[], opts: { t
 }
 
 /**
- * Runs the bridge subcommand `argv` through `$.process.spawn`, with no
- * deadline, and answers its document once the child ends: for a subcommand
- * as long as the person asked for (`label` in env mode makes one request per
- * step, and a confirmed run may take longer than `$.process.run` allows).
+ * Runs the bridge subcommand `argv` through `$.process.spawn` and answers
+ * its document when the child ends. Labeling has no overall deadline.
  * Stdout is bounded as for process.run, stderr retains only its tail. An
  * aborted or oversized run closes the stream, which ends the child.
  */
-export async function spawnBridge<T>($: EngineInterface, argv: string[]): Promise<T> {
+export async function spawnBridge<T>($: EngineInterface, argv: string[], opts: {
+  timeoutMs?: number; stderr?: (chunk: string) => void
+} = {}): Promise<T> {
   const command = await launcherArgv($, argv)
   const name = argv[0] ?? 'bridge'
   const text = { stdout: '', stderr: '' }
@@ -147,9 +146,14 @@ export async function spawnBridge<T>($: EngineInterface, argv: string[]): Promis
   try {
     const child = $.process.spawn({ argv: command, cwd: await $.session.cwd() })
     let done = false
+    let timer: ReturnType<EngineInterface['clock']['after']> | undefined
+    const timeout = opts.timeoutMs
+    const deadline = timeout && new Promise<never>((_, reject) => {
+      timer = $.clock.after(timeout, () => reject(new BridgeError('run_failed', `obs ${name} timed out.`)))
+    })
     try {
       for (;;) {
-        const r = await child.next()
+        const r = await (deadline ? Promise.race([child.next(), deadline]) : child.next())
         if (r.done) {
           ended = r.value
           done = true
@@ -160,11 +164,18 @@ export async function spawnBridge<T>($: EngineInterface, argv: string[]): Promis
           stdoutBytes += new TextEncoder().encode(chunk).length
           if (stdoutBytes > MAX_BRIDGE_BYTES) throw new BridgeError('truncated', `obs ${name}: the bridge's output exceeded 4 MiB; run it with fewer --max-steps.`)
           text.stdout += chunk
-        } else text.stderr = (text.stderr + chunk).slice(-STDERR_TAIL_CHARS)
+        } else {
+          opts.stderr?.(chunk)
+          text.stderr = (text.stderr + chunk).slice(-STDERR_TAIL_CHARS)
+        }
       }
     } finally {
+      timer?.cancel()
       if (!done) {
-        try { await child.return({ code: null, signal: null }) } catch { /* Preserve the original failure. */ }
+        // A pending pull may not settle at the deadline. Signal shutdown without
+        // waiting on a timed-out stream or masking the original failure.
+        const closed = child.return({ code: null, signal: null }).catch(() => {})
+        if (!deadline) await closed
       }
     }
   } catch (e) {

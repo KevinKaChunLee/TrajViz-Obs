@@ -317,10 +317,10 @@ export async function findPython(
 
 /** The bootstrap emits progress on stderr and one bounded state document on stdout. */
 async function runBootstrap($: EngineInterface, argv: readonly string[], options: PluginOptions, extras: readonly string[], report: (line: string) => void): Promise<EnvState> {
-  let stdout = '', pending = '', last = ''
-  const emit = (line: string): void => {
+  let stdout = '', pending = ''
+  const emit = async (line: string): Promise<void> => {
     const text = line.slice(-4096).replace(/\r$/, '')
-    if (text.trim()) { last = text; report(text) }
+    if (text.trim()) await report(text)
   }
   const child = $.process.spawn({ argv, cwd: await $.session.cwd() })
   // A clock.sleep consumes the hook's own time budget. Schedule a watchdog
@@ -342,7 +342,7 @@ async function runBootstrap($: EngineInterface, argv: readonly string[], options
       } else {
         const lines = (pending + chunk.value.text).split('\n')
         pending = (lines.pop() ?? '').slice(-4096)
-        for (const line of lines) emit(line)
+        for (const line of lines) await emit(line)
       }
     }
   } finally {
@@ -353,11 +353,11 @@ async function runBootstrap($: EngineInterface, argv: readonly string[], options
       void child.return({ code: null, signal: null }).catch(() => {})
     }
   }
-  emit(pending)
+  await emit(pending)
   let result: unknown
   try { result = JSON.parse(stdout) } catch { /* Report malformed output below. */ }
   const error = typeof result === 'object' && result !== null && 'error' in result ? (result as { error?: { message?: unknown } }).error : undefined
-  if (code !== 0 || error) throw new Error(`obs setup: ${typeof error?.message === 'string' ? error.message : `bootstrap exited with ${code ?? 'a signal'}${last ? `: ${last}` : ''}`}`)
+  if (code !== 0 || error) throw new Error(`obs setup: ${typeof error?.message === 'string' ? error.message : `bootstrap exited with ${code ?? 'a signal'}. Check Python and retry /obs setup.`}`)
   if (!isEnvState(result) || needsSetup(result, options) || !extras.every(extra => result.extras.includes(extra)) || !await usableState($, result)) throw new Error('obs setup: bootstrap returned an invalid environment document.')
   // The worker just verified this generation under its install lock.
   verification = { session: await $.session.id(), python: result.python, version: result.trajviz, ready: Promise.resolve(true) }

@@ -5,17 +5,48 @@ import type { Snapshot } from './types.js'
 
 type Model = ReturnType<typeof charts>
 type Geometry = { width: number; height: number; left: number; right: number; top: number; bottom: number; x(step: number): number; y(value: number, maximum: number): number }
-const colors = { fresh: 'var(--obs-info)', cache_read: 'var(--obs-success)', cache_write: 'var(--obs-warning)', output: 'var(--obs-agent)', unknown: 'var(--obs-neutral)' }
+export const chartStyles = `
+.obs-chart{--obs-output:light-dark(#b43176,#ff9bce);--obs-context:light-dark(#04746d,#53dccc)}
+.obs-chart-title{display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap;margin:0 0 6px}
+.obs-chart .obs-chart-title h4{margin:0}
+.obs-chart .obs-button{padding:2px 7px;min-height:25px;font-size:12px;color:var(--obs-info)}
+.obs-chart-plot{position:relative}
+.obs-chart-plot[role=slider]{cursor:crosshair}
+.obs-chart-plot:focus-visible{outline:2px solid var(--obs-info);outline-offset:2px;border-radius:4px}
+.obs-chart-tip{position:absolute;z-index:1;pointer-events:none;max-width:min(88%,300px);box-sizing:border-box;padding:5px 8px;border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:5px;box-shadow:0 2px 8px #0002;background:light-dark(#fff,#222);color:light-dark(#222,#fff);font-size:12px;line-height:1.35;white-space:pre-line;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+`
+const colors = { fresh: 'var(--obs-info)', cache_read: 'var(--obs-success)', cache_write: 'var(--obs-warning)', output: 'var(--obs-output)', context: 'var(--obs-context)', unknown: 'var(--obs-neutral)' }
+const laneColors = ['var(--obs-agent)', colors.fresh, colors.cache_read, colors.cache_write, colors.output, colors.context, 'light-dark(#b14524,#ff9d82)', 'light-dark(#6552c7,#ada6ff)']
 const channelNames = { fresh: 'Fresh input', cache_read: 'Cache read', cache_write: 'Cache written', output: 'Output' }
 const channels = ['fresh', 'cache_read', 'cache_write', 'output'] as const
+const precise = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 15 })
+const rounded = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 4 })
 const number = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? '—'
-  : Number.isInteger(value) ? value.toLocaleString() : value.toLocaleString(undefined, { maximumSignificantDigits: 15 })
-const axisNumber = (value: number) => Math.abs(value) >= 1000 ? compact(value) : value.toLocaleString(undefined, { maximumSignificantDigits: 4 })
+  : Number.isInteger(value) ? value.toLocaleString() : precise.format(value)
+const axisNumber = (value: number) => Math.abs(value) >= 1000 ? compact(value) : rounded.format(value)
 const range = (bin: { start: number; end: number; step: number | null }) => `${bin.start === bin.end ? `Step ${bin.start}` : `Steps ${bin.start}–${bin.end}`}${bin.step != null && bin.start !== bin.end ? ` · sample at step ${bin.step}` : ''}`
-const shorten = (value: string, length = 16) => { const chars = Array.from(safeText(value)); return chars.length > length ? chars.slice(0, length - 1).join('') + '…' : chars.join('') }
+const labelWidth = (g: Geometry) => Math.min(260, Math.round(g.width * .36))
+function rowLabel(value: string, width: number) {
+  const chars = Array.from(safeText(value))
+  let used = 0
+  for (const [index, char] of chars.entries()) {
+    used += /[^\x00-\xff]/.test(char) ? 11 : /[WM@]/.test(char) ? 9 : 6
+    if (used > width - 8) return chars.slice(0, Math.max(1, index - 1)).join('') + '…'
+  }
+  return chars.join('')
+}
 
-function Frame(props: { title: string; description: string; caption?: string; height?: number; legend?: { label: string; color: string }[]; empty?: string; children(g: Geometry): JSX.Element; axis?: Model['axis'] }) {
+// A single keyboard stop per plot. Pointer movement snaps to a step or activity
+// range across the whole plot, even when the visible mark is just a pixel wide.
+type Point = { x: number; end?: number; y?: number; text: string }
+function Frame(props: {
+  title: string; description: string; caption?: string; height?: number; empty?: string; action?: JSX.Element
+  legend?: { label: string; color: string }[]; axis?: Model['axis']
+  points(g: Geometry): Point[]; children(g: Geometry): JSX.Element
+}) {
   const [width, setWidth] = createSignal(480)
+  const [highlight, setHighlight] = createSignal(false)
+  const [index, setIndex] = createSignal(0)
   const id = createUniqueId()
   let host: HTMLDivElement | undefined
   onMount(() => {
@@ -27,21 +58,77 @@ function Frame(props: { title: string; description: string; caption?: string; he
     observer.observe(host)
     onCleanup(() => observer.disconnect())
   })
-  const geometry = (): Geometry => {
-    const w = width(), h = props.height ?? 156, left = 44, right = w - 12, top = 24, bottom = h - 26
+  const geometry = createMemo((): Geometry => {
+    const w = width(), h = props.height ?? 156, left = 44, right = w - 12, top = 32, bottom = h - 26
     const axis = props.axis ?? { start: 0, end: 1 }, span = axis.end - axis.start + 1
     return { width: w, height: h, left, right, top, bottom,
       x: step => left + (step - axis.start + 0.5) / span * (right - left),
       y: (value, maximum) => bottom - Math.max(0, value) / Math.max(maximum, Number.MIN_VALUE) * (bottom - top) }
+  })
+  const points = createMemo(() => props.empty ? [] : props.points(geometry()))
+  const position = () => Math.min(index(), points().length - 1)
+  const current = () => points()[position()]
+  const inspect = (event: PointerEvent & { currentTarget: HTMLDivElement }) => {
+    const bounds = event.currentTarget.getBoundingClientRect()
+    if (!points().length || !bounds.width || !bounds.height) return
+    const x = (event.clientX - bounds.left) / bounds.width * geometry().width
+    const y = (event.clientY - bounds.top) / bounds.height * geometry().height
+    let match = 0, dy = Infinity, dx = Infinity
+    for (const [i, point] of points().entries()) {
+      const row = Math.abs((point.y ?? y) - y), gap = Math.max(0, point.x - x, x - (point.end ?? point.x))
+      if (row < dy || (row === dy && gap < dx)) { match = i; dy = row; dx = gap }
+    }
+    setIndex(match)
+    setHighlight(true)
+  }
+  const navigate = (event: KeyboardEvent) => {
+    if (!points().length || event.altKey || event.metaKey || event.ctrlKey) return
+    const last = points().length - 1
+    const next = () => setIndex(Math.min(last, position() + 1))
+    const previous = () => setIndex(Math.max(0, position() - 1))
+    switch (event.key) {
+      case 'Home': setIndex(0); break
+      case 'End': setIndex(last); break
+      case 'ArrowLeft': previous(); break
+      case 'ArrowRight': next(); break
+      case 'ArrowDown': current()?.y === undefined ? previous() : next(); break
+      case 'ArrowUp': current()?.y === undefined ? next() : previous(); break
+      case 'Escape': if (!highlight()) return; break
+      default: return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    setHighlight(event.key !== 'Escape')
   }
   return <section class="obs-chart" aria-label={props.title}>
-    <h4>{props.title}</h4>
-    <div ref={host} class="obs-chart-plot"><Show when={!props.empty} fallback={<p class="obs-chart-empty">{props.empty}</p>}><svg width="100%" height={props.height ?? 156} viewBox={`0 0 ${width()} ${props.height ?? 156}`} role="img" aria-labelledby={`${id}-title ${id}-description`}><title id={`${id}-title`}>{props.title}</title><desc id={`${id}-description`}>{props.description}</desc>{props.children(geometry())}</svg></Show></div>
+    <div class="obs-chart-title"><h4>{props.title}</h4>{props.action}</div>
+    <div ref={host} class="obs-chart-plot" role={current() ? 'slider' : undefined} tabIndex={current() ? 0 : undefined}
+      aria-label={current() ? props.title : undefined} aria-describedby={current() ? id : undefined}
+      aria-valuemin={current() ? 1 : undefined} aria-valuemax={points().length || undefined}
+      aria-valuenow={current() ? position() + 1 : undefined} aria-valuetext={current()?.text}
+      onPointerMove={inspect} onPointerDown={inspect} onPointerLeave={() => setHighlight(false)}
+      onFocus={() => setHighlight(true)} onBlur={() => setHighlight(false)} onKeyDown={navigate}>
+      <Show when={!props.empty} fallback={<p class="obs-chart-empty">{props.empty}</p>}>
+        <svg width="100%" height={geometry().height} viewBox={`0 0 ${width()} ${geometry().height}`} aria-hidden="true">
+          {props.children(geometry())}
+          <Show when={highlight() && current()}>{point => point().y === undefined
+            ? <line x1={point().x} x2={point().x} y1={geometry().top} y2={geometry().bottom} stroke="currentColor" stroke-dasharray="2 2" />
+            : <rect x={point().x} y={(point().y ?? 0) - 10} width={Math.max(2, (point().end ?? point().x) - point().x)} height={20} fill="none" stroke="currentColor" />
+          }</Show>
+        </svg>
+        <Show when={highlight() && current()}>{point =>
+          <div class="obs-chart-tip" aria-hidden="true" style={{
+            [point().x < width() / 2 ? 'right' : 'left']: '0',
+            [(point().y ?? Infinity) < geometry().height / 2 ? 'bottom' : 'top']: '0',
+          }}>{point().text}</div>
+        }</Show>
+      </Show>
+    </div>
     <Show when={props.legend?.length}><div class="obs-chart-legend"><For each={props.legend}>{item => <span><span class="obs-chart-swatch" style={{ 'background-color': item.color }} aria-hidden="true" />{item.label}</span>}</For></div></Show>
     <Show when={!props.empty}>
       <details class="obs-chart-caption">
         <summary>{props.caption ?? 'How to read this chart'}</summary>
-        <p>{props.description}</p>
+        <p id={id}>{props.description} Hover to inspect values, or focus the chart and use the arrow keys.</p>
       </details>
     </Show>
   </section>
@@ -62,6 +149,12 @@ function Tokens(props: { model: Model }) {
   const maximum = () => Math.max(1, props.model.tokens.max ?? 0)
   const partial = () => bins().some(bin => bin.samples > 0 && (bin.unknown > 0 || bin.total === null))
   return <Frame title="Tokens per step" axis={props.model.axis}
+    points={g => bins().filter(bin => bin.samples).map(bin => ({
+      x: g.x((bin.start + bin.end) / 2),
+      text: [range(bin), ...channels.map(channel => `${channelNames[channel]} · ${number(bin[channel])}`),
+        bin.total === null ? `Recorded subtotal · ${number(bin.knownTotal)}` : `Total · ${number(bin.total)} tokens`,
+        ...(bin.unknown ? [`Missing components in ${bin.unknown} samples`] : [])].join('\n'),
+    }))}
     description={`Each bar shows the largest recorded token sample in its step range. See Context for reasoning tokens.${partial() ? ' × marks partial or missing usage. Only recorded counts are shown.' : ''}`}
     legend={[...channels.map(channel => ({ label: channelNames[channel], color: colors[channel] })),
       ...(partial() ? [{ label: '× Missing / partial', color: colors.unknown }] : [])]}
@@ -71,9 +164,23 @@ function Tokens(props: { model: Model }) {
       if (!bin.samples) return
       const x = () => g.x((bin.start + bin.end) / 2), width = () => barWidth(g, bins().length)
       let sum = 0
-      const stack = channels.flatMap(channel => { const value = bin[channel]; if (value === null) return []; const start = sum; sum += value; return [{ channel, value, start }] })
-      const tooltip = () => `${range(bin)}\n${channels.map(channel => `${channelNames[channel]}: ${number(bin[channel])} tokens`).join('\n')}\nPlotted total: ${number(bin.total)}${bin.total === null && bin.knownTotal !== null ? ` · ${number(bin.knownTotal)} observed` : ''}${bin.unknown ? ` · ${bin.unknown} samples with missing components` : ''}`
-      return <g><title>{tooltip()}</title><For each={stack}>{part => <rect x={x() - width() / 2} y={g.y(part.start + part.value, maximum())} width={width()} height={Math.max(0, g.y(part.start, maximum()) - g.y(part.start + part.value, maximum()))} fill={colors[part.channel]} />}</For><Show when={bin.total === 0}><circle cx={x()} cy={g.bottom} r={2} fill={colors.fresh} /></Show><Show when={bin.samples > 0 && (bin.total === null || bin.unknown > 0)}><path d={marker(x(), bin.knownTotal === null ? g.bottom - 4 : g.y(bin.knownTotal, maximum()) - 5)} stroke={colors.unknown} stroke-width={1.4} fill="none" /></Show></g>
+      const stack = channels.flatMap(channel => {
+        const value = bin[channel]
+        if (value === null) return []
+        const start = sum
+        sum += value
+        return [{ channel, value, start }]
+      })
+      return <g>
+        <For each={stack}>{part => <rect x={x() - width() / 2} width={width()}
+          y={g.y(part.start + part.value, maximum())} fill={colors[part.channel]}
+          height={Math.max(0, g.y(part.start, maximum()) - g.y(part.start + part.value, maximum()))} />}</For>
+        <Show when={bin.total === 0}><circle cx={x()} cy={g.bottom} r={2} fill={colors.fresh} /></Show>
+        <Show when={bin.total === null || bin.unknown > 0}>
+          <path d={marker(x(), bin.knownTotal === null ? g.bottom - 4 : g.y(bin.knownTotal, maximum()) - 5)}
+            stroke={colors.unknown} stroke-width={1.4} fill="none" />
+        </Show>
+      </g>
     }}</For>
   </>}</Frame>
 }
@@ -81,6 +188,10 @@ function Tokens(props: { model: Model }) {
 function Durations(props: { model: Model }) {
   const bins = () => props.model.durations.bins, maximum = () => Math.max(0.001, props.model.durations.max ?? 0)
   return <Frame title="Step time" axis={props.model.axis}
+    points={g => bins().filter(bin => bin.samples).map(bin => ({
+      x: g.x((bin.start + bin.end) / 2),
+      text: `${range(bin)} · ${number(bin.seconds)} seconds${bin.outlier ? ` · outlier steps ${bin.outliers.join(', ')}` : ''}${bin.unknown ? ` · ${bin.unknown} unknown timing samples` : ''}`,
+    }))}
     description="Each bar shows the slowest measured step in its range. Recorded subagent waits are excluded when available. Timeline shows the full duration."
     legend={[{ label: 'Step time', color: colors.fresh },
       ...(bins().some(bin => bin.outlier) ? [{ label: '△ Outlier in range', color: colors.cache_write }] : []),
@@ -90,7 +201,16 @@ function Durations(props: { model: Model }) {
     <For each={bins()}>{bin => {
       if (!bin.samples) return
       const x = () => g.x((bin.start + bin.end) / 2), width = () => barWidth(g, bins().length)
-      return <g><title>{range(bin)} · {number(bin.seconds)} seconds{bin.outlier ? ` · outlier steps ${bin.outliers.join(', ')}` : ''}{bin.unknown ? ` · ${bin.unknown} unknown timing samples` : ''}</title><Show when={bin.seconds !== null} fallback={bin.samples ? <path d={marker(x(), g.bottom - 4)} stroke={colors.unknown} stroke-width={1.4} fill="none" /> : undefined}><rect x={x() - width() / 2} y={g.y(bin.seconds ?? 0, maximum())} width={width()} height={Math.max(0, g.bottom - g.y(bin.seconds ?? 0, maximum()))} fill={bin.outlier ? colors.cache_write : colors.fresh} /><Show when={bin.seconds === 0}><circle cx={x()} cy={g.bottom} r={2} fill={colors.fresh} /></Show><Show when={bin.outlier}><path d={`M${x()},${g.y(bin.seconds ?? 0, maximum()) - 7}l-3,5h6z`} fill={colors.cache_write} /></Show><Show when={bin.unknown > 0}><path d={marker(x(), g.bottom - 4)} stroke={colors.unknown} stroke-width={1.4} fill="none" /></Show></Show></g>
+      const top = () => g.y(bin.seconds ?? 0, maximum())
+      return <g>
+        <Show when={bin.seconds !== null}>
+          <rect x={x() - width() / 2} y={top()} width={width()} height={Math.max(0, g.bottom - top())}
+            fill={bin.outlier ? colors.cache_write : colors.fresh} />
+          <Show when={bin.seconds === 0}><circle cx={x()} cy={g.bottom} r={2} fill={colors.fresh} /></Show>
+          <Show when={bin.outlier}><path d={`M${x()},${top() - 7}l-3,5h6z`} fill={colors.cache_write} /></Show>
+        </Show>
+        <Show when={bin.unknown > 0}><path d={marker(x(), g.bottom - 4)} stroke={colors.unknown} stroke-width={1.4} fill="none" /></Show>
+      </g>
     }}</For>
   </>}</Frame>
 }
@@ -100,70 +220,130 @@ function Context(props: { model: Model }) {
   const path = (g: Geometry) => {
     let drawing = false
     return bins().map(bin => {
-      if (!bin.samples) { drawing = false; return '' }
+      // Context is measured on model calls. Skip intervening prompts and
+      // unsampled work steps, but break the line at explicit unknowns.
+      if (!bin.samples) return ''
       if (bin.percent === null || bin.step === null) { drawing = false; return '' }
       if (bin.unknown) drawing = false
       const command = drawing ? 'L' : 'M'
-      drawing = bin.unknown === 0
+      drawing = true
       return `${command}${g.x(bin.step)},${g.y(bin.percent, maximum())}`
     }).join(' ')
   }
   const source = () => props.model.context.windowSource === 'default' ? 'assumed' : safeText(props.model.context.windowSource)
   return <Frame title="Context occupancy" axis={props.model.axis}
+    points={g => bins().filter(bin => bin.samples || bin.compactions.length).map(bin => ({
+      x: g.x(bin.step ?? (bin.start + bin.end) / 2),
+      text: [range(bin), ...(bin.samples ? [`Context · ${bin.percent === null ? '—' : rounded.format(bin.percent) + '%'}`] : []),
+        ...(bin.min !== null && bin.max !== null && bin.min !== bin.max ? [`Range · ${rounded.format(bin.min)}–${rounded.format(bin.max)}%`] : []),
+        ...(bin.unknown ? [`Unknown samples · ${bin.unknown}`] : []),
+        ...bin.compactions.map(step => `Compaction at step ${step}`)].join('\n'),
+    }))}
     caption={`Window · ${compact(props.model.context.window)} tokens (${source()})`}
-    description={`Context used out of ${number(props.model.context.window)} tokens. Each range shows its last sample and its minimum and maximum. Lines stop at missing samples.${props.model.context.windowNote ? ' ' + safeText(props.model.context.windowNote) : ''}`}
-    legend={[{ label: 'Occupancy', color: colors.output },
+    description={`Context used out of ${number(props.model.context.window)} tokens. Each range shows its last sample and its minimum and maximum. Lines connect recorded samples across prompts and stop at unknown measurements.${props.model.context.windowNote ? ' ' + safeText(props.model.context.windowNote) : ''}`}
+    legend={[{ label: 'Occupancy', color: colors.context },
       ...(bins().some(bin => bin.compactions.length) ? [{ label: 'Compaction', color: colors.cache_write }] : []),
       ...(bins().some(bin => bin.unknown) ? [{ label: '× Unknown', color: colors.unknown }] : [])]}
     empty={props.model.context.max === null ? 'Context occupancy or its window was not recorded.' : undefined}>{g => <>
     <Axes g={g} axis={props.model.axis} maximum={maximum()} unit="% of window" />
-    <For each={bins()}>{bin => (bin.samples || bin.compactions.length) ? <g><title>{range(bin)} · context {number(bin.percent)}% · observed range {number(bin.min)}–{number(bin.max)}%{bin.unknown ? ` · ${bin.unknown} unknown samples` : ''}</title><For each={bin.compactions}>{step => <line x1={g.x(step)} x2={g.x(step)} y1={g.top} y2={g.bottom} stroke={colors.cache_write} stroke-width={1} stroke-dasharray="3 3"><title>Compaction at step {step}</title></line>}</For><Show when={bin.min !== null && bin.max !== null}><line x1={g.x((bin.start + bin.end) / 2)} x2={g.x((bin.start + bin.end) / 2)} y1={g.y(bin.min ?? 0, maximum())} y2={g.y(bin.max ?? 0, maximum())} stroke={colors.output} stroke-width={2} /></Show><Show when={bin.percent !== null && bin.step !== null}><circle cx={g.x(bin.step ?? 0)} cy={g.y(bin.percent ?? 0, maximum())} r={2} fill={colors.output} /></Show><Show when={bin.samples > 0 && (bin.percent === null || bin.unknown > 0)}><path d={marker(g.x((bin.start + bin.end) / 2), g.bottom - 4)} stroke={colors.unknown} stroke-width={1.4} fill="none" /></Show></g> : undefined}</For><path d={path(g)} fill="none" stroke={colors.output} stroke-width={2} />
+    <For each={bins()}>{bin => {
+      if (!bin.samples && !bin.compactions.length) return
+      const x = g.x(bin.step ?? (bin.start + bin.end) / 2)
+      return <g>
+        <For each={bin.compactions}>{step => <line x1={g.x(step)} x2={g.x(step)} y1={g.top} y2={g.bottom} stroke={colors.cache_write} stroke-width={1} stroke-dasharray="3 3" />}</For>
+        <Show when={bin.min !== null && bin.max !== null}>
+          <line x1={x} x2={x} y1={g.y(bin.min ?? 0, maximum())} y2={g.y(bin.max ?? 0, maximum())} stroke={colors.context} stroke-width={2} />
+        </Show>
+        <Show when={bin.percent !== null && bin.step !== null}>
+          <circle cx={x} cy={g.y(bin.percent ?? 0, maximum())} r={2} fill={colors.context} />
+        </Show>
+        <Show when={bin.samples > 0 && (bin.percent === null || bin.unknown > 0)}>
+          <path d={marker(x, g.bottom - 4)} stroke={colors.unknown} stroke-width={1.4} fill="none" />
+        </Show>
+      </g>
+    }}</For>
+    <path d={path(g)} fill="none" stroke={colors.context} stroke-width={2} />
   </>}</Frame>
 }
 
-function Tools(props: { model: Model }) {
-  const rows = () => props.model.tools, maximum = () => Math.max(1, ...rows().map(row => row.calls))
+function Tools(props: { model: Model; actions?(command: string): void }) {
+  const rows = () => props.model.tools
+  const scale = (g: Geometry) => (g.width - 46 - labelWidth(g)) / Math.max(1, props.model.toolMax ?? 0)
+  const unknown = (row: Model['tools'][number]) => row.unknown === null || row.errors === null || row.unknown > 0
   return <Frame title="Tool calls" height={Math.max(100, rows().length * 28 + 22)}
+    action={props.actions && rows().length > 0 && <button type="button" class="obs-button" aria-label="Full ranking · /obs view tool_usage"
+      onClick={() => props.actions?.('view tool_usage')}>Full ranking</button>}
     description="Up to eight tools ranked by call count. Each bar includes every recorded call."
-    legend={[{ label: 'Calls', color: colors.fresh },
+    points={g => rows().map((row, i) => ({
+      x: labelWidth(g), end: labelWidth(g) + row.calls * scale(g), y: 19 + i * 28,
+      text: `${safeText(row.name)} · ${number(row.calls)} ${row.calls === 1 ? 'call' : 'calls'}\nFailures · ${number(row.errors)}${unknown(row) ? `\nUnknown outcomes · ${number(row.errors === null ? null : row.unknown)}` : ''}`,
+    }))}
+    legend={[{ label: 'Success', color: colors.fresh },
       ...(rows().some(row => row.errors) ? [{ label: 'Observed failures', color: 'var(--obs-danger)' }] : []),
-      ...(rows().some(row => row.unknown !== 0 || row.errors === null) ? [{ label: '— Unknown outcomes', color: colors.unknown }] : [])]}
+      ...(rows().some(unknown) ? [{ label: 'Unknown outcomes', color: colors.unknown }] : [])]}
     empty={!rows().length ? 'No tool calls recorded.' : undefined}>{g => <For each={rows()}>{(row, index) => {
-    const left = Math.min(106, g.width * .36), right = g.width - 46, plot = right - left, top = 12 + index() * 28
-    const width = () => row.calls / maximum() * plot
-    return <g><title>{safeText(row.name)} · {number(row.calls)} {row.calls === 1 ? 'call' : 'calls'} · {number(row.errors)} observed {row.errors === 1 ? 'failure' : 'failures'} · {number(row.unknown)} unknown {row.unknown === 1 ? 'outcome' : 'outcomes'}</title><text x={left - 7} y={top + 11} text-anchor="end">{shorten(row.name, Math.max(6, Math.floor((left - 10) / 9)))}</text><rect x={left} y={top} width={width()} height={14} rx={2} fill={colors.fresh} /><Show when={row.errors !== null && row.errors > 0}><rect x={left} y={top} width={Math.min(row.calls, row.errors ?? 0) / maximum() * plot} height={14} rx={2} fill="var(--obs-danger)" /></Show><text x={right + 7} y={top + 11}>{compact(row.calls)}{row.unknown === null || row.unknown > 0 || row.errors === null ? ' —' : ''}</text></g>
+    const left = labelWidth(g), unit = scale(g), top = 12 + index() * 28
+    const failed = Math.min(row.calls, row.errors ?? 0)
+    // Missing counts do not imply success. Retain any explicitly observed failures.
+    const other = row.calls - failed
+    const missing = row.errors === null || row.unknown === null ? other : Math.min(other, row.unknown)
+    const success = other - missing
+    return <g>
+      <text x={left - 7} y={top + 11} text-anchor="end">{rowLabel(row.name, left)}</text>
+      <Show when={success}><rect x={left} y={top} width={success * unit} height={14} fill={colors.fresh} /></Show>
+      <Show when={failed}><rect x={left + success * unit} y={top} width={failed * unit} height={14} fill="var(--obs-danger)" /></Show>
+      <Show when={missing}><rect x={left + (success + failed) * unit} y={top} width={missing * unit} height={14} fill={colors.unknown} /></Show>
+      <text x={g.width - 39} y={top + 11}>{compact(row.calls)}{unknown(row) ? ' —' : ''}</text>
+    </g>
   }}</For>}</Frame>
 }
 
-function Agents(props: { model: Model }) {
-  const rows = () => props.model.agents
+function Agents(props: { model: Model; actions?(command: string): void }) {
+  const rows = createMemo(() => props.model.agents.map(row => ({
+    label: safeText(row.label),
+    activity: row.omittedSegments === 0 ? row.segments.map(segment => ({ ...segment, count: null })) :
+      row.bins.flatMap((count, i) => {
+        const { start, end } = props.model.tokens.bins[i]!
+        return count ? [{ start, end, count }] : []
+      }),
+  })))
+  const x = (g: Geometry, step: number) => {
+    const { start, end } = props.model.axis
+    return labelWidth(g) + (step - start) / (end - start + 1) * (g.right - labelWidth(g))
+  }
   return <Frame title="Agent activity" axis={props.model.axis} height={Math.max(100, rows().length * 28 + 36)}
+    action={props.actions && <button type="button" class="obs-button" aria-label="Full activity · /obs view agent_swimlane"
+      onClick={() => props.actions?.('view agent_swimlane')}>Full activity</button>}
     caption={props.model.omittedLanes ? `${props.model.omittedLanes} more in the full activity view` : undefined}
     description="Bars mark steps with recorded agent activity. Gaps can include user messages. Dense ranges group several steps."
-    empty={!rows().length ? 'No agent activity recorded.' : undefined}>{g => {
-    const left = Math.min(106, g.width * .36), right = g.width - 12, span = props.model.axis.end - props.model.axis.start + 1
-    const x = (step: number) => left + (step - props.model.axis.start) / span * (right - left)
-    return <><For each={rows()}>{(row, index) => <g><title>{safeText(row.label)} · {row.segments.length} recorded activity ranges</title><text x={left - 7} y={index() * 28 + 23} text-anchor="end" fill={colors.output}>{shorten(row.label, Math.max(6, Math.floor((left - 10) / 9)))}</text><line x1={left} x2={right} y1={index() * 28 + 18} y2={index() * 28 + 18} class="obs-chart-grid" /><Show when={row.omittedSegments === 0} fallback={<For each={row.bins}>{(count, binIndex) => <Show when={count > 0}><rect x={x(props.model.tokens.bins[binIndex()]!.start)} y={index() * 28 + 11} width={Math.max(1, x(props.model.tokens.bins[binIndex()]!.end + 1) - x(props.model.tokens.bins[binIndex()]!.start))} height={12} rx={2} fill={colors.output}><title>{safeText(row.label)} · {count} recorded work steps in bin {props.model.tokens.bins[binIndex()]!.start}–{props.model.tokens.bins[binIndex()]!.end}</title></rect></Show>}</For>}><For each={row.segments}>{segment => <rect x={x(segment.start)} y={index() * 28 + 11} width={Math.max(1, x(segment.end + 1) - x(segment.start))} height={12} rx={2} fill={colors.output}><title>{safeText(row.label)} · steps {segment.start}–{segment.end}</title></rect>}</For></Show></g>}</For><text x={left} y={g.height - 5}>{props.model.axis.start}</text><text x={right} y={g.height - 5} text-anchor="end">{props.model.axis.end}</text><text x={(left + right) / 2} y={g.height - 5} text-anchor="middle">Work step</text></>
-  }}</Frame>
+    points={g => rows().flatMap((row, i) => row.activity.map(segment => ({
+      x: x(g, segment.start), end: x(g, segment.end + 1), y: i * 28 + 17,
+      text: `${row.label} · ${range({ ...segment, step: null })}${segment.count === null ? '' : ` · ${segment.count} recorded work steps`}`,
+    })))}
+    empty={!rows().length ? 'No agent activity recorded.' : undefined}>{g => <>
+      <For each={rows()}>{(row, index) => <g>
+        <text x={labelWidth(g) - 7} y={index() * 28 + 21} text-anchor="end">{rowLabel(row.label, labelWidth(g))}</text>
+        <line x1={labelWidth(g)} x2={g.right} y1={index() * 28 + 17} y2={index() * 28 + 17} class="obs-chart-grid" />
+        <For each={row.activity}>{segment => <rect x={x(g, segment.start)} y={index() * 28 + 11}
+          width={Math.max(1, x(g, segment.end + 1) - x(g, segment.start))} height={12} rx={2} fill={laneColors[index()]} />}</For>
+      </g>}</For>
+      <text x={labelWidth(g)} y={g.height - 5}>{props.model.axis.start}</text>
+      <text x={g.right} y={g.height - 5} text-anchor="end">{props.model.axis.end}</text>
+      <text x={(labelWidth(g) + g.right) / 2} y={g.height - 5} text-anchor="middle">Work step</text>
+    </>}</Frame>
 }
 
-export function DesktopCharts(props: { snapshot: Snapshot; tab: number }) {
+export function DesktopCharts(props: { snapshot: Snapshot; tab: number; actions?(command: string): void }) {
   const model = createMemo(() => charts(props.snapshot, 64))
   return <>
     <div class="obs-charts">
       <Show when={props.tab === 0}><Tokens model={model()} /><Durations model={model()} /></Show>
       <Show when={props.tab === 0 || props.tab === 5}><Context model={model()} /></Show>
-      <Show when={props.tab === 1}><Tools model={model()} /></Show>
-      <Show when={props.tab === 4}><Agents model={model()} /></Show>
+      <Show when={props.tab === 1}><Tools model={model()} actions={props.actions} /></Show>
+      <Show when={props.tab === 4}><Agents model={model()} actions={props.actions} /></Show>
     </div>
     <Show when={props.tab === 0 && latestPhaseLabel(props.snapshot)}>{label =>
       <p class="obs-line obs-tone-agent">{label()}</p>
     }</Show>
-    <Show when={props.tab === 1 && props.snapshot.tools.by_tool.length > model().tools.length}>
-      <p class="obs-line obs-small obs-muted">Full ranking · /obs view tool_usage</p>
-    </Show>
-    <Show when={props.tab === 4}>
-      <p class="obs-line obs-small obs-muted">Full activity · /obs view agent_swimlane</p>
-    </Show>
   </>
 }

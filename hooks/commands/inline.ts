@@ -1,5 +1,6 @@
 import type { CommandRunResult, EngineInterface } from 'claude-code'
 import type { Parsed } from '../lib/args'
+import { nextCue } from '../lib/display'
 import { runBridge } from '../lib/bridge'
 import { fmtBytes, fmtInt } from '../lib/format'
 import { ensureReady, sessionArgv } from '../lib/snapshot'
@@ -99,6 +100,10 @@ export async function inline($: EngineInterface, ctx: CommandContext): Promise<C
   try {
     await ensureReady($, ctx.options)
     const { argv } = await sessionArgv($, spec, undefined, captureSessionSpec(ctx))
+    if (sub === 'step') {
+      const doc = await runBridge<{ text: string } | { empty: true }>($, ['step', ...argv, '--step', positional[0]!], { timeoutMs: VIEW_TIMEOUT_MS })
+      return { text: 'empty' in doc ? markOutcome(ctx.telemetry, 'empty', EMPTY_TEXT) : doc.text, isTextDisplayOnly: true }
+    }
     const call = ['view', ...argv]
     if (id !== undefined) call.push(id)
     for (const option of options) call.push('--option', option)
@@ -106,8 +111,10 @@ export async function inline($: EngineInterface, ctx: CommandContext): Promise<C
     if (flags['json'] !== undefined) call.push('--json')
     const doc = await runBridge<ViewDoc>($, call, { timeoutMs: VIEW_TIMEOUT_MS })
     if ('empty' in doc) return { text: markOutcome(ctx.telemetry, 'empty', EMPTY_TEXT) }
-    if ('views' in doc) return { text: catalogText(doc.views) }
-    return { text: viewText(doc), context: [viewNote(doc)] }
+    if ('views' in doc) return { text: catalogText(doc.views) + (spec || flags.json !== undefined ? '' : '\n' + nextCue('view')) }
+    if (spec) return { text: viewText(doc), isTextDisplayOnly: true }
+    const cue = flags.json === undefined && doc.rows_total > 0 && (sub === 'timeline' || sub === 'issues') ? '\n' + nextCue(sub) : ''
+    return { text: viewText(doc) + cue, context: [viewNote(doc)] }
   } catch (e) {
     return { text: observedError(ctx.telemetry, e, spec) }
   }

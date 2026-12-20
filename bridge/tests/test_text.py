@@ -7,6 +7,15 @@ import copy
 from trajviz_obs.text import LINE_CHARS, _duration, render_overview, render_series, render_table
 
 
+def test_cost_distinguishes_measured_estimated_zero_and_missing(fixture_snapshot):
+    for value, expected in [(None, "—"), (0, "$0.00"), (0.003, "<$0.01"), (1.42, "$1.42"),
+                            (-1, "—"), (float("nan"), "—"), (False, "—")]:
+        snap = {**fixture_snapshot, "engine_usage": {"cost": {"usd": value}}}
+        assert render_overview(snap).splitlines()[1].endswith(f"Cost {expected}")
+    snap = {**fixture_snapshot, "engine_usage": {"cost": {"usd": 0.25, "source": "estimate"}}}
+    assert "Cost ~$0.25" in render_overview(snap)
+
+
 def test_overview_text_shape(fixture_snapshot):
     t = render_overview(fixture_snapshot)
     assert t.count("\n") <= 40 and "Health:" in t and "Issues:" in t
@@ -16,13 +25,13 @@ def test_overview_text_shape(fixture_snapshot):
 def test_overview_does_not_rate_an_unmeasured_metric_as_good(fixture_snapshot):
     snap = {**fixture_snapshot, "health": [{"metric": "Tool Success", "status": "good", "label": "N/A"},
                                            {"metric": "Errors", "status": "good", "label": "0"}]}
-    assert render_overview(snap).splitlines()[0] == "Health: Tool success unavailable · Errors good (0)"
+    assert render_overview(snap).splitlines()[0] == "Health: Tool success — · Errors 0 (✓ Good)"
 
 
 def test_overview_lines(fixture_snapshot):
     lines = render_overview(fixture_snapshot).splitlines()
-    assert lines[0].startswith("Health: Cache efficiency good (95.7%) · Tool success good (95.8%)")
-    assert "23 assistant steps" in lines[1] and "602,021 tokens" in lines[1] and "24 tool calls (95.8% ok)" in lines[1]
+    assert lines[0].startswith("Health: Cache efficiency 95.7% (✓ Good) · Tool success 95.8% (✓ Good)")
+    assert "23 assistant steps" in lines[1] and "602,021 tokens" in lines[1] and "24 tool calls (95.8% success)" in lines[1]
     assert "Elapsed 1m45s" in lines[1]
     assert "Context: 15.8% of 200,000" in lines[2]
     assert any(line.startswith("1. ") and " — step 4 — " in line for line in lines)

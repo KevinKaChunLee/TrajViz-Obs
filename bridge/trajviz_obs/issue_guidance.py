@@ -6,9 +6,9 @@ from dataclasses import dataclass
 
 from agent_trajviz import Trajectory
 from agent_trajviz.insight.issues import OverviewIssue, prepare_overview_issues
-from agent_trajviz.insight.session import session_from_run
+from agent_trajviz.insight.session import MAX_STEPS, session_from_run
 
-from .native_quality import project_dashboard_session
+from .native_quality import project_analysis, project_dashboard_session
 
 Pair = tuple[str, str]
 
@@ -288,6 +288,34 @@ def issue_row(issue: OverviewIssue, number: int) -> dict:
         # Downloads are also available on read-only hosts and for historical sessions.
         "has_predefined_instruction": guide.auto_fix,
     }
+
+
+def applied_category(run: Trajectory) -> str | None:
+    """An inherited issue stays visible, but its installed instruction is no longer an action."""
+    report = getattr(project_analysis(run), "auto_fix_comparison", None)
+    if not report or report["reason"] in {"instruction_missing", "wrong_directory"}:
+        return None
+    return report["category"]
+
+
+def issue_actions(run: Trajectory, rows: list[dict], *, live: bool) -> list[dict]:
+    """Resolve against the dashboard's ranking. A pane row number is never an approval ID."""
+    if not rows:
+        return []
+    # Auto-fix excludes truncated dashboards. Avoid reanalyzing a 2,000-step slice on every refresh.
+    ranked = (prepare_overview_issues(project_dashboard_session(session_from_run(run)))
+              if len(run.steps) <= MAX_STEPS else [])
+    numbers = {(i.source_id, i.kind, i.title, i.steps): n for n, i in enumerate(ranked, 1)}
+    applied = applied_category(run) if live else None
+    actions = []
+    for row in rows:
+        issue = OverviewIssue(**row)
+        category = category_for(issue)
+        guide = guidance_for(issue)
+        number = numbers.get((issue.source_id, issue.kind, issue.title, tuple(issue.steps)))
+        actions.append({"issue_id": number, "category": category, "suggestion": guide.fix[0],
+                        "auto_fix_id": number if live and guide.auto_fix and category != applied else None})
+    return actions
 
 
 def issue_export(run: Trajectory) -> dict:

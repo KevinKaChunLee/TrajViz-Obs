@@ -233,8 +233,10 @@ def run_matrix(python: str, output: Path) -> dict:
         group_views = saved_views(group['path'])
         require(group['rows'] == group_views['run_scorecard']['data'], 'Scorecard envelope and saved rows disagree')
         require([(row['label'], row['steps'], row['tool_calls'], row['tool_success_pct']) for row in group['rows']]
-                == [('after', 5, 3, 100.0), ('before', 6, 4, 75.0), ('reference', 5, 3, 100.0)],
+                == [('before', 6, 4, 75.0), ('after', 5, 3, 100.0), ('reference', 5, 3, 100.0)],
                 'Scorecard lost native failure recovery, labels or run order')
+        require(group_views['run_behavior']['data']['baseline_run_id'] == group['rows'][0]['run_id'],
+                'The scorecard and comparison used different baselines')
         no_self = call('scorecard', '--transcript', str(output / 'intentionally-missing.jsonl'),
                        '--artifacts', str(artifacts), '--no-self', '--others', str(run_before), str(run_after),
                        '--labels', 'before,after')

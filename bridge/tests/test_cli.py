@@ -33,6 +33,22 @@ def test_doctor_details(run_cli, monkeypatch, tmp_path, no_llm_env):
     assert out["reference_root"] == "/refs"
 
 
+def test_doctor_session_mode_skips_project_dotenv(run_cli, tmp_path, no_llm_env):
+    (tmp_path / ".env").write_text("ANALYZE_MODEL=private-model\nANALYZE_API_KEY=never-show")
+    code, out = run_cli(["doctor", "--cwd", str(tmp_path), "--skip-llm-env"])
+    assert code == 0 and not out["llm_env"]["missing"]
+    assert "ANALYZE_MODEL" not in os.environ and "ANALYZE_API_KEY" not in os.environ
+    assert "never-show" not in json.dumps(out)
+
+
+def test_doctor_unreadable_dotenv_is_an_optional_diagnostic(run_cli, tmp_path, no_llm_env):
+    (tmp_path / ".env").write_bytes(b"ANALYZE_API_KEY=private-\xff")
+    code, out = run_cli(["doctor", "--cwd", str(tmp_path)])
+    assert code == 0 and out["trajviz"]["version"]
+    assert not out["llm_env"]["ready"] and ".env" in out["llm_env"]["reason"]
+    assert "private-" not in json.dumps(out)
+
+
 def test_doctor_reads_dotenv_of_cwd(run_cli, tmp_path, no_llm_env):
     (tmp_path / ".env").write_text("ANALYZE_MODEL=m1\n")
     code, out = run_cli(["doctor", "--cwd", str(tmp_path)])

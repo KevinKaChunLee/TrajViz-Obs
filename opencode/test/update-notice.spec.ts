@@ -98,6 +98,22 @@ describe('quiet update notices', () => {
     h.notices.close()
   })
 
+  test('the same package can remind again after a week and only while verified as outdated', async () => {
+    let now = Date.now()
+    spyOn(Date, 'now').mockImplementation(() => now)
+    const h = harness()
+    for (let day = 0; day <= 7; day++) {
+      h.notices.check(h.client, undefined, () => true); await flush()
+      expect(h.show).toHaveBeenCalledTimes(day === 7 ? 2 : 1)
+      now += 86_400_001
+    }
+    if (h.row.source.type === 'package') delete h.row.source.outdated
+    now += 7 * 86_400_001
+    h.notices.check(h.client, undefined, () => true); await flush()
+    expect(h.show).toHaveBeenCalledTimes(2)
+    h.notices.close()
+  })
+
   test('changing, failed, current or updating packages cannot announce stale metadata', async () => {
     for (const kind of ['changed', 'failed', 'current', 'updating', 'ambiguous']) {
       const h = harness()

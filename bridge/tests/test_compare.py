@@ -50,8 +50,34 @@ def test_compare_orientation(fixture_run, synthetic_session, tmp_artifacts):
     assert out["orientation"]["compared"].endswith("django__django-11477.jsonl") and Path(out["path"]).exists()
 
 
-def test_scorecard_current_is_first_row(fixture_run, synthetic_session, tmp_artifacts):
-    assert scorecard(fixture_run, [synthetic_session], fuzzy=False, labels=None, no_self=False, out_dir=tmp_artifacts)["rows"][0]["path"].endswith("11477.jsonl")
+@pytest.mark.parametrize("reverse", [False, True])
+def test_compare_and_scorecard_share_a_baseline(fixture_run, synthetic_session, tmp_artifacts, reverse):
+    pair = compare_sessions(fixture_run, synthetic_session, anchor_patch=None, fuzzy=False,
+                            reverse=reverse, out_dir=tmp_artifacts)
+    group = scorecard(fixture_run, [synthetic_session], fuzzy=False, labels=None, no_self=False,
+                      reverse=reverse, out_dir=tmp_artifacts)
+    first, second = group["rows"]
+    assert (first["path"], second["path"]) == (pair["orientation"]["reference"], pair["orientation"]["compared"])
+    views = json.loads(Path(group["path"]).read_text())["views"]
+    assert views["run_behavior"]["data"]["baseline_run_id"] == first["run_id"]
+    assert group["text"].startswith(f"Baseline · {first['label']}\n\n| run |")
+    assert "| Metric | reference | compared |" in pair["text"]
+
+
+def test_scorecard_does_not_change_an_unreadable_baseline(fixture_run, synthetic_session, tmp_artifacts):
+    with pytest.raises(BridgeError, match="requested baseline"):
+        scorecard(fixture_run, [str(tmp_artifacts / "missing.jsonl"), synthetic_session],
+                  fuzzy=False, labels=None, no_self=False, out_dir=tmp_artifacts)
+    assert not (tmp_artifacts / "compare" / "scorecard.json").exists()
+
+
+def test_only_current_label_stays_with_the_current_run(fixture_run, synthetic_session, tmp_artifacts):
+    labels = ["current"]
+    result = scorecard(fixture_run, [synthetic_session], fuzzy=False, labels=labels,
+                       no_self=False, out_dir=tmp_artifacts)
+    assert labels == ["current"]
+    assert result["rows"][1]["label"] == "current"
+    assert result["rows"][0]["label"] != "current"
 
 
 @pytest.mark.parametrize("mode", ["no-self-captures", "current-and-capture", "mixed-imports"])
@@ -165,8 +191,8 @@ def test_scorecard_file_labels_and_text(fixture_run, synthetic_session, tmp_arti
     saved = json.loads(Path(out["path"]).read_text())
     assert set(saved["views"]) == {"run_scorecard", "run_behavior", "run_timelines"}
     assert out["rows"] == saved["views"]["run_scorecard"]["data"]
-    assert [r["label"] for r in out["rows"]] == ["now", "before"]
-    assert "| now |" in out["text"] and "| before |" in out["text"] and "baseline now" in out["text"]
+    assert [r["label"] for r in out["rows"]] == ["before", "now"]
+    assert "| now |" in out["text"] and "| before |" in out["text"] and "baseline before" in out["text"]
 
 
 def test_scorecard_no_self(synthetic_session, tmp_path, tmp_artifacts):
@@ -237,7 +263,11 @@ def test_cli_compare_unreadable_other(run_cli, fixture_session, tmp_path, tmp_ar
 def test_cli_scorecard(run_cli, fixture_session, synthetic_session, tmp_artifacts):
     code, out = run_cli(["scorecard", "--transcript", str(fixture_session), "--artifacts", str(tmp_artifacts),
                          "--others", synthetic_session, "--labels", "now,before"])
+    assert code == 0 and [r["label"] for r in out["rows"]] == ["before", "now"]
+    code, out = run_cli(["scorecard", "--transcript", str(fixture_session), "--artifacts", str(tmp_artifacts),
+                         "--others", synthetic_session, "--labels", "now,before", "--reverse"])
     assert code == 0 and [r["label"] for r in out["rows"]] == ["now", "before"]
+    assert "Baseline · now" in out["text"]
 
 
 def test_cli_scorecard_no_self_skips_the_current_session(run_cli, tmp_path, synthetic_session, tmp_artifacts):

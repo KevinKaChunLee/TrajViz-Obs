@@ -6,6 +6,7 @@ import type { CommandResult, RunInput, UsageInteraction } from '../src/rpc.js'
 import { setup } from '../src/tui.js'
 
 function host(options: Record<string, unknown> = {}, onSession = true) {
+  let sessionID = 'ses_current'
   let setupComplete = false
   let panel: { name: string; sessionID: string } | undefined
   let command: ((input?: string) => void | Promise<void>) | undefined
@@ -65,7 +66,7 @@ function host(options: Record<string, unknown> = {}, onSession = true) {
     } },
     ui: {
       toast: { show: toast },
-      router: { current: () => onSession ? { type: 'session', sessionID: 'ses_current' } : { type: 'home' } },
+      router: { current: () => onSession ? { type: 'session', sessionID } : { type: 'home' } },
       panel: { current: () => panel, open: (name: string) => { panel = { name, sessionID: 'ses_current' }; return true }, close: () => { panel = undefined } },
       dialog: { set: (_input: unknown) => {}, show: dialogShow, clear: dialogClear, confirm },
       model: { current: () => ({ providerID: 'test-provider', modelID: 'test-model', variant: 'high' }) },
@@ -75,11 +76,25 @@ function host(options: Record<string, unknown> = {}, onSession = true) {
   const cleanup = setup(context as unknown as Plugin.Context)
   setupComplete = true
   return { rpc, sessionGet, messageList, toast, confirm, dialogShow, dialogClear, cleanup, persisted, memory, plugin, installation, client: context.client,
+    switchSession: (id: string) => { sessionID = id },
     reconnect: (client: typeof context.client) => { context.client = client; nativeEvent({ details: { type: 'server.connected' } }) },
     listeners, unsubscribed, nativeEvent: (type: string) => nativeEvent({details:{type}}), command: (args: string) => Promise.resolve(command!(args)) }
 }
 
 describe('OpenCode command adapter', () => {
+  test('bare /obs and pane on the home screen both direct users to a session without a stray modal', async () => {
+    const h = host({}, false)
+    try {
+      for (const input of ['/obs', 'pane']) {
+        await h.command(input)
+        expect(h.toast.mock.calls.at(-1)?.[0]).toMatchObject({ message: expect.stringContaining('Open a session') })
+      }
+      expect(h.dialogShow).not.toHaveBeenCalled()
+      expect(h.rpc.sync).not.toHaveBeenCalled()
+      expect(h.rpc.run).not.toHaveBeenCalled()
+    } finally { h.cleanup() }
+  })
+
   test('human terminal commands check for updates once without waiting or submitting a prompt', async () => {
     const h = host({}, false)
     h.rpc.updateNotice.mockResolvedValue({ enabled: true, notice: { id: '0.5.10', available: '0.5.10' } })
@@ -149,6 +164,28 @@ describe('OpenCode command adapter', () => {
       answer.resolve(true); await Promise.resolve()
       expect(h.plugin.update).not.toHaveBeenCalled()
     } finally { h.cleanup() }
+  })
+
+  test('reopening setup restores progress without starting a second installation', async () => {
+    const h = host(), entered = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>()
+    h.rpc.run.mockImplementationOnce(async () => {
+      entered.resolve()
+      await ready.promise
+      return { text: 'Installed' }
+    })
+    try {
+      const running = h.command('setup --extras app')
+      await entered.promise
+      h.dialogClear()
+      const runID = h.rpc.run.mock.calls[0]![0].runID
+      h.listeners.get('progress')!({ data: { runID, text: 'One-time setup (2/3)' } })
+      await h.command('setup --extras app')
+      expect(h.rpc.run).toHaveBeenCalledTimes(1)
+      expect(h.dialogShow).toHaveBeenCalledTimes(2)
+      expect(JSON.stringify(h.memory.get('ui-v1'))).toContain('One-time setup (2/3)')
+      ready.resolve()
+      await running
+    } finally { ready.resolve(); h.cleanup() }
   })
 
   test('a completed update check does not reopen a dismissed progress dialog', async () => {
@@ -387,11 +424,36 @@ describe('OpenCode command adapter', () => {
       expect(h.sessionGet.mock.calls[0]?.[0]).toEqual({ sessionID: 'ses_other' })
       h.rpc.resolve.mockResolvedValueOnce({ sessionID: 'source_file', path: '/server/saved.json' })
       h.rpc.run.mockResolvedValueOnce({ text: 'File', snapshot: structuredClone(SNAPSHOT), sessionID: 'source_file' })
-      await h.command('overview --session /server/saved.json')
+      await h.command('pane --session /server/saved.json')
       expect(h.sessionGet).toHaveBeenCalledTimes(1)
       await h.command('pane')
-      expect(h.rpc.snapshot.mock.calls.at(-1)?.[0]).toEqual({ sessionID: 'ses_current', selector: '/server/saved.json', useSynced: true })
+      expect(h.rpc.snapshot.mock.calls.at(-1)?.[0]).toEqual({ progressID: expect.any(String), sessionID: 'ses_current', selector: '/server/saved.json', useSynced: true })
       expect(h.sessionGet).toHaveBeenCalledTimes(1)
+    } finally { h.cleanup() }
+  })
+
+  test('a one-off saved result does not take over the TUI pane or a later refresh', async () => {
+    const h = host()
+    try {
+      h.rpc.run.mockResolvedValueOnce({ text: 'Other session', sessionID: 'ses_other', tab: 'issues' })
+      await h.command('issues --session ses_other')
+      const state = h.memory.get('ui-v1') as { selected: object; tab: number; jobs: Record<string, { targetID: string }> }
+      expect(state.selected).toEqual({})
+      expect(state.tab).toBe(0)
+      expect(Object.values(state.jobs)[0]?.targetID).toBe('ses_other')
+      await h.command('pane')
+      expect(h.rpc.snapshot.mock.calls.at(-1)?.[0]).toEqual({ progressID: expect.any(String), sessionID: 'ses_current', useSynced: true })
+    } finally { h.cleanup() }
+  })
+
+  test('a TUI scorecard without self synchronizes both other sessions and skips the current one', async () => {
+    const h = host()
+    try {
+      h.rpc.resolve.mockResolvedValueOnce({ sessionID: 'ses_first' }).mockResolvedValueOnce({ sessionID: 'ses_second' })
+      await h.command('scorecard ses_first ses_second --no-self')
+      expect(h.sessionGet.mock.calls.map(([input]) => input.sessionID)).toEqual(['ses_first', 'ses_second'])
+      expect(h.rpc.sync).toHaveBeenCalledTimes(2)
+      expect(h.rpc.run).toHaveBeenCalledTimes(1)
     } finally { h.cleanup() }
   })
 
@@ -413,17 +475,17 @@ describe('OpenCode command adapter', () => {
     try {
       h.rpc.resolve.mockResolvedValueOnce({ sessionID: 'capture_A', path: source })
       h.rpc.run.mockResolvedValueOnce({ text: 'A', snapshot: structuredClone(SNAPSHOT), sessionID: 'capture_A' })
-      await h.command(`overview --session "${source}" --session-id A`)
+      await h.command(`pane --session "${source}" --session-id A`)
       expect(h.rpc.resolve.mock.calls.at(-1)?.[0]).toEqual({ sessionID: 'ses_current', selector: source, captureSessionID: 'A' })
       h.rpc.snapshot.mockImplementationOnce(async () => { started(); return new Promise(resolve => { finish = resolve }) })
       const oldRefresh = h.command('watch on')
       await ready
-      expect(h.rpc.snapshot.mock.calls.at(-1)?.[0]).toEqual({ sessionID: 'ses_current', selector: source, captureSessionID: 'A', useSynced: true })
+      expect(h.rpc.snapshot.mock.calls.at(-1)?.[0]).toEqual({ progressID: expect.any(String), sessionID: 'ses_current', selector: source, captureSessionID: 'A', useSynced: true })
       const newer = structuredClone(SNAPSHOT)
       newer.counts.assistant_steps = 999
       h.rpc.resolve.mockResolvedValueOnce({ sessionID: 'capture_B', path: source })
       h.rpc.run.mockResolvedValueOnce({ text: 'B', snapshot: newer, sessionID: 'capture_B' })
-      await h.command(`overview --session "${source}" --session-id B`)
+      await h.command(`pane --session "${source}" --session-id B`)
       finish(structuredClone(SNAPSHOT))
       await oldRefresh
       const state = [...h.memory.values()][0] as {
@@ -436,7 +498,7 @@ describe('OpenCode command adapter', () => {
       expect(state.files.capture_B?.captureSessionID).toBe('B')
       expect(state.snapshots.capture_B?.counts.assistant_steps).toBe(999)
       await h.command('pane')
-      expect(h.rpc.snapshot.mock.calls.at(-1)?.[0]).toEqual({ sessionID: 'ses_current', selector: source, captureSessionID: 'B', useSynced: true })
+      expect(h.rpc.snapshot.mock.calls.at(-1)?.[0]).toEqual({ progressID: expect.any(String), sessionID: 'ses_current', selector: source, captureSessionID: 'B', useSynced: true })
       expect(h.sessionGet).toHaveBeenCalledTimes(0)
     } finally { h.cleanup() }
   })
@@ -486,6 +548,32 @@ describe('OpenCode command adapter', () => {
       await h.command('collect cursor --help')
       expect(h.rpc.sync).toHaveBeenCalledTimes(0)
       expect(h.sessionGet).toHaveBeenCalledTimes(0)
+    } finally { h.cleanup() }
+  })
+
+  test.each(['planning', 'confirming'])('switching sessions while %s discards the original model plan', async phase => {
+    const h = host(), entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
+    const pause = async () => { entered.resolve(); await resume.promise }
+    h.rpc.run.mockImplementationOnce(async () => {
+      if (phase === 'planning') await pause()
+      return { text: 'Plan', confirmation: { id: 'plan', title: 'Run?', message: 'Five calls' } }
+    })
+    h.confirm.mockImplementationOnce(async () => {
+      if (phase === 'confirming') await pause()
+      return true
+    })
+    try {
+      const run = h.command('fixes --limit 5')
+      await entered.promise
+      if (phase === 'planning') h.dialogClear()
+      h.switchSession('ses_other')
+      resume.resolve()
+      await run
+      expect(h.confirm).toHaveBeenCalledTimes(phase === 'planning' ? 0 : 1)
+      expect(h.rpc.run).toHaveBeenCalledTimes(1)
+      expect(h.rpc.cancel).toHaveBeenCalledTimes(1)
+      expect(h.rpc.cancel.mock.calls[0]?.[0]).toEqual({ runID: h.rpc.run.mock.calls[0]![0].runID })
+      expect(h.memory.get('ui-v1')).toHaveProperty('running', {})
     } finally { h.cleanup() }
   })
 
@@ -623,6 +711,28 @@ describe('OpenCode command adapter', () => {
     } finally { h.cleanup() }
   })
 
+  test('the automatic footer follows live events after first use and stops on opt-out', async () => {
+    const h = host()
+    const changed = () => h.listeners.get('changed')!({ data: { sessionID: 'ses_current' } })
+    try {
+      changed()
+      await Bun.sleep(420)
+      expect(h.rpc.snapshot).not.toHaveBeenCalled()
+      await h.command('')
+      await h.command('pane close')
+      changed()
+      await Bun.sleep(420)
+      expect(h.rpc.snapshot).toHaveBeenCalledTimes(2)
+      await h.command('statusline off')
+      await h.command('')
+      await h.command('pane close')
+      changed()
+      await Bun.sleep(420)
+      expect(h.rpc.snapshot).toHaveBeenCalledTimes(3)
+      expect(h.persisted.get('settings')).toEqual({ watch: true, statusline: false })
+    } finally { h.cleanup() }
+  })
+
   test('watch events debounce, watch off stops automatic refresh, and cleanup detaches resources', async () => {
     const h = host({ statusline: true })
     try {
@@ -662,4 +772,38 @@ describe('OpenCode command adapter', () => {
     expect(state.jobs[runID]?.text).toContain('reload')
     expect(h.rpc.cancel).toHaveBeenCalledTimes(1)
   })
+})
+
+test('a pending capture result cannot silently reclaim the current TUI pane', async () => {
+  const h = host()
+  try {
+    h.rpc.run.mockResolvedValueOnce({ text: 'Other session', sessionID: 'ses_other', tab: 'issues' })
+    const prior = h.command('issues --session ses_other')
+    await h.command('/obs')
+    await prior
+    const state = h.memory.get('ui-v1') as { tab: number; selected: Record<string, string> }
+    expect(state.tab).toBe(0)
+    expect(state.selected.ses_current).toBeUndefined()
+  } finally { h.cleanup() }
+})
+
+test('bare /obs returns to the live current TUI panel, last restores a prior result without RPC', async () => {
+  const h = host()
+  try {
+    h.rpc.run.mockResolvedValueOnce({ text: 'Other session', sessionID: 'ses_other' })
+    await h.command('overview --session ses_other')
+    await h.command('/obs')
+    expect(h.rpc.snapshot.mock.calls.at(-1)?.[0]).toEqual({ progressID: expect.any(String), sessionID: 'ses_current', useSynced: true })
+    expect(h.dialogShow).toHaveBeenCalledTimes(1)
+    await h.command('last')
+    expect(h.dialogShow).toHaveBeenCalledTimes(2)
+    expect(h.rpc.run).toHaveBeenCalledTimes(1)
+    h.rpc.run.mockResolvedValueOnce({ text: 'private prompt', data: { secret: 'private prompt' } })
+    await h.command('auto_fix --retry')
+    expect(h.rpc.run.mock.calls.at(-1)?.[0].args).toBe('auto_fix --retry')
+    expect(JSON.stringify([...h.memory.values()])).not.toContain('private prompt')
+    await h.command('last')
+    expect(h.rpc.run).toHaveBeenCalledTimes(2)
+    expect(h.dialogShow).toHaveBeenCalledTimes(4)
+  } finally { h.cleanup() }
 })

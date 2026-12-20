@@ -52,12 +52,13 @@ test('historical card keeps captured context and cost after engine usage changes
   const live = host(on)
   await $.session.start({ cwd: '/project', surface: 'terminal', isInteractive: false })
   const { text } = await $.command.run({ command: 'obs', args: '', origin: { kind: 'composer' }, presentation: { columns: 80, isFullscreen: false } })
+  expect(text).toContain('Cost ~$0.42')
   live.percent = 99
   live.usd = 50
   const ui = await $.ui.mount({ plugin: 'trajviz-obs', surface: 'terminal', component: 'CommandOutput', requestId: 'native-card', props: { command: 'obs', args: '', text: text ?? '', isErrored: false }, viewport: { columns: 120, rows: 50, isFullscreen: true } })
   expect(await ui.find({ type: 'Text', text: /^16%$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^\$0\.42$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^~\$0\.42$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^99%$/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /^\$50\.00$/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^~?\$50\.00$/ })).toBeUndefined()
   await ui.unmount()
 })

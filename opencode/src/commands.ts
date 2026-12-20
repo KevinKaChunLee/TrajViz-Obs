@@ -4,15 +4,16 @@ import { homedir } from 'node:os'
 import type { Backend } from './backend.js'
 import type { CommandResult, RunInput } from './rpc.js'
 import type { EmptySnapshot } from './types.js'
-import { atomicFile, exists } from './runtime.js'
+import { RuntimeUnavailable, atomicFile, exists } from './runtime.js'
 import { autoFix } from './shared/auto-fix.js'
-import { attributionText, doctorText, type AttributionDoc, type DoctorDoc } from './shared/diagnostics.js'
+import { nextCue } from './shared/display.js'
+import { commandHelp } from './shared/help.js'
+import { attributionText, type AttributionDoc } from './shared/diagnostics.js'
+import { doctorArgs, doctorText, doctorUnavailable, type DoctorDoc } from './shared/doctor.js'
 import { autoFixArgs, dashboardPortValue, flagValues, parseArgs, passArgs, quoteOption, valueArgv } from './shared/args.js'
 import { isDashboardPortCommand, pageArguments, parseExtras, validateArguments } from './command-args.js'
 import { dashboardPortPreference, defaultDashboardPort } from './dashboard-port.js'
-import { record } from './collect.js'
-import { fmtTime } from './shared/display.js'
-import { quantity, safeText } from './tui-model.js'
+import { sessionLine } from './shared/session-list.js'
 import { runModel } from './llm.js'
 import { setUsageConsent, usageDeliveryStatus, usageDestination, usageOutcome } from './telemetry.js'
 import { promptExplorerArgs } from './shared/prompt-capture.js'
@@ -20,91 +21,6 @@ import { promptExplorerArgs } from './shared/prompt-capture.js'
 const LONG_TIMEOUT = 600_000
 const EMPTY = 'Nothing to analyze yet: this session has no assistant steps. Run /obs after the first turn.'
 const TABS: Record<string, string> = { issues: 'issues', health: 'health', patterns: 'hotspots', agents: 'agents', context: 'context_pressure', timeline: 'workflow' }
-
-const helpText = (isV1: boolean) => [
-  `/obs [subcommand] [options] · TrajViz for OpenCode ${isV1 ? '1 terminal' : '2'}`,
-  'Start here:',
-  '  /obs                    Show health and top issues',
-  isV1 ? '  /obs pane               Pin the live session sidebar'
-    : '  /obs pane               Open the live seven-tab pane',
-  '  /obs dashboard          Open the local dashboard',
-  'Session',
-  '  sessions [1–500]        List sessions, newest first',
-  '  sessions --session PATH  List session IDs in a capture',
-  '  overview                Summarize the session',
-  '  pane close              Close the live pane',
-  '  1–7 tabs · r refresh · w watch · d dashboard · f expand · x close',
-  '  watch [on|off]          Toggle live refresh',
-  '  statusline [on|off]     Toggle the status line',
-  '  Select with --session <id|prefix|path>.',
-  '  For a capture, add --session-id ID.',
-  'Diagnostics',
-  '  issues                  Review issues and suggestions',
-  '  health                  Check session health',
-  '  patterns                Find repeated problems',
-  '  agents                  Inspect agent activity',
-  '  context                 Inspect context usage',
-  '  timeline                Follow the workflow',
-  '  brief                   Summarize the session',
-  '  view [ID] [k=v]...      List views or inspect one',
-  '  Page with --limit 1–500 and --offset N.',
-  '  Use --json for raw data.',
-  '  attribution [--reference-root DIR] [--agent A] [--instance I]',
-  'Export and review',
-  '  issue_export [-o FILE.json]  List IDs and save issues',
-  isV1 ? '  Automatic fixes require OpenCode 2.'
-    : '  auto_fix [--issue N]    Preview a fix in a fork',
-  ...(isV1 ? [] : ['  auto_fix --issue N --apply TOKEN']),
-  '  json [-o DIR] [--view ID]... [--views-only]',
-  '  bundle [-o PATH]',
-  '  schemas [DIR]',
-  '  collect opencode <id|prefix> [PATH|-]',
-  '  collect <cursor|codearts> ...',
-  'Browser',
-  '  dashboard [--port N] [--dark] [--inline-plotly]',
-  '  dashboard --html PATH [--dark]',
-  '  dashboard port [auto|default|N]',
-  '  dashboard stop',
-  '  converge [--data-root DIR] [--port N]',
-  '  converge stop',
-  'Compare',
-  '  compare <session|path> [--anchor-patch P] [--fuzzy-commands] [--reverse]',
-  '  scorecard <b> [<c>...] [--fuzzy-commands] [--labels a,b] [--no-self]',
-  '  labels <sidecar> [<other>]',
-  '  converge-cli [--] <arguments>',
-  isV1 ? 'Models · requires llm=env and a configured provider' : 'Models · review calls before running',
-  '  analyze [question]',
-  '  fixes [--limit N]',
-  '  label [-o PATH] [--max-steps N]',
-  '  help label              See all labeling options',
-  'Setup',
-  '  update [--check]        Check or update this plugin',
-  '  setup [--extras all|none|charts,app] [--source S]',
-  '  doctor                  Check the runtime and setup',
-  '  telemetry               Check delivery',
-  '  telemetry_destination [URL [--use-launch-token] | default]',
-  '  enable_telemetry',
-  '  disable_telemetry',
-  '  cancel                  Cancel the active command',
-  '  help',
-].join('\n')
-
-const labelHelp = [
-  '/obs label [options] · Label steps with a model',
-  '  -o PATH                 Save labels to a file',
-  '  --session ID|PATH       Select a session or capture',
-  '  --session-id ID         Select a captured session',
-  '  --assistant-only        Label only assistant steps',
-  '  --max-steps N           Limit the number of steps',
-  '  --model M               Override the labeling model',
-  '  --taxonomy PATH         Load a custom taxonomy',
-  '  --user-phase TAG        Set the phase for user steps',
-  '  --user-action TAG       Set the action for user steps',
-  '  --max-content-chars N   Limit the text sent per step',
-  '  --delay SEC             Space out model calls',
-  '  --max-tokens N          Limit output tokens (llm=env)',
-  '  --temperature N         Set temperature (llm=env)',
-].join('\n')
 
 type Doc = Record<string, unknown>
 type Written = { path: string; bytes?: number; files?: string[]; text?: string; note?: string }
@@ -115,23 +31,6 @@ const json = (value: unknown) => JSON.stringify(value, null, 2)
 const empty = (doc: object): doc is EmptySnapshot => 'empty' in doc && doc.empty === true
 const flag = (value: string | true | undefined): string | undefined => typeof value === 'string' ? value : undefined
 const rejected = (text: string): CommandResult => usageOutcome({ text }, 'rejected')
-
-// The list endpoint exposes usage counters, not complete histories. Do not
-// fetch hundreds of transcripts or interpret missing counters as zero.
-function sessionLine(row: Doc, current: string): string {
-  const time = record(row.time), stamp = time.updated ?? time.created
-  const date = typeof stamp === 'number' && Number.isFinite(stamp) ? new Date(stamp) : undefined
-  const when = date ? fmtTime(date, true) : '—'
-  const tokens = record(row.tokens), cache = record(tokens.cache)
-  const parts = [tokens.input, tokens.output, tokens.reasoning, cache.read, cache.write]
-  const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
-  const total = count(tokens.total) ? tokens.total : parts.every(count) ? parts.reduce((a, b) => a + b, 0) : null
-  const files = record(row.summary).files
-  const counts = [quantity(total, 'token')]
-  if (count(files)) counts.push(quantity(files, 'file'))
-  const title = safeText(string(row.title)).replace(/\s+/g, ' ').trim() || 'Untitled'
-  return `${row.id === current ? '* ' : '  '}${string(row.id)} · ${when} · ${counts.join(' · ')} · ${title}`
-}
 
 function valueOptions(flags: Record<string, string | true>, names: readonly string[], usage: string): string[] | string {
   const args: string[] = []
@@ -195,7 +94,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     return { text: `${doc.text ?? `${label}: ${doc.path}${doc.bytes === undefined ? '' : ` (${doc.bytes.toLocaleString()} bytes)`}`}${doc.note ? `\n${doc.note}` : ''}`, path: doc.path, data: doc, ...session }
   }
 
-  if (sub === 'help') return { text: positional[0] === 'label' ? labelHelp : helpText(backend.isV1) }
+  if (sub === 'help') return { text: commandHelp(backend.isV1 ? 'opencode1' : 'opencode2', positional[0]) }
   if (sub === 'update') return rejected('Run /obs update or /obs update --check in the OpenCode terminal or Desktop UI. The server RPC and agent-facing read-only tool cannot update installations. Local checkouts require git pull --ff-only, bun install --frozen-lockfile, and bun run build in their opencode directory, then plugin reload.')
   if (sub === 'telemetry') return { text: await usageDeliveryStatus(backend.runtime, signal) }
   if (sub === 'telemetry_destination') {
@@ -222,7 +121,13 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
       return { text: doc.text, data: doc }
     }
     const records = await backend.sessions(count)
-    return { text: records.length ? [`OpenCode sessions · ${records.length} shown · newest first`, ...records.map(row => sessionLine(row, input.sessionID))].join('\n') : 'No saved OpenCode sessions for this project.', data: records }
+    return { text: records.length ? [`OpenCode sessions · ${records.length} shown · newest first`, ...records.map(row => sessionLine(row, input.sessionID)), nextCue('sessions')].join('\n') : 'No saved OpenCode sessions for this project.', data: records }
+  }
+  if (sub === 'step') {
+    const source = await session()
+    const doc = await run<EmptySnapshot | { text: string }>(['step', ...source.argv, '--step', positional[0]!], 120_000)
+    return empty(doc) ? usageOutcome({ text: EMPTY, sessionID: source.sessionID }, 'empty')
+      : { text: doc.text, sessionID: source.sessionID }
   }
   if (sub === 'view' || TABS[sub]) {
     const page = pageArguments(flags)
@@ -231,12 +136,17 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     const args = ['view', ...source.argv]
     if (id) args.push(id)
     for (const option of sub === 'view' ? positional.slice(1) : []) args.push('--option', option)
-    args.push(...page)
+    // A terminal may page locally through one bounded bridge response. Keep the
+    // original args for validation and leave JSON and other clients unchanged.
+    if (input.prefetchView && id && flags.json === undefined) {
+      args.push('--limit', '500', '--offset', String(flags.offset ?? 0))
+    } else args.push(...page)
     if (flags.json !== undefined) args.push('--json')
     const doc = await run<EmptySnapshot | Catalog | View>(args, 120_000)
     if (empty(doc)) return usageOutcome({ text: EMPTY, sessionID: source.sessionID }, 'empty')
-    if ('views' in doc) return { text: [`${doc.views.length} TrajViz views; /obs view <id> inspects one:`, ...doc.views.map(v => `${v.id} · ${v.title}${Object.keys(v.options).length ? ` (${Object.keys(v.options).join(', ')})` : ''}`)].join('\n'), data: doc, sessionID: source.sessionID }
-    return { text: [`${doc.view.title} · ${doc.rows_total} rows`, ...(doc.notice ? [doc.notice] : []), doc.inline.data === undefined ? doc.inline.table ?? doc.inline.series ?? '' : json(doc.inline.data), `Full view: ${doc.path}`].join('\n'), path: doc.path, data: doc, sessionID: source.sessionID, tab: sub === 'view' || sub === 'health' ? undefined : sub }
+    if ('views' in doc) return { text: [`${doc.views.length} TrajViz views`, ...doc.views.map(v => `${v.id} · ${v.title}${Object.keys(v.options).length ? ` (${Object.keys(v.options).join(', ')})` : ''}`), ...(!selector && !flags.json && doc.views.length ? [nextCue('view')] : [])].join('\n'), data: doc, sessionID: source.sessionID }
+    const next = doc.rows_total && !selector && !flags.json && (sub === 'timeline' || sub === 'issues') ? [nextCue(sub)] : []
+    return { text: [`${doc.view.title} · ${doc.rows_total} rows`, ...(doc.notice ? [doc.notice] : []), doc.inline.data === undefined ? doc.inline.table ?? doc.inline.series ?? '' : json(doc.inline.data), `Full view: ${doc.path}`, ...next].join('\n'), path: doc.path, data: doc, sessionID: source.sessionID, tab: sub === 'view' || sub === 'health' ? undefined : sub }
   }
   if (sub === 'auto_fix') {
     if (backend.isV1) return rejected('OpenCode 1 cannot move a session fork to the copied worktree. Use /obs issue_export to review fixes manually.')
@@ -245,6 +155,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     const doc = await autoFix(argv,
       (args, operation = signal) => backend.runtime.run<Record<string, unknown>>(args, operation, LONG_TIMEOUT),
       (directory, retain) => backend.forkForFix(source.sessionID, directory, signal, input.runID, retain))
+    if (flags.retry && typeof doc.text === 'string') return { text: doc.text, sessionID: source.sessionID }
     return result(doc as Written | EmptySnapshot, 'Auto-fix', source.sessionID)
   }
   if (sub === 'json' || sub === 'bundle' || sub === 'issue_export') {
@@ -256,7 +167,10 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     for (const id of views) args.push('--view', String(id))
     if (flags['with-trajectory'] !== undefined) args.push('--with-trajectory')
     if (flags['views-only'] !== undefined) args.push('--views-only')
-    return result(await run<Written | EmptySnapshot>(args), sub === 'json' ? 'View data written' : 'Session bundle written', source.sessionID)
+    const doc = await run<Written | EmptySnapshot>(args)
+    const response = result(doc, sub === 'json' ? 'View data written' : sub === 'issue_export' ? 'Issues written' : 'Session bundle written', source.sessionID)
+    if (!empty(doc) && sub === 'issue_export' && !selector && doc.path) response.text += '\n' + nextCue(sub)
+    return response
   }
   if (sub === 'schemas') return result(await run<Written>(['schemas', ...((output ?? positional[0]) ? ['--out', (output ?? positional[0])!] : [])]), 'View schemas written')
   if (sub === 'dashboard' || sub === 'converge') {
@@ -300,7 +214,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     const labelsNote = server.labels_preloaded === false ? '\nCached labels could not load. Run /obs label again or upload a valid file in the Labels tab.' : ''
     const warning = server.preloaded === false ? '\nSession preload was unavailable. Upload an /obs bundle in the dashboard.' : ''
     return {
-      text: `${sub === 'dashboard' ? 'Session' : 'Converge'} dashboard: ${server.url}${warning}${labelsNote}\n${stop} closes it.${forwarding}`,
+      text: `${sub === 'dashboard' ? 'Session' : 'Converge'} dashboard: ${server.url}${warning}${labelsNote}${forwarding}\nNext: ${stop}`,
       url: server.url, preloaded: server.preloaded, labelsPreloaded: server.labels_preloaded, sessionID: target,
     }
   }
@@ -308,11 +222,13 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     if (!positional.length || (sub === 'compare' && positional.length !== 1)) return rejected(`Usage: /obs ${sub} <session|path>${sub === 'scorecard' ? ' [<session|path>...]' : ''}`)
     const extras = valueOptions(flags, sub === 'compare' ? ['anchor-patch'] : ['labels'], `/obs ${sub}: option needs a value.`)
     if (typeof extras === 'string') return rejected(extras)
-    const source = await session(), others: string[] = []
-    for (const other of positional) others.push((await backend.session(input.sessionID, other, signal)).transcript)
+    const savedOnly = flags['no-self'] && !selector
+    const source = savedOnly ? await backend.session(input.sessionID, positional[0], signal) : await session()
+    const others = savedOnly ? [source.transcript] : []
+    for (const other of positional.slice(others.length)) others.push((await backend.session(input.sessionID, other, signal)).transcript)
     const args = [sub, ...source.argv, sub === 'compare' ? '--other' : '--others', ...others, ...extras]
-    for (const name of sub === 'compare' ? ['fuzzy-commands', 'reverse'] : ['fuzzy-commands', 'no-self']) if (flags[name] !== undefined) args.push(`--${name}`)
-    return result(await run<Written | EmptySnapshot>(args), undefined, source.sessionID)
+    for (const name of ['fuzzy-commands', 'reverse', 'no-self']) if (flags[name] !== undefined) args.push(`--${name}`)
+    return result(await run<Written | EmptySnapshot>(args), undefined, savedOnly ? undefined : source.sessionID)
   }
   if (sub === 'labels') {
     if (!positional.length || positional.length > 2) return rejected('Usage: /obs labels <sidecar> [<other sidecar>]')
@@ -343,13 +259,18 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     const extras = parseExtras(flags.extras), source = flags.source
     if (!extras || source === true || (typeof source === 'string' && !source.trim())) return rejected('Usage: /obs setup [--extras all|none|charts,app] [--source <requirement|path>]')
     const env = await backend.runtime.setup(extras, source, signal)
-    return { text: `TrajViz ready: ${env.python}\nSource: ${env.source}\nExtras: ${env.extras.join(', ') || 'none'}${env.source !== backend.runtime.source ? '\nThis source applies to setup only; set trajvizSource in plugin options to keep it.' : ''}` }
+    return { text: `✓ TrajViz ready: ${env.python}\nSource: ${env.source}\nExtras: ${env.extras.join(', ') || 'none'}${env.source !== backend.runtime.source ? '\nThis source applies to setup only; set trajvizSource in plugin options to keep it.' : ''}\nNext: /obs` }
   }
   if (sub === 'doctor') {
-    const doc = await run<DoctorDoc>(['doctor', '--cwd', backend.ctx.location.directory], 120_000)
-    const host = ['OpenCode', backend.ctx.app.version, backend.isV1 && 'terminal'].filter(Boolean).join(' ')
+    const host = ['OpenCode', backend.ctx.app?.version, backend.isV1 && 'terminal'].filter(Boolean).join(' ')
     const llmMode = backend.options.llm ?? (backend.isV1 ? 'off' : 'session')
-    return { text: doctorText(doc, { llmMode, host }), data: doc }
+    try {
+      const doc = await run<DoctorDoc>(doctorArgs(llmMode, backend.ctx.location.directory), 120_000)
+      return { text: doctorText(doc, { llmMode, host }), data: doc }
+    } catch (error) {
+      if (error instanceof RuntimeUnavailable) return usageOutcome({ text: doctorUnavailable({ host }) }, 'empty')
+      throw error
+    }
   }
   return { text: 'Unknown command. /obs help lists the supported commands.' }
 }

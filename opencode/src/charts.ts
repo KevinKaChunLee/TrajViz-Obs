@@ -74,7 +74,7 @@ export function charts(snapshot: Snapshot, columns = 80): Charts {
   }))
   const durationSamples = points(durationSource.steps, index => numeric(durationSource.seconds[index]))
   const window = measured(snapshot.context.window) && snapshot.context.window > 0 ? snapshot.context.window : null
-  const contextPoints = points(contextSource.turns, index => {
+  const contextSamples = points(contextSource.turns, index => {
     const value = numeric(contextSource.occupancy[index])
     return value !== null && window !== null ? numeric(value / window * 100) : null
   })
@@ -84,13 +84,15 @@ export function charts(snapshot: Snapshot, columns = 80): Charts {
     range => step(range.start) && step(range.end) && range.end >= range.start) }))
   const axis = { start: 0, end: Math.max(0, (count(snapshot.swimlane.total_steps) ?? 0) - 1) }
   // A large imported capture must not exceed the engine's function-argument limit.
-  for (const points of [tokenSamples, durationSamples, contextPoints]) {
+  for (const points of [tokenSamples, durationSamples, contextSamples]) {
     for (const point of points) axis.end = Math.max(axis.end, point.step)
   }
   for (const markers of [compactions, outliers]) for (const value of markers) axis.end = Math.max(axis.end, value)
   for (const lane of lanes) for (const range of lane.segments) axis.end = Math.max(axis.end, range.end)
   const tokenPoints = tokenSamples.filter(p => !prompts.has(p.step))
   const durationPoints = durationSamples.filter(p => !prompts.has(p.step))
+  // Prompt placeholders in older snapshots aren't missing model measurements.
+  const contextPoints = contextSamples.filter(p => p.value !== null || !prompts.has(p.step))
   const span = axis.end + 1
   const size = Math.min(span, Math.max(1, Math.min(160, Number.isFinite(columns) ? Math.floor(columns) : 80)))
   const ranges: Bin[] = Array.from({ length: size }, (_, index) => ({

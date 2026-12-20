@@ -136,6 +136,17 @@ def test_all_missing_native_usage_and_outcomes_are_unknown_without_changing_cano
     assert run.to_dict(include_raw=True) == original and path.read_bytes() == before
 
 
+def test_partial_tool_outcomes_show_observed_failures_without_guessing_success(native_run):
+    calls = [{"type": "tool", "id": status, "name": "read", "state": {"status": status, "input": {}}}
+             for status in ("completed", "error", "running")]
+    _, run = native_run([message(content=calls)])
+    analysis = project_analysis(run)
+    assert analysis.metrics["tool_success_rate"] is None
+    verdict = next(row for row in analysis.verdicts if row["metric"] == "Tool Success")
+    assert verdict["status"] == "unavailable"
+    assert verdict["detail"] == "Recorded outcomes 2/3 · 1 failed"
+
+
 def test_partial_native_totals_sum_only_observed_records_and_keep_per_step_gaps(native_run):
     _, run = native_run([message("known", usage(2, 0, 0, 0, 0)), message("partial", {"input": 7})])
     analysis = project_analysis(run)
@@ -555,7 +566,7 @@ def test_native_scorecards_and_timelines_preserve_unknowns_and_measured_zero(nat
     before = unknown_path.read_bytes(), other.read_bytes(), copy.deepcopy(unknown.to_dict(include_raw=True))
     result = scorecard(None if no_self else unknown, [str(unknown_path), str(other)] if no_self else [str(other)],
                        fuzzy=False, labels=["unknown", "zero"], no_self=no_self, out_dir=tmp_path / "scorecard")
-    missing, measured = result["rows"]
+    missing, measured = result["rows"] if no_self else reversed(result["rows"])
     assert missing["tokens"] is None and missing["tokens_observed"] is False
     assert missing["wall_clock_s"] is None and missing["wall_clock_fmt"] == "?"
     assert missing["peak_occupancy"] is None and missing["peak_pct"] is None
@@ -565,8 +576,8 @@ def test_native_scorecards_and_timelines_preserve_unknowns_and_measured_zero(nat
     for view in saved.values():
         jsonschema.validate(view, tv.view_schema(view["id"]))
     timelines = saved["run_timelines"]["data"]["runs"]
-    assert timelines[0]["segments"][0]["tokens"] is None
-    assert timelines[1]["segments"][0]["tokens"] == 0
+    assert [run["run_id"] for run in timelines] == [row["run_id"] for row in result["rows"]]
+    assert [run["segments"][0]["tokens"] for run in timelines] == ([None, 0] if no_self else [0, None])
     assert before == (unknown_path.read_bytes(), other.read_bytes(), unknown.to_dict(include_raw=True))
 
 

@@ -1,18 +1,21 @@
 import type { Register } from 'claude-code'
-import { parseArgs } from './lib/args'
+import { isCurrentSnapshot } from './lib/actions'
+import { obsCompletions, parseArgs } from './lib/args'
 import { safeRenderText } from './lib/format'
 import { resetServers, stopAll } from './lib/servers'
-import { rememberTranscript } from './lib/session'
+import { clearLegacyPin, forgetTranscript, rememberTranscript } from './lib/session'
 import { isEmpty, parseSnapshotId } from './lib/snapshot'
 import { finishTelemetry, reportTelemetry, setTelemetrySurface, telemetryConsentAtStart } from './lib/telemetry'
 import { capturePromptObservation, capturePromptRequest, createPromptCapture, finishPromptCapture, promptRequestCorrelation } from './lib/prompt-capture'
 import { OBS_TOOL, serveTool } from './lib/tool'
-import { onTurnComplete, resetStatusLine } from './lib/watch'
-import { readDashboards, readFlags, readLatest, readPaneTab, readSession, readSnapshotMember, resetRefreshLock, seedFlags } from './lib/state'
+import { onTurnComplete, resetStatusLine, setStatusPresentation } from './lib/watch'
+import { readDashboards, readFlags, readLatest, readPaneTab, readRefresh, readSavedPane, readSnapshotMember, resetRefreshLock, seedFlags } from './lib/state'
 import { commandFailure, dispatch } from './commands/index'
+import { dismissPane, paneOpening } from './commands/pane'
 import { cardColumns, renderCard, showsButtons } from './render/card'
-import { renderConfirmation } from './render/confirmation'
-import { paneUsage, renderPane, renderPaneFailure } from './render/pane'
+import { dismissReview, renderConfirmation } from './render/confirmation'
+import { cancelInspection, clearInspection, type Inspection } from './render/inspection'
+import { paneShortcut, paneUsage, renderPane, renderPaneFailure, selectTab } from './render/pane'
 import { scheduleUpdateNotice, type UpdateNoticeTrigger } from './lib/update-notice'
 
 export const register: Register = (on, options) => {
@@ -21,6 +24,7 @@ export const register: Register = (on, options) => {
   let interactiveSession = false
   let colorless = false
   const updateNotice: UpdateNoticeTrigger = {}
+  const inspection: Inspection = {}
   let promptCapture = createPromptCapture(options)
 
   // Observe prompt components without changing their text or claiming an agent/request scope.
@@ -83,6 +87,7 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     interactiveTerminal = e.isInteractive && e.surface === 'terminal'
     colorless = interactiveTerminal && Boolean(await $.env.get('NO_COLOR').catch(() => undefined))
+    setStatusPresentation(!colorless)
     interactiveSession = e.isInteractive || e.surface === 'desktop' || e.surface === 'vscode'
     if (promptCapture.stopped) promptCapture = createPromptCapture(options)
     // Session state survives a reload; the old environment's operations do
@@ -90,6 +95,7 @@ export const register: Register = (on, options) => {
     if (!started) {
       started = true
       await resetRefreshLock($)
+      await clearLegacyPin($)
     }
     await $.command.register({
       name: 'obs',
@@ -108,7 +114,7 @@ export const register: Register = (on, options) => {
     const previouslyEnabled = (await readFlags($)).statusline
     await seedFlags($, options, e.isInteractive)
     // Usage may be delayed; a status draw must not hold up plugin startup.
-    void resetStatusLine($, previouslyEnabled).catch(error => {
+    void resetStatusLine($, previouslyEnabled, interactiveSession).catch(error => {
       $.ui.log(`obs statusline: ${error instanceof Error ? error.message : String(error)}`, { to: 'debug' })
     })
     // A restarted function environment (a config change or source reload)
@@ -119,11 +125,19 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  on('prompt.autocomplete', { text: /^\/obs[ \t]+(?:help[ \t]+)?[a-z_]+$/ }, async (_$, e, next) => {
+    const base = await next(e)
+    const candidates = obsCompletions(e.text, e.start, e.cursor)
+    return { suggestions: [...base.suggestions, ...candidates.map(text => ({ text }))] }
+  })
+
   on('command.run', { command: 'obs' }, async ($, e) => {
     try {
       const personRequested = e.origin?.kind === 'composer' || e.origin?.kind === 'bridge'
       if (e.presentation?.isColorless) colorless = true
+      setStatusPresentation(!colorless, e.presentation?.columns)
       const parsed = parseArgs(e.args)
+      if (e.args.trim() === '' || parsed.sub === 'pane' && parsed.positional[0] === 'close') clearInspection(inspection)
       void scheduleUpdateNotice($, updateNotice, { interactive: interactiveSession, personRequested, sub: parsed.sub })
       return await dispatch($, { args: e.args, parsed, options, presentation: e.presentation, personRequested, interactiveTerminal, interactiveSession })
     } catch (error) {
@@ -144,21 +158,41 @@ export const register: Register = (on, options) => {
     if (id === null) return next(e)
     const snap = await readSnapshotMember($, id)
     if (snap === null || isEmpty(snap)) return next(e)
-    return safeRenderText(renderCard($, e, snap, { options, showButtons: showsButtons(e), columns: cardColumns(e), usage: snap.engine_usage ?? null, colorless: colorless && e.surface === 'terminal' }))
+    const marker = e.props.text.split('\n', 2)[1]
+    let savedLabel = marker?.startsWith('Saved session · ') ? marker : undefined
+    if (!savedLabel && !await isCurrentSnapshot($, snap)) savedLabel = 'Saved session · one-time view'
+    return safeRenderText(renderCard($, e, snap, { options, savedLabel, showButtons: showsButtons(e), columns: cardColumns(e), usage: snap.engine_usage ?? null, colorless: colorless && e.surface === 'terminal' }))
   })
 
   // The live pane (`$.ui.open({ id: 'obs' })`): the latest snapshot on the
   // open tab. Each state read subscribes the pane, so a new snapshot, a tab
   // press or a flag change redraws it.
   on('ui.render', { component: 'Pane', requestId: 'obs' }, async ($, e) => {
-    const snap = await readLatest($)
+    const selected = await readSavedPane($)
+    const snap = selected?.snap ?? await readLatest($)
     const tab = await readPaneTab($)
     const flags = await readFlags($)
     const dashboards = await readDashboards($)
-    const selected = (await readSession($)).selected
+    const refresh = await readRefresh($)
+    const phase = refresh.busy ? refresh.phase ?? 'Analyzing steps…' : paneOpening() ? 'Opening session…' : undefined
     const capturedUsage = snap !== null && !isEmpty(snap) ? snap.engine_usage ?? null : null
-    return safeRenderText(renderPane($, e, snap, tab, flags, dashboards, { options, colorless: colorless && e.surface === 'terminal', usage: selected ? null : await paneUsage($, tab, capturedUsage) }))
+    const usage = tab !== 1 && tab !== 6 ? null
+      : selected || phase || !snap || isEmpty(snap) ? capturedUsage : await paneUsage($, tab, capturedUsage)
+    return safeRenderText(renderPane($, e, snap, tab, flags, dashboards, {
+      options, inspection, selected, phase, colorless: colorless && e.surface === 'terminal', usage,
+    }))
   }).catch(($, e, next) => safeRenderText(renderPaneFailure($, e, next.error, options)))
+
+  // No prompt, other panes, or modified chords. ui.key has a 50 ms
+  // deadline, so let the tab state update independently of key handling.
+  on('ui.key', { component: 'Pane', requestId: 'obs', key: /^(tab|escape|j|k)$/ }, ($, e, next) => {
+    const action = paneShortcut(e, inspection.mode)
+    if (!action) return next(e)
+    if (action === 'pane:scrollUp' || action === 'pane:scrollDown') return next({ ...e, action })
+    if (action === 'cancel') cancelInspection($, inspection)
+    else void selectTab($, action, { options, inspection }).catch(() => $.ui.toast('Could not switch tabs. Press 1–7 to try again.'))
+    return {}
+  })
 
   // Slash commands report their own close. The host raises this separately
   // for its native close mark and keyboard shortcut.
@@ -166,6 +200,10 @@ export const register: Register = (on, options) => {
     const startedAt = Date.now()
     const consentAtStart = telemetryConsentAtStart($)
     const closed = await next(e)
+    if (closed.deny === undefined) {
+      clearInspection(inspection)
+      await dismissPane($)
+    }
     void reportTelemetry($, options, 'pane.close', closed.deny === undefined ? 'success' : 'error', Date.now() - startedAt, consentAtStart)
     return closed
   })
@@ -181,6 +219,10 @@ export const register: Register = (on, options) => {
 
   // The dashboards are the session's: its end ends their children.
   on('session.end', async ($, e, next) => {
+    clearInspection(inspection)
+    await dismissPane($)
+    await dismissReview($)
+    if (e.reason === 'clear' || e.reason === 'resume') await forgetTranscript($)
     const telemetry = e.reason === 'clear' || e.reason === 'resume' ? undefined : finishTelemetry($)
     await stopAll($)
     await telemetry
@@ -193,6 +235,10 @@ export const register: Register = (on, options) => {
   // Observe-only pass-throughs: each carries the transcript Claude Code is
   // writing, the latest of which is the session to analyze.
   on('classic.SessionStart', async ($, e, next) => {
+    if (e.source === 'clear' || e.source === 'resume') {
+      clearInspection(inspection)
+      await dismissReview($)
+    }
     await rememberTranscript($, e)
     return next(e)
   }).catch(($, e, next) => next(e))

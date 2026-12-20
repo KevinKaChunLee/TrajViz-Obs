@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import manifest from '../package.json' with { type: 'json' }
 import { runLocalUpdateCommand } from '../../shared/local-update.js'
 import { checkFileUpdateNotice } from '../../shared/update-notice-store.js'
-import { formatUpdateNotice, newerRelease, updateNoticesEnabled, type UpdateNotice } from '../../shared/update-notice.js'
+import { formatUpdateNotice, newerRelease, UPDATE_TOAST_MS, updateNoticesEnabled, type UpdateNotice } from '../../shared/update-notice.js'
 import type { HostClient } from './host.js'
 
 const SOURCE = 'https://raw.githubusercontent.com/rshu/TrajViz-Obs/main/deveco/package.json'
@@ -84,6 +84,6 @@ export async function notifyDevEcoUpdate(client: HostClient, directory: string, 
   const notice = await checkFileUpdateNotice({ directory: path.join(cache, 'update-notices'), key: CHECKOUT, signal,
     check: async checked => await officialCheckout(checked) ? checkDevEcoRelease(checked) : undefined })
   if (!notice || signal.aborted) return
-  try { await tui.showToast({ body: { title: 'TrajViz Obs', message: formatUpdateNotice(notice, ACTION), variant: 'info', duration: 9000 }, query: { directory }, signal, throwOnError: true }) }
+  try { await tui.showToast({ body: { title: 'TrajViz Obs', message: formatUpdateNotice(notice, ACTION), variant: 'info', duration: UPDATE_TOAST_MS }, query: { directory }, signal, throwOnError: true }) }
   catch { /* A host without a subscribed terminal may decline the toast. */ }
 }

@@ -17,6 +17,7 @@ const NOW = 1_761_150_000_000
 
 /** A second snapshot, told from the fixture by its step count. */
 const SECOND = { ...SNAPSHOT, counts: { ...SNAPSHOT.counts, assistant_steps: 350 } }
+const FIXABLE = { ...SNAPSHOT, issues: [{ ...SNAPSHOT.issues[0]!, title: 'Shell reads', issue_id: 3, auto_fix_id: 3 }] }
 
 type RunAnswer = { exitCode: number; stdout: string }
 const json = (doc: unknown): RunAnswer => ({ exitCode: 0, stdout: `${JSON.stringify(doc)}\n` })
@@ -92,9 +93,9 @@ test('the overview qualifies unknown measurements without inventing zero failure
   const text = await obs($)
   for (const columns of [56, 80, 120]) {
     const ui = await $.ui.mount(row(text, 'terminal', { columns, rows: 40, isFullscreen: true }))
-    expect(await ui.find({ type: 'Text', text: /Data quality: usage incomplete/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /\/obs view data_quality/ })).toBeDefined()
-    const health = await ui.find({ type: 'Text', text: /○ Errors unavailable/ })
+    expect(await ui.find({ type: 'Text', text: /Token total incomplete/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /fields? (?:unavailable|partial|unknown)/ })).toBeUndefined()
+    const health = await ui.find({ type: 'Text', text: /— Errors/ })
     expect(health?.props['dimColor']).toBe(true)
     expect(health?.props['color']).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: /^0 failed$/ })).toBeUndefined()
@@ -139,7 +140,7 @@ test('card draws from its own snapshot id, not latest', async ($, on) => {
     expect(head?.text).toContain('842 ms')
     expect(head?.props['dimColor']).toBe(true)
     // Health chips, KPIs (live context from usage), tools, phases, issues and the warning.
-    expect((await ui.find({ type: 'Text', text: /tool success/ }))?.props['color']).toBe('success')
+    expect((await ui.find({ type: 'Text', text: /Tool success/ }))?.props['color']).toBe('success')
     expect(await ui.find({ type: 'Text', text: /^24%$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^Bash/ })).toBeDefined()
     expect(await ui.find({ key: 'phases' })).toBeDefined()
@@ -234,7 +235,7 @@ test('native card actions execute JSON and pane handlers without command re-entr
 })
 
 test('every action on an old card keeps its transcript after the native session changes', async ($, on) => {
-  const { runs } = host(on, [SNAPSHOT])
+  const { runs } = host(on, [FIXABLE])
   on('classic.SessionStart', () => ({}))
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const first = await obs($)
@@ -242,6 +243,8 @@ test('every action on an old card keeps its transcript after the native session 
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount(row(first, surface, { columns: 120, rows: 40, isFullscreen: true }))
+    expect(await ui.find({ type: 'Text', text: /#3 Shell reads/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /\[auto-fix\]/ })).toBeUndefined()
     for (const key of BUTTON_KEYS) await ui.press({ key })
     await ui.unmount()
   }
@@ -250,17 +253,52 @@ test('every action on an old card keeps its transcript after the native session 
   })))
 })
 
+test('compact cards offer automatic fixes only for live findings and keep the exact evidence selector', async ($, on) => {
+  const path = '/outside/my "quoted" run\\draft.jsonl'
+  const capture = '-run "two"'
+  const saved = { ...FIXABLE, transcript: { ...FIXABLE.transcript, path, session_id: 'saved' } }
+  const multi = { ...FIXABLE, transcript: { ...FIXABLE.transcript, path, capture_session_id: capture } }
+  host(on, [FIXABLE, saved, multi])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const viewport = { columns: 72, rows: 32 }
+  const live = await $.ui.mount(row(await obs($), 'terminal', viewport))
+  expect(await live.find({ type: 'Text', text: /#3 \[auto-fix\] Shell reads/ })).toBeDefined()
+  expect(await live.find({ type: 'Text', text: /Run \/obs issues for evidence/ })).toBeDefined()
+  await live.unmount()
+  for (const id of [undefined, capture]) {
+    const text = await obs($, 'overview --session saved' + (id ? ' --session-id="-run \\"two\\""' : ''))
+    const ui = await $.ui.mount(row(text, 'terminal', viewport))
+    expect(await ui.find({ type: 'Text', text: /#3 Shell reads/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /\[auto-fix\]/ })).toBeUndefined()
+    const hint = await ui.find({ type: 'Text', text: /\/obs issues/ })
+    expect(parseArgs(hint!.text.split('/obs ')[1]!)).toEqual({
+      sub: 'issues', positional: [], flags: { session: path, ...(id ? { 'session-id': id } : {}) }, passthrough: [],
+    })
+    await ui.unmount()
+  }
+})
+
+test('a selector with line breaks is never offered as a copyable evidence command', async ($, on) => {
+  host(on, [{ ...FIXABLE, transcript: { ...FIXABLE.transcript, path: '/outside/run\nname.jsonl' } }])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount(row(await obs($, 'overview --session saved'), 'terminal', { columns: 72, rows: 32 }))
+  expect(await ui.find({ type: 'Text', text: /\/obs issues/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /#3 Shell reads/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('saved-card actions quote its path and never follow a newer selected snapshot', async ($, on) => {
   const { runs } = host(on, [SNAPSHOT])
   const path = '/outside/my "quoted" run\\draft.jsonl'
   const saved = { ...SNAPSHOT, transcript: { ...SNAPSHOT.transcript, path, session_id: 'saved' } }
   on('state.get', { plugin: 'trajviz-obs', key: 'snapshot', id: '41' }, () => ({ value: { value: saved, version: 1 } }))
   on('state.get', { plugin: 'trajviz-obs', key: 'latest' }, () => ({ value: { value: SECOND, version: 1 } }))
-  on('state.get', { plugin: 'trajviz-obs', key: 'session' }, () => ({ value: {
-    value: { transcriptPath: null, sessionId: null, selected: { path: '/other/newer.jsonl', id: 'newer', label: 'newer' } }, version: 1,
+  on('state.get', { plugin: 'trajviz-obs', key: 'savedPane' }, () => ({ value: {
+    value: { path: '/other/newer.jsonl', label: 'newer', snap: SECOND }, version: 1,
   } }))
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount(row('obs snapshot 41 · saved', 'desktop', { columns: 120, rows: 40 }))
+  const ui = await $.ui.mount(row('obs snapshot 41 · saved\nSaved session · saved · one-time view', 'desktop', { columns: 120, rows: 40 }))
+  expect((await ui.find({ key: 'pane' }))?.props.label).toBe('Pin in pane')
   await ui.press({ key: 'dashboard' })
   await ui.press({ key: 'analyze' })
   expect(runs.map(args => parseArgs(args))).toEqual([
@@ -274,8 +312,8 @@ test('historical captured-session cards preserve their exact ID when another ses
   const { runs } = host(on, [SNAPSHOT])
   const saved = { ...SNAPSHOT, transcript: { ...SNAPSHOT.transcript, path: DERIVED, capture_session_id: 'A' } }
   on('state.get', { plugin: 'trajviz-obs', key: 'snapshot', id: '41' }, () => ({ value: { value: saved, version: 1 } }))
-  on('state.get', { plugin: 'trajviz-obs', key: 'session' }, () => ({ value: {
-    value: { transcriptPath: DERIVED, sessionId: 'abc', selected: { path: DERIVED, id: 'abc', label: 'B', captureSessionId: 'B' } }, version: 1,
+  on('state.get', { plugin: 'trajviz-obs', key: 'savedPane' }, () => ({ value: {
+    value: { path: DERIVED, label: 'B', captureSessionId: 'B', snap: SECOND }, version: 1,
   } }))
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount(row('obs snapshot 41 · captured A', 'desktop', { columns: 120, rows: 40 }))
@@ -305,19 +343,19 @@ test('a current-card Pane action clears a newer saved-session selection before o
   const selected: unknown[] = []
   const latest: unknown[] = []
   on('state.set', (_, e, next) => {
-    if (e.plugin === 'trajviz-obs' && e.key === 'session') selected.push((e.value as { selected: unknown }).selected)
+    if (e.plugin === 'trajviz-obs' && e.key === 'savedPane') selected.push(e.value)
     if (e.plugin === 'trajviz-obs' && e.key === 'latest') latest.push(e.value)
     return next(e)
   })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const current = await obs($)
-  await obs($, '--session /outside/saved.jsonl')
+  await obs($, 'pane --session /outside/saved.jsonl')
   expect(selected.at(-1)).toMatchObject({ path: '/outside/saved.jsonl' })
   const ui = await $.ui.mount(row(current, 'desktop', { columns: 120, rows: 40 }))
   await ui.press({ key: 'pane' })
   expect(runs).toEqual(['pane'])
   expect(selected.at(-1)).toBeNull()
-  expect(latest).toContain(null)
+  expect(latest).toHaveLength(1)
   expect(latest.at(-1)).toMatchObject({ transcript: { path: DERIVED } })
   await ui.unmount()
 })
@@ -341,7 +379,38 @@ test('wide chart titles and plot rows align even with long legends and many outl
       expect(await ui.find({ type: 'Text', text: label })).toBeDefined()
       expect(label.length).toBeLessThanOrEqual(width)
     }
-    expect((await ui.find({ type: 'Text', text: '· 1 err' }))?.props['color']).toBe('error')
+    for (const text of ['Peak 139k tokens', 'Peak 3m04s', 'Peak 74% of 1M']) {
+      expect(await ui.find({ type: 'Text', text })).toBeDefined()
+    }
+    expect((await ui.find({ type: 'Text', text: '· × 1 failed' }))?.props['color']).toBe('error')
+    await ui.unmount()
+  }
+})
+
+test('the phase plot and lanes share the same step axis and account for the name gutter', async ($, on) => {
+  // Legacy snapshots could include more records than steps on the lane axis.
+  // The second lane starts exactly where the second phase begins.
+  host(on, [{ ...SNAPSHOT, counts: { ...SNAPSHOT.counts, records: 130 },
+    phases: [{ name: 'design', start: 0, end: 49 }, { name: 'verify', start: 50, end: 99 }],
+    swimlane: { total_steps: 100, lanes: [
+      { id: 'a', label: 'main', segments: [{ start: 0, end: 49 }] },
+      { id: 'b', label: 'test', segments: [{ start: 50, end: 99 }] },
+    ] },
+  }])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const text = await obs($)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount(row(text, surface, { columns: 119, rows: 42, isFullscreen: true }))
+    const phases = (await ui.find({ type: 'Text', text: /^design / }))?.text ?? ''
+    expect(phases).toMatch(/^design ─+→ verify ─+┤$/)
+    const width = 119 - (surface === 'terminal' ? 6 : 0) - 'Phases '.length
+    expect(phases.length).toBe(width)
+    expect(phases.indexOf('verify')).toBe(width / 2)
+    if (surface === 'terminal') expect((await ui.find({ key: 'swimlane' }))?.props['columns']).toBe(width)
+    else {
+      const lane = (await ui.find({ type: 'Text', text: /^test +█/ }))?.text ?? ''
+      expect(lane.indexOf('█')).toBe('Phases '.length + phases.indexOf('verify'))
+    }
     await ui.unmount()
   }
 })
@@ -353,7 +422,7 @@ test('NO_COLOR draws plain total trends without an RGB legend or raster', async 
   expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
   expect(await ui.find({ type: 'Text', text: 'tokens per step · total' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /■/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: 'explore → implement → verify' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^explore ─+→ implement ─+→ verify ─+┤$/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -367,10 +436,12 @@ test('narrow viewport has no raster', async ($, on) => {
   expect(await ui.find({ key: 'tokens' })).toBeUndefined()
   expect(await ui.find({ key: 'swimlane' })).toBeUndefined()
   expect(await ui.findAll({ type: 'Raster' })).toHaveLength(0)
-  expect((await ui.find({ type: 'Text', text: /tool success/ }))?.props['color']).toBe('success')
+  expect((await ui.find({ type: 'Text', text: /Tool success/ }))?.props['color']).toBe('success')
   expect(await ui.find({ key: 'kpis-summary' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^95%$/ })).toBeDefined()
-  expect(await ui.findAll({ type: 'Text', text: /^\d\. / })).toHaveLength(3)
+  expect(await ui.find({ type: 'Text', text: /^! 1\. Edit loop/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^× 2\. claude plugin validate/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^! 3\. Compaction/ })).toBeDefined()
   expect(await ui.find({ key: 'dashboard' })).toBeDefined()
   await ui.unmount()
 

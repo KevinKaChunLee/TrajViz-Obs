@@ -107,7 +107,10 @@ function host(on: On, world: World = {}): Host {
     const stat = world.stats?.[e.path]
     return stat ? { value: { kind: 'file' as const, ...stat, isLink: false } } : { deny: `ENOENT: ${e.path}` }
   })
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', (_, e) => {
+    if (e.place === 'bar' && e.key?.startsWith('obs-action-')) timeline.push(e.isRemoval ? 'cleared' : e.text)
+    return { value: undefined }
+  })
   on('ui.status', () => ({ value: undefined }))
   on('ui.log', (_, e) => {
     if (e.to === 'transcript') {
@@ -191,7 +194,7 @@ const END = { reason: 'prompt_input_exit' as const, sessionId: 'abc', resume: { 
 test('native card and pane dashboard buttons dispatch directly and honor openBrowser', { options: { openBrowser: false } }, async ($, on) => {
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
-  const { spawned, rows, ran } = host(on, { child: { dashboard: { chunks: [URL_CHUNK], code: 0, gate } } })
+  const { spawned, rows, ran, timeline } = host(on, { child: { dashboard: { chunks: [URL_CHUNK], code: 0, gate } } })
   on('command.run', (_, e) => {
     if (e.origin.kind === 'plugin') throw new Error('native command.run re-entry')
     return { text: 'unexpected command fallback' }
@@ -205,10 +208,14 @@ test('native card and pane dashboard buttons dispatch directly and honor openBro
   const pane = await $.ui.mount({ plugin: 'trajviz-obs', surface: 'terminal', component: 'Pane', requestId: 'obs', props: { title: 'obs', isFocused: true, bodyColumns: 56, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } })
   await pane.press({ key: 'dashboard' })
   await pane.unmount()
+  expect(timeline).toEqual([
+    '⏳ Opening dashboard…', 'child', 'cleared', 'row', 'row', 'row',
+    '⏳ Opening dashboard…', 'cleared', 'row', 'row', 'row',
+  ])
   expect(children(spawned)).toEqual([['dashboard', '--transcript', DERIVED, '--window', '1000000']])
   expect(rows).toEqual([
-    '/obs dashboard', `Insight dashboard at ${URL} with session abc loaded; not opened (openBrowser is off in /config). /obs dashboard stop ends it.`,
-    '/obs dashboard', `Insight dashboard already running at ${URL}; not opened (openBrowser is off in /config). /obs dashboard stop ends it.`,
+    '/obs dashboard', `Insight dashboard at ${URL} with session abc loaded; not opened (openBrowser is off in /config).`, 'Next: /obs dashboard stop',
+    '/obs dashboard', `Insight dashboard already running at ${URL}; not opened (openBrowser is off in /config).`, 'Next: /obs dashboard stop',
   ])
   expect(ran.filter(argv => argv[0] === 'open')).toEqual([])
   release()
@@ -230,7 +237,7 @@ test('dashboard asks, announces and installs the app extra, starts the bridge ch
   expect(spawned[1]?.argv[2]).toMatch(/\/bridge\/trajviz_obs_cli\.py$/)
   expect(spawned[1]?.cwd).toBe(CWD)
   expect(ran.filter(r => r[0] === 'open')).toEqual([['open', URL]])
-  expect(out.text).toBe(`Insight dashboard at ${URL} with session abc loaded; opened in the browser. /obs dashboard stop ends it.`)
+  expect(out.text).toBe(`Insight dashboard at ${URL} with session abc loaded; opened in the browser.\nNext: /obs dashboard stop`)
   await $.session.end(END)
 })
 
@@ -246,7 +253,7 @@ test('a running dashboard is named again, kept in state, stopped by stop and by 
 
   // The child lives on after the command: a second `dashboard` names it, opens it again, starts nothing.
   const again = await obs($, 'dashboard')
-  expect(again.text).toBe(`Insight dashboard already running at ${URL}; opened in the browser. /obs dashboard stop ends it.`)
+  expect(again.text).toBe(`Insight dashboard already running at ${URL}; opened in the browser.\nNext: /obs dashboard stop`)
   expect(spawned).toHaveLength(1)
   expect(ran.filter(r => r[0] === 'open')).toHaveLength(2)
 
@@ -259,7 +266,7 @@ test('a running dashboard is named again, kept in state, stopped by stop and by 
   // Started again, the session's end ends it.
   let release2 = () => {}
   world.child = { dashboard: { chunks: [URL_CHUNK], code: 0, gate: new Promise<void>(r => (release2 = r)) } }
-  expect((await obs($, 'dashboard')).text).toBe(`Insight dashboard at ${URL} with session abc loaded; opened in the browser. /obs dashboard stop ends it.`)
+  expect((await obs($, 'dashboard')).text).toBe(`Insight dashboard at ${URL} with session abc loaded; opened in the browser.\nNext: /obs dashboard stop`)
   expect(spawned).toHaveLength(2)
   expect(dashboards()).toEqual({ insight: { url: URL, port: 7860 }, converge: null })
   await $.session.end(END)
@@ -310,12 +317,12 @@ test('the default dashboard port changes during a session and applies on the nex
   }
 })
 
-test('dashboard --session persists its resolved selection and sends only dashboard flags', async ($, on) => {
+test('dashboard --session opens the selected source without repinning the live pane or model tool', async ($, on) => {
   const { spawned, selection } = host(on, { bridge: { resolve: { exitCode: 0, stdout: JSON.stringify({ path: '/outside/my run.jsonl', session_id: 'other', kind: 'file' }) } } })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($, 'dashboard --session "/outside/my run.jsonl" --port 7899')
   expect(children(spawned)).toEqual([['dashboard', '--transcript', '/outside/my run.jsonl', '--port', '7899']])
-  expect(selection()).toEqual({ path: '/outside/my run.jsonl', id: 'other', label: 'other' })
+  expect(selection()).toBeNull()
   await $.session.end(END)
 })
 
@@ -566,7 +573,7 @@ test('stderr before the URL does not end the dashboard; a child that dies with o
   }
   const { ran, dashboards } = host(on, world)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  expect((await obs($, 'dashboard')).text).toBe(`Insight dashboard at ${URL} with session abc loaded; opened in the browser. /obs dashboard stop ends it.`)
+  expect((await obs($, 'dashboard')).text).toBe(`Insight dashboard at ${URL} with session abc loaded; opened in the browser.\nNext: /obs dashboard stop`)
   expect(ran.filter(r => r[0] === 'open')).toEqual([['open', URL]])
   expect(dashboards()).toEqual({ insight: { url: URL, port: 7860 }, converge: null })
   expect((await obs($, 'dashboard stop')).text).toBe('Insight dashboard stopped.')
@@ -584,7 +591,7 @@ test('a dashboard whose preload could not be wired names the bundle ZIP to drop 
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const out = await obs($, 'dashboard')
   expect(out.text).toBe(
-    `Insight dashboard at ${URL} without session abc loaded (the preload could not be wired): drop the ZIP /obs bundle writes into it; opened in the browser. /obs dashboard stop ends it.`,
+    `Insight dashboard at ${URL} without session abc loaded (the preload could not be wired): drop the ZIP /obs bundle writes into it; opened in the browser.\nNext: /obs dashboard stop`,
   )
   expect(ran.filter(r => r[0] === 'open')).toEqual([['open', URL]])
   await $.session.end(END)
@@ -605,7 +612,7 @@ test('the app install is declined by Not now or a dismissed ask, and not asked o
 
   // Headless: no one to ask; the install is still announced in its row, then runs, and the dashboard starts.
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  expect((await obs($, 'dashboard')).text).toBe(`Insight dashboard at ${URL} with session abc loaded; opened in the browser. /obs dashboard stop ends it.`)
+  expect((await obs($, 'dashboard')).text).toBe(`Insight dashboard at ${URL} with session abc loaded; opened in the browser.\nNext: /obs dashboard stop`)
   expect(asked).toHaveLength(2)
   expect(rows).toEqual([INSTALLING_APP])
   expect(timeline).toEqual(['ask', 'ask', 'row', 'pip', 'child', 'open'])
@@ -640,7 +647,7 @@ test('converge asks, announces and installs the app extra once, and takes the da
   expect(timeline).toEqual(['ask', 'row', 'pip', 'child', 'open'])
   expect(setupRequests(spawned)[0]).toMatchObject({ source: 'agent-trajviz==0.7.1', extras: ['llm', 'charts', 'zstd', 'app'] })
   expect(children(spawned)).toEqual([['converge', '--data-root', PROJECT_DIR]])
-  expect(out.text).toBe(`Converge dashboard at ${URL} over ${PROJECT_DIR}; opened in the browser. /obs converge stop ends it.`)
+  expect(out.text).toBe(`Converge dashboard at ${URL} over ${PROJECT_DIR}; opened in the browser.\nNext: /obs converge stop`)
   expect(ran.filter(r => r[0] === 'open')).toEqual([['open', URL]])
   // The child exited at once (no gate): nothing is left to stop.
   expect((await obs($, 'converge stop')).text).toBe('No Converge dashboard is running.')
@@ -659,7 +666,7 @@ test('over SSH the URL is printed with a port-forward hint and nothing opens', a
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const out = await obs($, 'dashboard')
   expect(out.text).toBe(
-    `Insight dashboard at ${URL} with session abc loaded; not opened over SSH: forward the port (ssh -L 7860:127.0.0.1:7860 <host>) and open it on your machine. /obs dashboard stop ends it.`,
+    `Insight dashboard at ${URL} with session abc loaded; not opened over SSH: forward the port (ssh -L 7860:127.0.0.1:7860 <host>) and open it on your machine.\nNext: /obs dashboard stop`,
   )
   expect(ran.filter(r => r[0] === 'open')).toEqual([])
   await $.session.end(END)
@@ -669,7 +676,7 @@ test('with openBrowser off the URL is printed and nothing opens', { options: { o
   const { ran } = host(on, { commands: DARWIN })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const out = await obs($, 'dashboard')
-  expect(out.text).toBe(`Insight dashboard at ${URL} with session abc loaded; not opened (openBrowser is off in /config). /obs dashboard stop ends it.`)
+  expect(out.text).toBe(`Insight dashboard at ${URL} with session abc loaded; not opened (openBrowser is off in /config).\nNext: /obs dashboard stop`)
   expect(ran.filter(r => r[0] === 'open')).toEqual([])
   await $.session.end(END)
 })

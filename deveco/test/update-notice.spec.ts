@@ -33,7 +33,7 @@ test('release metadata uses a fixed credential-free URL and bounds the response'
   expect(await checkDevEcoRelease(signal, fetcher)).toBeUndefined()
 })
 
-test('the private cache shares one lookup and suppresses repeats until a different release', async () => {
+test('the private cache shares one lookup and allows a new release on the next check', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'obs-notice-'))
   let elapsed = 1_000_000, checks = 0, available = '1.1.0'
   try {
@@ -54,6 +54,24 @@ test('the private cache shares one lookup and suppresses repeats until a differe
     expect((await checkFileUpdateNotice(options))?.id).toBe(available)
     expect(checks).toBe(3)
     expect(await readdir(directory)).toHaveLength(1)
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+test('legacy cache timestamps survive daily checks and allow a fresh weekly reminder', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'obs-notice-'))
+  let now = 1_000_000
+  const options = { directory, key: 'test', now: () => now, signal, check: async () => newerRelease('1.0.0', '1.1.0') }
+  try {
+    expect(await checkFileUpdateNotice(options)).toBeDefined()
+    const file = path.join(directory, (await readdir(directory))[0]!)
+    await Bun.write(file, JSON.stringify({ checkedAt: now, shown: '1.1.0' }))
+    for (let day = 1; day <= 7; day++) {
+      now += UPDATE_NOTICE_INTERVAL_MS
+      const notice = await checkFileUpdateNotice(options)
+      expect(notice?.id).toBe(day === 7 ? '1.1.0' : undefined)
+    }
+    now += 7 * UPDATE_NOTICE_INTERVAL_MS
+    expect(await checkFileUpdateNotice({ ...options, check: async () => undefined })).toBeUndefined()
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 

@@ -1,12 +1,13 @@
 """Attach the same local guidance to live and saved TrajViz Overview cards."""
 
 from functools import cache
+from html import escape
 
 from agent_trajviz.i18n import paired_text
 from agent_trajviz.insight import issue_export
 from agent_trajviz.insight.presenters import issues
 
-from .fix_comparison import REASONS, comparison
+from .fix_comparison import REASONS, comparison, percent_delta
 from .issue_guidance import guidance_for, issue_row, issue_title
 from .native_quality import _clone_native_function as clone
 
@@ -54,26 +55,38 @@ _MEASURES = {
 def _comparison_card(report):
     en, zh, color = _VERDICTS[report["status"]]
     before, after = report["before_turn"], report["after_turn"]
-    caption = paired_text(f"Original turn {before}", f"原始第 {before} 轮")
+    caption = paired_text(f"Original turn {before}", f"原始第 {before} 轮") if before else ""
     cells = ""
     if report["after"]:
         caption += " → " + paired_text(f"Retry turn {after}", f"重试第 {after} 轮")
         for key, label in _MEASURES.items():
-            values = ["—" if side[key] is None else f"{side[key]:,}" for side in (report["before"], report["after"])]
+            pair = report["before"][key], report["after"][key]
+            values = ["—" if value is None else f"{value:,}" for value in pair]
+            delta = escape(percent_delta(*pair))
             cells += (f"<div><div style='font-size:12px;opacity:.85'>{paired_text(*label)}</div>"
-                      f"<strong>{values[0]} → {values[1]}</strong></div>")
+                      f"<strong>{values[0]} → {values[1]}</strong> {delta}</div>")
     scope = paired_text(
         "This compares two main-agent turns. The issues below include earlier history. Verify the task result separately.",
         "仅对比主智能体的这两轮操作。下方的问题列表包含继承的历史记录，请另行核对任务结果。",
     ) if cells else ""
+    actions = []
+    if report["reason"] in {"waiting", "different_prompt", "incomplete"}:
+        actions.append(paired_text("Review and resend the exact prompt with /obs auto_fix --retry.",
+                                   "运行 /obs auto_fix --retry 查看原提示词，核对后原样发送。"))
+    if report["reason"] != "wrong_directory":
+        actions.append(paired_text(
+            "In the fork, run /obs auto_fix --finish to review the fix or /obs auto_fix cleanup to check removal.",
+            "在分支会话中运行 /obs auto_fix --finish 查看修复建议，或运行 /obs auto_fix cleanup 检查如何移除副本。",
+        ))
     return (
         f"<section class='obs-fix-comparison' style='border:1px solid var(--ov-border,#cbd5e1);"
         f"border-left:4px solid {color};border-radius:8px;padding:12px 16px;margin:0 0 14px;overflow-wrap:anywhere'>"
         f"<strong>{paired_text('Auto-fix comparison', '自动修复前后对比')} · "
         f"{paired_text(*issue_title(report['category']))} · {paired_text(en, zh)}</strong>"
-        f"<div>{caption} · {paired_text(*REASONS[report['reason']])}</div>"
+        f"<div>{caption + ' · ' if caption else ''}{paired_text(*REASONS[report['reason']])}</div>"
         f"<div style='display:flex;flex-wrap:wrap;gap:8px 24px;font-variant-numeric:tabular-nums;margin:6px 0'>{cells}</div>"
-        f"<div style='font-size:12px;opacity:.85'>{scope}</div></section>"
+        f"<div style='font-size:12px;opacity:.85'>{scope}</div>"
+        f"<div>{' '.join(actions)}</div></section>"
     )
 
 

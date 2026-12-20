@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import agent_trajviz as tv
 import pytest
@@ -13,13 +14,14 @@ from conftest import make_session
 from trajviz_obs.bundle_cmd import bundle_session
 from trajviz_obs.compat import load_run
 from trajviz_obs.sidecars import agent_meta, scan_transcript
-from trajviz_obs.snapshot import _merge_segments, build_snapshot, downsample, empty_snapshot
+from trajviz_obs.snapshot import _merge_segments, _timeline, build_snapshot, downsample, empty_snapshot
 from trajviz_obs.views_cmd import export
 
 CONTRACT_KEYS = {
     "schema_version", "generated_at", "duration_ms", "transcript", "trajviz", "title", "task", "counts", "tokens",
     "timing", "tools", "health", "issues", "bottlenecks", "context", "series", "phases", "agents", "swimlane",
-    "patterns", "timeline", "diagnostics", "files", "plan", "skills", "artifacts", "text", "data_quality", "availability",
+    "patterns", "timeline", "timeline_history", "diagnostics", "files", "plan", "skills", "artifacts", "text",
+    "data_quality", "availability",
 }
 
 
@@ -63,6 +65,26 @@ def test_reported_native_family_cost_survives_json_zip_and_portable_reload(nativ
         assert snapshot["engine_usage"]["cost"]["usd"] == 1
         assert "context" not in snapshot["engine_usage"]
     assert source.read_bytes() == before and json.loads(before) == raw
+
+
+def test_cost_hotspots_rank_native_steps_without_dividing_the_session_total(native_cost_source):
+    raw, write = native_cost_source
+    assert "costliest" not in _snapshot(str(write()))["patterns"]["hotspots"]
+    raw["messages"][0]["cost"] = 0
+    raw["children"][0]["messages"][0]["cost"] = .0012
+    snap = _snapshot(str(write()))
+    assert snap["patterns"]["hotspots"]["costliest"] == [{"index": 1, "usd": .0012}, {"index": 0, "usd": 0}]
+    assert snap["engine_usage"]["cost"]["usd"] == 1
+
+
+def test_cost_hotspots_are_bounded_and_skip_invalid_amounts(native_cost_source):
+    raw, write = native_cost_source
+    raw["children"] = []
+    amounts = [True, -1, None, "3", .07, 0, .03, .02, .05, .05, .01]
+    raw["messages"] = [dict(raw["messages"][0], id=f"m{i:02d}", cost=amount, content=[])
+                       for i, amount in enumerate(amounts)]
+    rows = _snapshot(str(write()))["patterns"]["hotspots"]["costliest"]
+    assert rows == [{"index": i, "usd": amounts[i]} for i in (4, 8, 9, 6, 7)]
 
 
 def test_native_cost_preserves_measured_zero_and_never_fills_a_missing_child(native_cost_source):
@@ -125,6 +147,29 @@ def test_snapshot_keys_and_bounds(big_session):
     assert snap["timeline"][-1]["step"] == snap["counts"]["records"] - 1
     assert snap["context"]["window"] == 200_000 and snap["context"]["window_source"] == "override"
     assert len(json.dumps(snap)) < 300_000
+
+
+def test_timeline_preserves_main_turns_and_older_evidence():
+    steps = [{"role": "assistant"} for _ in range(150)]
+    for index in (0, 1, 2, 3, 100):
+        steps[index] = {"role": "user", "id": str(index), "parts": [{"type": "text", "text": "Prompt"}]}
+    steps[1]["is_sub_agent"] = True
+    steps[2]["parts"][0]["metadata"] = {"native_role": "custom"}
+    run = SimpleNamespace(format="claude_code", raw={"_trajviz_obs_turn_companions": ["3"]}, steps=steps)
+    workflow = [{"step": i, "role": step["role"], "category": "text", "agent": "main", "tool_calls": 0,
+                 "duration_s": None, "tokens": 0} for i, step in enumerate(steps)]
+    workflow[3]["category"] = "system_error"
+    result = _timeline(run, workflow, [{"step": 4, "ok": False}, {"step": 5, "ok": None}], [], {6, 120})
+    assert [(row["step"], row["turn"]) for row in result["timeline_history"]["steps"]] == [(3, 1), (4, 1), (6, 1)]
+    assert result["timeline_history"]["steps"][1]["errors"] == 1
+    assert [row["turn"] for row in result["timeline"]] == [1] * 10 + [2] * 50
+    assert result["timeline"][0]["step"] == 90
+    findings = _timeline(run, workflow, [], [], set(range(20, 100)))["timeline_history"]
+    assert len(findings["steps"]) == 60 and findings["steps"][0]["step"] == 3
+    assert findings["omitted_errors"] == 0
+    history = _timeline(run, workflow, [{"step": i, "ok": False} for i in range(150)], [], set())["timeline_history"]
+    assert [row["step"] for row in history["steps"]] == list(range(30, 90))
+    assert history["omitted_errors"] == 30
 
 
 def test_snapshot_enrichment(tmp_session):  # title, prompts, agent label from meta
@@ -360,3 +405,34 @@ def test_empty_snapshot_shape(tmp_path):
     snap = empty_snapshot("no steps", str(path))
     assert snap["schema_version"] == 1 and snap["empty"] is True and snap["reason"] == "no steps"
     assert snap["transcript"]["size"] == 3 and snap["transcript"]["session_id"] == "s"
+
+
+def test_step_reads_early_command_on_demand_without_terminal_controls(tmp_path, run_cli):
+    transcript = Path(make_session(tmp_path, steps=55))
+    command = "pytest " + "test_long.py " * 40 + "--last-option"
+    transcript.write_text(transcript.read_text().replace("pytest -q tests/test_0.py",
+                          json.dumps(command + "\u001b[0m\u202e")[1:-1], 1))
+    base = ["step", "--transcript", str(transcript), "--step"]
+    code, first = run_cli([*base, "0"])
+    assert code == 0 and "Step 0" in first["text"]
+    code, evidence = run_cli([*base, "1"])
+    assert code == 0 and command in evidence["text"]
+    assert "\x1b" not in evidence["text"] and "\u202e" not in evidence["text"]
+    code, missing = run_cli([*base, "999"])
+    assert code == 1 and missing["error"]["code"] == "bad_step"
+
+
+def test_issue_actions_follow_export_order_and_require_exact_match(fixture_run, monkeypatch):
+    from dataclasses import asdict, replace
+
+    from agent_trajviz.insight.issues import OverviewIssue
+
+    from trajviz_obs import issue_guidance
+
+    issue = OverviewIssue("antipattern", "Read via shell", "details", steps=(2,), source_id="antipattern:bash_read")
+    other = replace(issue, steps=(8,))
+    monkeypatch.setattr(issue_guidance, "prepare_overview_issues", lambda _: [other, issue])
+    rows = [asdict(issue), asdict(replace(issue, steps=(3,)))]
+    matched, missing = issue_guidance.issue_actions(fixture_run, rows, live=True)
+    assert matched["issue_id"] == matched["auto_fix_id"] == 2 and matched["suggestion"]
+    assert missing["issue_id"] is missing["auto_fix_id"] is None

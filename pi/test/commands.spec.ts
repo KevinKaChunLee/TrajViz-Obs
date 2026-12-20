@@ -6,6 +6,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
+import { Runtime } from '../../opencode/src/runtime.js'
 import type { Backend, Source } from '../src/backend.js'
 import { runCommand, type Actions } from '../src/commands.js'
 import { Usage, usageFeature, PLUGIN_VERSION } from '../src/telemetry.js'
@@ -104,6 +105,21 @@ const invokeBridge: Run = (argv, abort) => new Promise((resolve, reject) => {
 })
 
 describe('Pi obs commands', () => {
+  test('doctor checks an empty Pi cache without preparing a runtime or reading a session', async () => {
+    const h = await harness()
+    const runtime = new Runtime({ cacheRoot: path.join(h.dir, 'empty') }, h.dir)
+    const spawn = spyOn(runtime, 'spawn')
+    Object.assign(h.backend, { runtime })
+    try {
+      const result = await h.run('doctor')
+      expect(result.text).toContain('Core · Setup needed')
+      expect(result.text).toContain('/obs setup')
+      expect(result.text).toContain('No packages were installed.')
+      expect(h.sources).toEqual([])
+      expect(spawn).not.toHaveBeenCalled()
+    } finally { runtime.close() }
+  })
+
   test('only native live dashboards receive trusted Prompt Explorer arguments, excluding imports, exports and comparisons', async () => {
     const keys = ['TRAJVIZ_OBS_PROMPT_CAPTURE', 'TRAJVIZ_OBS_PROMPT_CAPTURE_DIR'] as const
     const previous = keys.map(key => [key, process.env[key]] as const)
@@ -170,7 +186,11 @@ describe('Pi obs commands', () => {
   test('help has one command per line and keeps advanced labeling flags separate', async () => {
     const h = await harness()
     const help = await h.run('help'), labels = await h.run('help label')
+    expect(help.text.split('\n').length).toBeLessThanOrEqual(22)
     expect(help.text).toContain('Start here:')
+    expect((await h.run('help auto_fix')).text).toContain('auto_fix --retry')
+    expect((await h.run('help view')).text).toContain('--offset')
+    expect((await h.run('help all')).text).toContain('collect pi')
     expect(help.text).toContain('/obs help label')
     expect(help.text).not.toContain('--taxonomy')
     for (const line of [...help.text.split('\n'), ...labels.text.split('\n')]) {
@@ -200,6 +220,7 @@ describe('Pi obs commands', () => {
     const h = await harness()
     const list = await h.run('sessions 1')
     expect(list.text).toContain('* pi-controlled · Coding task')
+    expect(list.text).toEndWith('Next: /obs pane --session <id>')
     expect(list.text).toContain('2026-12-03 00:01:02 · 1 message')
     expect(list.text).not.toContain('1 messages')
     expect(list.text).not.toContain('pi-other')
@@ -223,6 +244,18 @@ describe('Pi obs commands', () => {
     expect(h.calls.find(row => row[0] === 'scorecard')).toContain('--no-self')
     expect(h.calls.find(row => row[0] === 'labels')).toContain('--other')
     expect(h.calls.find(row => row[0] === 'attribution')).toContain('--reference-root')
+  })
+
+  test('scorecard follows compare orientation and skips the live source for saved-only runs', async () => {
+    const h = await harness()
+    for (const command of ['scorecard a --no-self', 'scorecard a b --reverse --no-self']) {
+      expect((await h.run(command)).outcome).toBe('rejected')
+    }
+    expect(h.sources).toHaveLength(0)
+    expect((await h.run('scorecard first second --no-self')).table).toBe(true)
+    expect(h.sources).toEqual(['first', 'second'])
+    await h.run('scorecard other --reverse')
+    expect(h.calls.at(-1)).toContain('--reverse')
   })
 
   test('explicit setup rechecks the installed interpreter while retaining requested extras', async () => {
@@ -445,10 +478,16 @@ describe('Pi commands through the real shared bridge', () => {
     const before = await readFile(h.source.transcript)
     const catalog = await h.run('view')
     expect(catalog.text).toContain('37 TrajViz views')
+    expect(catalog.text).toEndWith('Next: /obs view <id>')
     for (const input of ['issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'brief', 'doctor', 'attribution']) {
       const result = await h.run(input)
       expect(result.text).not.toBeEmpty(); expect(result.outcome).not.toBe('error')
-      if (input === 'doctor') expect(result.text).toMatch(/obs doctor\n\s+python\s+\S+/)
+      if (input === 'doctor') {
+        expect(result.text).toContain('Core · ✓ Ready')
+        expect(result.text).toContain('Optional')
+        expect(result.text).not.toContain('llm env')
+        expect(h.calls.at(-1)).toContain('--skip-llm-env')
+      }
     }
     const exported = await h.run(`json -o ${path.join(h.dir, 'export')}`)
     const doc = exported.data as { path?: string; files?: Record<string, string> }
@@ -480,9 +519,28 @@ test('auto_fix offers the exact manual command only for eligible previews withou
   expect((await h.run('auto_fix')).text).toBe(text)
   h.actions.confirm = async () => { throw new Error('Unexpected prompt') }
   doc = { dirty: true, text: 'Read-only preview.' }
-  expect((await h.run('auto_fix')).text).toBe('Read-only preview.')
+  expect(await h.run('auto_fix')).toMatchObject({ text: 'Read-only preview.', fixReview: { dirty: true, line: undefined } })
+  const line = '- Prefer bounded reads.'
+  doc = { dirty: true, instruction: line, text: 'Read-only preview.\n' + line }
+  expect((await h.run('auto_fix')).fixReview).toEqual({ dirty: true, line, owner: 'pi-controlled' })
+  const command = 'cd -- /tmp/copy && pi --session reviewed'
+  doc = { applied: true, launch_command: command, text: 'Resume the fork\nNext: ' + command }
+  expect((await h.run('auto_fix --issue 2 --apply ' + token)).fixReview).toEqual({ dirty: false, line: command, owner: 'pi-controlled' })
+  doc.launch_command = command + '\nother command'
+  expect((await h.run('auto_fix --issue 2 --apply ' + token)).fixReview?.line).toBeUndefined()
   doc = { issue: 2, token: 'invalid', preview, text: 'No approval available.' }
   expect((await h.run('auto_fix')).text).toBe('No approval available.')
+  expect(h.calls.filter(args => args.includes('--apply'))).toHaveLength(2)
+})
+
+test('auto_fix cleanup uses the host session but never offers to fork or apply', async () => {
+  const id = '1234567890abcdef12345678', token = '0123456789abcdef01234567'
+  const h = await harness(async () => ({ issue: 2, token, preview: 'Unexpected preview', text: 'Review cleanup' }))
+  h.actions.confirm = async () => { throw new Error('Unexpected prompt') }
+  expect((await h.run('auto_fix cleanup')).text).toBe('Review cleanup')
+  expect(h.calls.at(-1)?.slice(-2)).toEqual(['--cleanup', 'current'])
+  expect((await h.run('auto_fix cleanup ' + id + ' --confirm ' + token)).text).toBe('Review cleanup')
+  expect(h.calls.at(-1)?.slice(-4)).toEqual(['--cleanup', id, '--confirm', token])
   expect(h.calls.every(args => !args.includes('--apply'))).toBe(true)
 })
 

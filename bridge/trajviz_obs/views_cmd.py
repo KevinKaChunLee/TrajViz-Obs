@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import tempfile
 from collections.abc import Callable
 from operator import itemgetter
@@ -28,6 +29,7 @@ from . import paths
 from .cli import register
 from .compat import EmptySession, load_plugins, load_run, project_view, protect_run_outputs
 from .errors import BridgeError
+from .issue_guidance import issue_actions
 from .outputs import protect_inputs, staged_path
 from .sessions import MAX_LIMIT, _positive_int, capture_session_id, page_limit
 from .text import _clip, _num, render_series, render_table
@@ -247,7 +249,7 @@ def _json_page(rows: list[dict], limit: int, offset: int) -> list[dict]:
 
 
 def view_payload(run: Trajectory, view_id: str, options: dict, *, limit: int, offset: int, out_dir: Path,
-                 inline_json: bool, json_rows: bool = False) -> dict:
+                 inline_json: bool, json_rows: bool = False, live: bool = False) -> dict:
     """One view (*options* already coerced): written whole to ``out_dir/<id>.json``, a page of it inline (at most
     :data:`INLINE_STDOUT_BYTES` on stdout)."""
     _options_help(view_id)
@@ -285,6 +287,12 @@ def view_payload(run: Trajectory, view_id: str, options: dict, *, limit: int, of
                 return _bars(rows, *_BARS[view_id], limit=n, offset=offset)
         else:
             key = "table"
+            if view_id == "issues":
+                # Resolve before paging. Keep saved TrajViz schemas and JSON output untouched.
+                actions = issue_actions(run, rows, live=live)
+                rows = [{"Issue": ("#" + str(action["issue_id"]) if action["issue_id"] else "—")
+                         + (" [auto-fix]" if action["auto_fix_id"] else ""), **row}
+                        for row, action in zip(rows, actions, strict=True)]
 
             def render(n: int) -> str:
                 return render_table(rows, view_id=view_id, limit=n, offset=offset)
@@ -383,6 +391,10 @@ def _session_args(p: argparse.ArgumentParser) -> None:
 
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
+    p = sub.add_parser("step", help="Inspect one workflow step, including earlier tool inputs.")
+    _session_args(p)
+    p.add_argument("--step", type=_offset, required=True)
+
     p = sub.add_parser("view", help="The view catalog, or one view drawn inline and written to views/<id>.json.")
     _session_args(p)
     p.add_argument("view_id", nargs="?", metavar="ID", help="The view (default: list the catalog).")
@@ -422,6 +434,39 @@ def _parse_options(view_id: str, pairs: list[str]) -> dict[str, str]:
     return raw
 
 
+@register("step")
+def _step(args: argparse.Namespace) -> dict:
+    """Read original evidence only on demand. Don't put raw commands in the periodic snapshot."""
+    try:
+        run = _load(args)
+    except EmptySession as exc:
+        return {"empty": True, "reason": exc.reason}
+    if not 0 <= args.step < len(run.steps):
+        raise BridgeError("bad_step", f"No step {args.step}. This session has {len(run.steps)} steps, starting at 0.")
+    row = run.steps[args.step]
+    role = row.get("role") or "unknown"
+    lines = [f"Step {args.step} · {role} · {row.get('agent') or 'main'}"]
+    if row.get("text_preview"):
+        lines.append(str(row["text_preview"]))
+    for call in row.get("tool_calls") or []:
+        if not isinstance(call, dict):
+            continue
+        lines.append(f"\n{call.get('tool_name') or 'Tool'} · {call.get('status') or 'unknown'}")
+        params = call.get("input")
+        if isinstance(params, dict) and isinstance(params.get("command"), str):
+            lines.append(params["command"])
+            params = {key: value for key, value in params.items() if key != "command"}
+        if params:
+            lines.append(params if isinstance(params, str) else json.dumps(params, indent=2, ensure_ascii=False))
+        if call.get("error"):
+            lines.append(f"Error · {call['error']}")
+    # Strip terminal escapes and bidi overrides even when the viewer is a native text dialog.
+    text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", "", "\n".join(lines))
+    if len(text.encode("utf-8")) > 48 * 1024:
+        text = text.encode("utf-8")[:48 * 1024].decode("utf-8", "ignore") + "\n… See the full step in /obs dashboard."
+    return {"step": args.step, "role": role, "text": text}
+
+
 @register("view")
 def _view(args: argparse.Namespace) -> dict:
     if args.view_id is None:
@@ -442,7 +487,7 @@ def _view(args: argparse.Namespace) -> dict:
                 raise BridgeError("request_capture_scope", "View output must be outside the private capture root.")
     return view_payload(run, args.view_id, coerce_options(args.view_id, raw, run), limit=args.limit,
                         offset=args.offset, out_dir=_artifacts(args) / "views", inline_json=args.json,
-                        json_rows=args.json_rows)
+                        json_rows=args.json_rows, live=args.kind == "current" and args.session_id is None)
 
 
 @register("json")

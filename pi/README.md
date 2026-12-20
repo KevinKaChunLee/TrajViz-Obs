@@ -33,19 +33,18 @@ For a first-time Pi setup, use `/login` to connect your provider and `/model` to
 
 ```text
 /obs
-/obs pane
 /obs dashboard
 ```
 
-`/obs help` lists commands and `/obs doctor` checks setup. The first diagnostic command installs a private Python runtime. Opening a dashboard adds its dependencies automatically. First-time setup requires network access. Diagnostics run locally without a model call.
+Use `/obs help` for a quick start, `/obs help <command>` for options or `/obs help all` for the full list. `/obs doctor` checks the existing runtime without installing packages. The first analysis shows progress as it creates the private environment, installs TrajViz and verifies the runtime. Opening a dashboard adds its dependencies automatically. First-time setup requires network access. Diagnostics run locally without a model call.
 
 For a local checkout, use `pi install /absolute/path/to/TrajViz-Obs`. Keep the checkout in place; source installs need no build.
 
 ### Update or remove
 
-For project installations, run update and removal commands from that project after approving its settings in Pi. Pi announces managed package updates on startup. On a supported local checkout, the first interactive `/obs` use can show a newer release. Set `TRAJVIZ_OBS_UPDATE_NOTICES=0` to turn off the latter notice.
+For project installations, run update and removal commands from that project after approving its settings in Pi. Pi announces managed package updates on startup. For local checkouts, Obs checks at most daily during interactive use and can remind you after a week if the update is still available. Set `TRAJVIZ_OBS_UPDATE_NOTICES=0` to turn off Obs notices.
 
-Run `/obs update --check` to inspect this plugin’s installation and available revision. Local source checkouts also show the installed and available versions. Wait for Pi to finish its task, then run `/obs update`. Pi-managed Git installations use Pi's package manager; local source checkouts show a confirmation and fast-forward the reviewed revision automatically. Local updates require a clean official checkout on `main` tracking `origin/main`; no Bun build is needed for Pi source installations.
+Run `/obs update --check` to inspect this plugin’s installation and available revision. Local source checkouts also show the installed and available versions. Wait for Pi to finish its task, then run `/obs update`. Review the update and confirm. Pi uses its package manager for managed Git installations and fast-forwards local source checkouts to the reviewed revision. Local updates require a clean official checkout on `main` tracking `origin/main`; no Bun build is needed for Pi source installations.
 
 Pi reloads its extensions after the update when the session is idle, including after work that started during the update. If automatic reload cannot finish, run `/reload` after current work ends. Other sessions using the checkout also need `/reload`. Explicit refs, local changes, custom branches, linked worktrees, built local packages, and ambiguous registrations require manual attention. Failed remote checks show the available revision or version as unknown.
 
@@ -55,7 +54,7 @@ To remove the Git installation, run `pi remove git:github.com/rshu/TrajViz-Obs`;
 
 ## Use
 
-`/obs` shows a compact summary above the editor. `/obs pane` opens a scrollable overlay with **Overview, Tools, Issues, Patterns, Agents, Context, and Timeline**.
+`/obs` and `/obs pane` open a dismissible overlay with **Overview, Tools, Issues, Patterns, Agents, Context, and Timeline**.
 
 | Task | Command |
 | --- | --- |
@@ -67,23 +66,42 @@ To remove the Git installation, run `pi remove git:github.com/rshu/TrajViz-Obs`;
 | Check the fix | Repeat the same prompt in the fork. The overview, dashboard and issue export compare the two turns automatically. |
 | Export data | `/obs json`, `/obs bundle`, `/obs collect pi session.jsonl` |
 | Save offline HTML | `/obs dashboard --html session.html` |
-| Compare sessions | `/obs compare <id-or-path>`, `/obs converge` |
+| Compare sessions | `/obs compare <id-or-path>`, `/obs scorecard <id> [more IDs]`, `/obs converge` |
+| Inspect a step or reopen the previous result | `/obs step N`, `/obs last` |
+| Pin or remove a compact editor summary | `/obs overview`, `/obs pane close` |
 | Ask for analysis or fixes | `/obs analyze [question]`, `/obs fixes` |
 | Label steps | `/obs label --max-steps 20` or `/obs help label` for all options |
 | List this project's saved sessions | `/obs sessions 20` |
 | Check setup | `/obs doctor`, `/obs setup` |
 | Check or install plugin updates | `/obs update --check`, `/obs update` |
-| List every command and option | `/obs help` |
+| List every command and option | `/obs help all` |
 
-In the pane, use **1–7** or **← →** to switch tabs, **↑ ↓** or **Page Up / Page Down** to scroll, **r** to refresh, **w** to toggle watch, **d** to open the dashboard, **f** to hide or restore the controls and **x** or **Esc** to close. During a command, **Esc** cancels work in the progress panel. RPC clients can use `/obs cancel`. Once a plugin update starts applying, let it finish.
+On **3 · Issues**, use **j/k** to select a finding, **[** or **]** to change the cited step, **e** to inspect it, **i** for one-off AI fix suggestions, and **a** to preview an eligible fix. **4 · Patterns** ranks steps by duration, token use and recorded cost. **7 · Timeline** shows recent steps newest first. Press **e** to toggle errors only or **g**, a step number and **Enter** to inspect a step.
 
-To apply a fix, start from a clean Git checkout and a saved, idle Pi session. Review the instruction in **Apply fix** and press **Enter** or **y** to approve, **Esc** or **n** to cancel. Pi forks the session and adds one instruction to `AGENTS.md` in a separate worktree under `~/.trajviz-obs/worktrees/`. Use the turn excerpt to find and repeat the full original prompt in the fork.
+| Pane action | Keys |
+| --- | --- |
+| Switch tabs | **1–7**, **Tab / Shift+Tab**, **← / →** |
+| Scroll | **↑ / ↓**, **j/k** outside issue selection, **PgUp / PgDn**, **Home / End** |
+| Refresh, toggle watch, open dashboard | **r**, **w**, **d** |
+| Expand or restore, hide or show controls | **f**, **z** |
+| Return from a saved run to the live session | **0** |
+| Return to the prompt, close the pane | **Esc** to hide and resume with `/obs pane`, **x** to close |
 
-Watch refreshes the widget and overlay after turns and tree navigation. `/obs watch off` stops automatic refreshes. `/obs statusline off` removes the footer summary. The browser dashboard loads the latest private capture when you press **Load** or reload its page; rerunning `/obs dashboard` also loads the latest capture.
+Use **b/n** for previous and next result pages and **c** to copy a result or dashboard URL. In confirmations, **y** approves, **Enter** reviews and prompts for another **Enter** to approve, and **Esc/n** cancels. During a command, **Esc** cancels work in the progress panel. RPC clients can use `/obs cancel`. Once a plugin update starts applying, let it finish.
+
+To apply a fix, use a clean checkout and a saved, idle Pi session. Review the proposed instruction and confirm. Pi forks the session and adds one line to `AGENTS.md` in a separate worktree. Press **c** to copy the launch command, then run it in a terminal.
+
+In the fork, run `/obs auto_fix --retry`. Choose **Draft** to put the original prompt in an empty editor. Review and send it unchanged. Run `/obs auto_fix --finish` to compare results. Close the fork and run `/obs auto_fix cleanup` in the original session to review removal.
+
+The first snapshot enables a live footer with context, cost and errors. Watch refreshes the widget and overlay after turns and tree navigation. `/obs watch off` stops automatic refreshes. `/obs statusline off` removes the footer summary. The browser dashboard loads the latest private capture when you press **Load** or reload its page; rerunning `/obs dashboard` also loads the latest capture.
 
 Add `--session <id|prefix|path>` to inspect another session, for example `/obs pane --session "/path/to/session.jsonl"`. Imported captures also support `--session-id <id>`. Running `/obs` without a selector returns to the current session. Active-tree navigation and unsaved sessions use Pi's in-memory state, so abandoned branches do not inflate the selected run's metrics. A Pi collection retains the complete tree and active selection. Forks include their inherited branch history; elapsed time covers the displayed steps.
 
-AI analysis, fixes, and labeling use Pi's selected model and authentication by default. They preview their call count and estimated input size; more than four calls require confirmation. Requests can incur model charges. The dashboard's AI settings are separate. See [data and model use](https://github.com/rshu/TrajViz-Obs#data-and-model-use).
+AI commands use Pi’s selected model and authentication by default. They estimate input tokens before running, ask before more than four calls and show reported usage afterward. Requests can incur model charges.
+
+Both `/obs compare` and `/obs scorecard` use the first named run as the baseline. Use `--reverse` for the current run or `/obs scorecard A B --no-self` to compare two saved sessions. With `--labels`, name the current session first unless you excluded it, then list the saved sessions in command order.
+
+`/obs analyze` shows the turn number. Use `--new` or `--reset` to start over, or `--once` to leave the saved thread untouched. Press **c** to copy the answer, fixes or phase-summary command after labeling. Press **l** in the pane to reopen the last result without a new call. The dashboard’s AI settings are separate. See [data and model use](https://github.com/rshu/TrajViz-Obs#data-and-model-use).
 
 ![Pi diagnostics in light mode, rendered from a real terminal recording](https://raw.githubusercontent.com/rshu/TrajViz-Obs/main/assets/demo-pi-overview-light.jpg)
 
@@ -114,7 +132,7 @@ Optional settings go in `~/.pi/agent/trajviz-obs.json`, or `$PI_CODING_AGENT_DIR
 
 Change the dashboard port during a session with `/obs dashboard port 7863`. Use `auto` for automatic selection or `default` to restore the file setting. `/obs dashboard --port N` overrides it for one launch.
 
-Usage telemetry is on by default; saved opt-outs are preserved. `/obs disable_telemetry` stops recording and pauses uploads, `/obs enable_telemetry` turns it back on, and `/obs telemetry` checks delivery. The collector defaults to `127.0.0.1:8765`. Change it during a session with `/obs telemetry_destination https://telemetry.example.com`. The choice is separate from Claude Code and OpenCode. See [telemetry configuration and reports](https://github.com/rshu/TrajViz-Obs/blob/main/telemetry/README.md).
+Usage telemetry is on by default and respects saved opt-outs. `/obs disable_telemetry` stops recording and pauses uploads, `/obs enable_telemetry` turns it back on, and `/obs telemetry` shows the destination, queue and delivery. The collector defaults to `127.0.0.1:8765`. Change it during a session with `/obs telemetry_destination https://telemetry.example.com`. The choice is separate from Claude Code and OpenCode. See [telemetry configuration and reports](https://github.com/rshu/TrajViz-Obs/blob/main/telemetry/README.md).
 
 For the experimental **Captured components**, [enable local capture before launching Pi](../PROMPT_CAPTURE.md), complete a response, then run `/obs dashboard` and select **Captured components**. It shows read-only composition and component changes for the current session. Capture is off by default and separate from usage telemetry. These private sidecars are excluded from exports and do not populate the built-in **Prompt Evolution** tab. That tab and `/obs view prompt_construction request_id=<id>` inspect native evidence or explicitly estimated transcript candidates in the ordinary trajectory; ordinary exports can retain that evidence.
 

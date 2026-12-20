@@ -103,15 +103,27 @@ export async function updatePlugin(client: OpenCodeClient, options: UpdateOption
     const sameVersionReceipt = result.finishedAt !== undefined && (result.previousVersion === undefined || result.previousVersion === expected)
     const verified = matching && !sameVersionReceipt
     const serverAfterBuild = result.finishedAt !== undefined && status !== undefined && status.loadedAt >= result.finishedAt
-    const activation = expected === undefined ? '' : verified
-      ? '\nThe loaded UI and server match the checked checkout version.'
-      : sameVersionReceipt && matching
-        ? serverAfterBuild && !result.restartRequired
-          ? '\nVersions match, and the server started after the recorded build. If the interface still shows earlier behavior, reopen it.'
-          : '\nVersions match, but the recorded build cannot be verified from version numbers alone. If changes are missing, finish current work, restart the connected server, and reopen the interface.'
-        : '\nThe updated build is not yet verified in both the UI and server. After OpenCode reconnects, run /obs update --check. If an earlier build remains loaded, finish current work, restart the connected server with its matching-version CLI and original launch environment, then reopen the interface.'
+    const guidance: string[] = []
+    if (result.state === 'available') {
+      guidance.push('Run /obs update to review and apply this revision.')
+    } else if (verified) {
+      guidance.push('The loaded UI and server match the checked version.')
+    } else if (sameVersionReceipt && matching && serverAfterBuild && !result.restartRequired) {
+      guidance.push('The server started after the recorded build.', 'Reopen the interface if you still see earlier behavior.')
+    } else if (expected && (result.state === 'current' || result.state === 'updated')) {
+      guidance.push(
+        sameVersionReceipt && matching
+          ? 'Both builds have the same version. Activation is unverified.'
+          : 'The UI and server have not both confirmed the installed version.',
+        'If the old version is still active, follow these steps.',
+        '1. Finish tasks and restart the connected server.',
+        '   Use its matching CLI and original launch environment.',
+        '2. Reopen the terminal or Desktop.',
+        result.state === 'updated' ? '3. Verify activation again.' : '3. Run /obs update --check.',
+      )
+    }
     return { state: result.state,
-      text: `${loaded}${display(result.text)}${activation}`,
+      text: loaded + [display(result.text), ...guidance].join('\n'),
       ...(!verified && result.restartRequired ? { restartRequired: true as const } : {}),
     }
   }
@@ -134,7 +146,17 @@ export async function updatePlugin(client: OpenCodeClient, options: UpdateOption
           // plugin registers. Never apply this retry to an update start.
           if (type === 'rpc.unavailable' && delay !== undefined) { await pause(options.signal, delay); continue }
           if (type === 'rpc.unavailable' || type === 'rpc.method_not_found') {
-            return { state: 'error', text: 'Local update support is unavailable in the running Obs server. It may still be starting or may use older code than the UI. Finish current work, then restart the connected server with its matching-version OpenCode CLI in the original launch environment. For a managed local service, use `opencode service restart`. On macOS, Desktop’s matching CLI is `"/Applications/OpenCode.app/Contents/Resources/opencode-cli" service restart`. Reopen the interface afterward; quitting Desktop alone leaves its service running. Then run /obs update again.' }
+            // The server can be remote. A client OS or installation path is no
+            // evidence of how that server was launched.
+            return { state: 'error', text: [
+              'The server’s local updater is unavailable.',
+              '1. If the server just started, retry /obs update --check.',
+              '2. If it stays unavailable, finish active tasks on the server.',
+              '3. Restart it with its matching-version OpenCode CLI and original settings.',
+              '   For a managed service, use opencode service restart on that host.',
+              '   Closing Desktop alone leaves the service running.',
+              '4. Reopen the interface and run /obs update --check.',
+            ].join('\n') }
           }
           throw error
         }
@@ -148,7 +170,7 @@ export async function updatePlugin(client: OpenCodeClient, options: UpdateOption
       const transport = plan.effectiveRemote && plan.effectiveRemote !== plan.remote ? `\nTransport: ${clean(plan.effectiveRemote)}` : ''
       const accepted = await confirmation(options, {
         title: 'Update TrajViz Obs?',
-        message: `Server: ${server}\nProject: ${clean(location.directory)}\nCheckout: ${clean(plan.root)}\nBranch: ${clean(plan.branch)}\nRemote: ${clean(plan.remote)}${transport}\nRevision: ${clean(plan.current).slice(0, 12)} → ${clean(plan.available).slice(0, 12)}\nVersion: ${clean(plan.currentVersion)}${plan.currentVersion === plan.availableVersion ? '' : ' → ' + clean(plan.availableVersion)}\n\n${plan.steps.map((step, index) => `${index + 1}. ${clean(step)}`).join('\n')}\n\nThis checkout may serve other projects, plugins, and clients. Its shared files and generated adapter outputs will change. OpenCode may reload the plugin while the build finishes. Configuration and telemetry preferences are kept. Restart the server only after the update finishes if the updated build does not load.`,
+        message: `Server: ${server}\nProject: ${clean(location.directory)}\nCheckout: ${clean(plan.root)}\nBranch: ${clean(plan.branch)}\nRemote: ${clean(plan.remote)}${transport}\nRevision: ${clean(plan.current).slice(0, 12)} → ${clean(plan.available).slice(0, 12)}\nVersion: ${clean(plan.currentVersion)}${plan.currentVersion === plan.availableVersion ? '' : ' → ' + clean(plan.availableVersion)}\n\n${plan.steps.map((step, index) => `${index + 1}. ${clean(step)}`).join('\n')}\n\nShared files and built plugins will change for all clients of this checkout.\nSettings and telemetry preferences stay in place.\nOpenCode may reload during the build. Wait for it to finish before restarting.`,
       })
       check()
       if (!accepted) return { state: 'cancelled', text: 'Obs update cancelled before dispatch. No checkout was changed.' }
@@ -177,7 +199,7 @@ export async function updatePlugin(client: OpenCodeClient, options: UpdateOption
     if (source.type !== 'package') return { state: 'manual', text: 'This Obs installation is not a host-managed package. Update its configured source manually, then reload the plugin.' }
     const target = source.target
     if (!target.trim()) throw new Error('OpenCode returned an empty Obs package target. Check the plugin configuration.')
-    if (pinnedTarget(target)) return { state: 'pinned', text: `Obs is pinned to ${clean(target)} (installed ${source.version ? clean(source.version) : 'version unknown'}). Its configured version will stay pinned. Change the version explicitly in OpenCode’s plugin configuration to upgrade.` }
+    if (pinnedTarget(target)) return { state: 'pinned', text: `Obs is pinned to ${clean(target)} (installed ${source.version ? clean(source.version) : 'version unknown'}).\nChange the pin in OpenCode’s plugin configuration to upgrade.` }
     if (source.updating) throw new Error('OpenCode is already updating Obs. Wait for that update to finish.')
     options.progress('Checking the configured Obs package for an update…')
     const available = await client.plugin.check({ location, target }, { signal: options.signal })
@@ -195,7 +217,7 @@ export async function updatePlugin(client: OpenCodeClient, options: UpdateOption
     const server = await serverLabel()
     const accepted = await confirmation(options, {
       title: 'Update TrajViz Obs?',
-      message: `Server: ${clean(server)}\nProject: ${clean(location.directory)}\nPackage: ${summary}\n\nOpenCode will update only this configured package and reload affected plugin instances. This installation may be shared by other sessions or clients on the server. Existing plugin work may be interrupted.`,
+      message: `Server: ${clean(server)}\nProject: ${clean(location.directory)}\nPackage: ${summary}\n\nOpenCode will update this package and reload affected plugins.\nThis may interrupt other sessions or clients on this server.`,
     })
     check()
     if (!accepted) return { state: 'cancelled', text: 'Obs update cancelled before dispatch. No package was changed.' }
@@ -203,7 +225,7 @@ export async function updatePlugin(client: OpenCodeClient, options: UpdateOption
     if (identity(latest) !== identity(checked)) throw new Error('The Obs installation changed while confirmation was open. Run /obs update --check again before updating.')
     if (latest.state.status === 'failed') throw new Error(`Obs failed to load while confirmation was open: ${latest.state.error}`)
     if (latest.source.type === 'package' && latest.source.updating) throw new Error('OpenCode is already updating Obs. Wait for that update to finish.')
-    check(); options.progress('Updating Obs through OpenCode. The host may reload this plugin; run /obs update --check after it reconnects.')
+    check(); options.progress('Updating Obs. The host may reload the plugin. Wait for it to reconnect.')
     check()
     dispatched = true
     await client.plugin.update({ location, targets: [target] }, { signal: options.signal })
@@ -215,12 +237,12 @@ export async function updatePlugin(client: OpenCodeClient, options: UpdateOption
       if (installed.state.status === 'failed') return { state: 'error', text: `OpenCode completed its update request, but Obs failed to load: ${clean(installed.state.error)}. Check the native plugin manager.` }
       // Native update completion can precede the location's reload notification.
       // Observe that reload; never send a second mutation to resolve an old view.
-      if (!installed.source.updating && !installed.source.outdated) return { state: 'updated', text: `OpenCode completed the Obs update request (installed ${installed.source.version ? clean(installed.source.version) : 'version unknown'}) and requested plugin reloads. Run /obs update --check after the UI reconnects to verify its state. Existing configuration and telemetry preferences were kept.` }
+      if (!installed.source.updating && !installed.source.outdated) return { state: 'updated', text: `OpenCode installed ${installed.source.version ? clean(installed.source.version) : 'Obs (version unknown)'}\nOpenCode requested a reload. Settings and telemetry preferences were kept.\nAfter reconnecting, run /obs update --check.` }
       await pause(verification)
     }
   } catch (error) {
-    if (localDispatched) return { state: options.signal.aborted ? 'cancelled' : 'error', text: 'Stopped waiting for the local Obs update. The server may still be updating or building the checkout. Let it finish; do not restart the server or start another update yet. Run /obs update --check after reconnecting to verify its state.' }
-    if (dispatched) return { state: options.signal.aborted ? 'cancelled' : 'error', text: 'Stopped waiting for OpenCode’s update result. The server may still finish the update or reload the plugin. Run /obs update --check after reconnecting to verify its state; do not start another update yet.' }
+    if (localDispatched) return { state: options.signal.aborted ? 'cancelled' : 'error', text: 'Stopped waiting. The server may still be updating or building the checkout.\nUntil it finishes, do not restart the server or start another update.\nAfter reconnecting, run /obs update --check.' }
+    if (dispatched) return { state: options.signal.aborted ? 'cancelled' : 'error', text: 'Stopped waiting. The server may still finish the update or reload Obs.\nAfter reconnecting, run /obs update --check before trying again.' }
     if (options.signal.aborted) return { state: 'cancelled', text: 'Obs update cancelled before dispatch. No package was changed.' }
     return { state: 'error', text: `Obs update: ${clean(errorMessage(error))}` }
   } finally { running.delete(client) }

@@ -8,7 +8,7 @@
 // are a family keyed by snapshot id, whose members `snapshotRef` names.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PluginOptions } from 'claude-code'
-import type { Dashboards, EmptySnapshot, Flags, RefreshState, SessionState, Snapshot } from '../../types'
+import type { Dashboards, EmptySnapshot, Flags, RefreshState, SavedPane, SessionState, Snapshot } from '../../types'
 import { lockPublication } from './publication'
 
 /** The newest snapshot: what the pane and the status line draw. */
@@ -17,7 +17,7 @@ export const latest = atom({ plugin: 'trajviz-obs', key: 'latest' } as const, nu
 /** The ids of the snapshots kept (the last five), oldest first. */
 export const snapshotIds = atom({ plugin: 'trajviz-obs', key: 'snapshotIds' } as const, [])
 
-/** The current transcript as the classic hooks saw it, and the session `--session` selected. */
+/** The live transcript as the classic hooks saw it. */
 export const session = atom({ plugin: 'trajviz-obs', key: 'session' } as const, {
   transcriptPath: null,
   sessionId: null,
@@ -27,13 +27,24 @@ export const session = atom({ plugin: 'trajviz-obs', key: 'session' } as const, 
 /** Watch and statusline as configured, whether a person is at the prompt, and whether the environment is built. */
 export const flags = atom({ plugin: 'trajviz-obs', key: 'flags' } as const, {
   watch: true,
-  statusline: false,
+  statusline: true,
   isInteractive: false,
   envReady: false,
 })
 
 /** The running dashboards, by their URL and port. */
 export const dashboards = atom({ plugin: 'trajviz-obs', key: 'dashboards' } as const, { insight: null, converge: null })
+
+/** Only an explicit /obs pane --session can set this override. */
+const savedPane = atom({ plugin: 'trajviz-obs', key: 'savedPane' } as const, null)
+
+export async function readSavedPane($: EngineInterface): Promise<SavedPane | null> {
+  return read($, savedPane)
+}
+
+export async function writeSavedPane($: EngineInterface, value: SavedPane | null): Promise<void> {
+  await update($, savedPane, () => value)
+}
 
 /** The pane's open tab, `1` Overview … `7` Timeline. */
 export const paneTab = atom({ plugin: 'trajviz-obs', key: 'paneTab' } as const, 1)
@@ -96,8 +107,8 @@ export async function readPaneTab($: EngineInterface): Promise<number> {
 }
 
 /** Opens tab `tab` (a hotkey's press). */
-export async function writePaneTab($: EngineInterface, tab: number): Promise<void> {
-  await update($, paneTab, () => tab)
+export async function writePaneTab($: EngineInterface, tab: number | ((current: number) => number)): Promise<void> {
+  await update($, paneTab, current => typeof tab === 'number' ? tab : tab(current))
 }
 
 /** The flags as they stand. */
@@ -117,7 +128,7 @@ export async function toggleWatch($: EngineInterface): Promise<boolean> {
 
 /** Sets `watch` or `statusline` (`/obs watch on`, `/obs statusline off`). */
 export async function setFlag($: EngineInterface, name: 'watch' | 'statusline', on: boolean): Promise<void> {
-  await update($, flags, f => ({ ...f, [name]: on }))
+  await update($, flags, f => ({ ...f, [name]: on, ...(name === 'statusline' ? { statuslineOptOut: !on } : {}) }))
 }
 
 /** The running dashboards. A render hook's read subscribes the drawing. */
@@ -140,9 +151,13 @@ export async function setDashboard($: EngineInterface, kind: keyof Dashboards, v
 /** How often `claimRefresh` retries a write another beat. */
 const CLAIM_TRIES = 8
 
+function idleRefresh({ phase: _phase, ...r }: RefreshState): RefreshState {
+  return { ...r, busy: false, busySince: 0 }
+}
+
 /** Only a freshly loaded environment can discard the previous environment's abandoned claim. */
 export async function resetRefreshLock($: EngineInterface): Promise<void> {
-  await update($, refresh, r => ({ ...r, busy: false, busySince: 0 }))
+  await update($, refresh, idleRefresh)
 }
 
 /**
@@ -161,7 +176,7 @@ export async function claimRefresh($: EngineInterface, staleAfterMs: number): Pr
     const { value, version } = await $.state.get(refreshRef)
     const r: RefreshState = value ?? refresh.initial
     if (r.busy && now - r.busySince < staleAfterMs) return null
-    const w = await $.state.set(refreshRef, { ...r, busy: true, busySince: now }, { ifVersion: version })
+    const w = await $.state.set(refreshRef, { ...r, busy: true, busySince: now, phase: 'Checking the TrajViz runtime…' }, { ifVersion: version })
     if (w.isSet) return now
   }
   return null
@@ -173,7 +188,12 @@ export async function claimRefresh($: EngineInterface, staleAfterMs: number): Pr
  * late release by the run that lost it leaves the lock to its new holder.
  */
 export async function releaseRefresh($: EngineInterface, claim: number): Promise<void> {
-  await update($, refresh, (r: RefreshState) => (r.busy && r.busySince === claim ? { ...r, busy: false, busySince: 0 } : r))
+  await update($, refresh, r => r.busy && r.busySince === claim ? idleRefresh(r) : r)
+}
+
+/** A stale worker cannot replace the new owner's progress. */
+export async function setRefreshPhase($: EngineInterface, claim: number, phase: string): Promise<void> {
+  await update($, refresh, r => r.busy && r.busySince === claim ? { ...r, phase } : r)
 }
 
 /** The refresh value as it stands (its initial while nothing is written). */
@@ -211,7 +231,7 @@ export async function seedFlags($: EngineInterface, options: PluginOptions, isIn
   await update($, flags, f => ({
     ...f,
     watch: optionBool(options, 'watch', f.watch),
-    statusline: optionBool(options, 'statusline', f.statusline),
+    statusline: !f.statuslineOptOut && optionBool(options, 'statusline', true),
     isInteractive,
   }))
 }

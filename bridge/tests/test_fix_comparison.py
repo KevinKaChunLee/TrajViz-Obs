@@ -10,8 +10,19 @@ import pytest
 from agent_trajviz.insight.session import session_from_run
 
 from trajviz_obs.compat import load_run
-from trajviz_obs.dashboard_issues import guided_issues_download, guided_issues_renderer
-from trajviz_obs.fix_comparison import _affected, observe_retry, record_baseline
+from trajviz_obs.dashboard_issues import _comparison_card, guided_issues_download, guided_issues_renderer
+from trajviz_obs.errors import BridgeError
+from trajviz_obs.fix_comparison import (
+    _affected,
+    active_baseline,
+    forget_fork,
+    observe_retry,
+    preview_warning,
+    read_marker,
+    record_baseline,
+    retry_prompt,
+    summary,
+)
 from trajviz_obs.issue_guidance import instruction_for, issue_export
 from trajviz_obs.native_quality import project_dashboard_session
 
@@ -69,7 +80,7 @@ def test_private_marker_scoped_to_one_fork_and_tree(observed, tree, monkeypatch)
     assert observe_retry(observed) is None
     observed.raw["metadata"]["session_id"] = "fork"
     monkeypatch.chdir(tree.parent)
-    assert observe_retry(observed) is None
+    assert observe_retry(observed)["reason"] == "wrong_directory"
     monkeypatch.chdir(tree)
     for damaged in ["{", "[]", " " * 4097, text.replace("oversized_output", "<script>"),
                     text.replace('"tool_calls": 1', '"tool_calls": -1')]:
@@ -90,6 +101,119 @@ def test_preexisting_codex_fork_stays_readable(observed, tree, tmp_path, monkeyp
     assert not (tmp_path / ".trajviz-obs").exists()
 
 
+@pytest.mark.parametrize("format,host", [("claude_code", "claude"), ("pi", "pi"), ("opencode", "opencode")])
+def test_wrong_directory_warns_only_the_verified_fork(tree, tmp_path, monkeypatch, format, host):
+    run = SimpleNamespace(format=format, raw={"metadata": {"session_id": "fork"}},
+                          steps=turn(0, output="secret " * 8000))
+    issue = {"category": "oversized_output", "related_steps": [1]}
+    assert preview_warning(run, issue) is None
+    assert not list(tree.parent.glob("*.json"))
+    record_baseline(run, issue, "fork", tree)
+    index, = tree.parent.parent.glob(".fork-*")
+    assert index.read_text() == tree.parent.name
+    if os.name != "nt":
+        assert index.stat().st_mode & 0o077 == 0
+    monkeypatch.chdir(tmp_path)
+    run.steps.extend(turn(3))
+    misplaced = observe_retry(run)
+    assert misplaced["reason"] == "wrong_directory" and misplaced["status"] == "inconclusive"
+    assert misplaced["before"] is None and misplaced["after"] is None
+    assert "full launch command" in summary(misplaced) and "--finish" not in summary(misplaced)
+    assert "对比已暂停" in _comparison_card(misplaced)
+    for private in ["Read the log", str(tree), "secret", "checksum"]:
+        assert private not in json.dumps(misplaced)
+    with pytest.raises(BridgeError, match="full launch command"):
+        active_baseline(run, host, "fork")
+    for other in ["parent", "../fork", "", None]:
+        run.raw["metadata"]["session_id"] = other
+        assert observe_retry(run) is None
+    run.raw["metadata"]["session_id"] = "fork"
+    run.steps[0]["parts"][0]["text"] = "Unrelated history"
+    assert observe_retry(run) is None
+    run.steps[0]["parts"][0]["text"] = "Read the log"
+    forget_fork(format, "fork", tree.parent.parent / "other" / tree.name)
+    assert index.is_file()
+    forget_fork(format, "fork", tree)
+    assert not index.exists() and observe_retry(run) is None
+    monkeypatch.chdir(tree)
+    assert observe_retry(run)["status"] == "improved"
+
+
+def test_misplaced_index_cannot_redirect_to_another_path_or_context(observed, tree, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    index, = tree.parent.parent.glob(".fork-*")
+    for text in ("../unsafe", "obs-" + "X" * 24, tree.parent.name + " "):
+        index.write_text(text)
+        assert observe_retry(observed) is None
+    index.write_text(tree.parent.name)
+    other = tree.parent / "different repository"
+    other.mkdir()
+    (other / "AGENTS.md").write_bytes((tree / "AGENTS.md").read_bytes())
+    monkeypatch.chdir(other)
+    assert observe_retry(observed)["reason"] == "wrong_directory"
+    target = index.with_suffix(".bak")
+    index.rename(target)
+    index.symlink_to(target)
+    assert observe_retry(observed) is None
+    forget_fork("pi", "fork", tree)
+    assert index.is_symlink() and target.exists()
+
+
+def test_index_collision_never_overwrites_files_or_blocks_a_comparison(observed, tree, monkeypatch):
+    index, = tree.parent.parent.glob(".fork-*")
+    original = index.read_bytes()
+    sibling = tree.parent.parent / ("obs-" + "b" * 24) / tree.name
+    sibling.mkdir(parents=True)
+    (sibling / "AGENTS.md").write_bytes((tree / "AGENTS.md").read_bytes())
+    note = record_baseline(observed, {"category": "oversized_output", "related_steps": [1]}, "fork", sibling)
+    assert "cannot detect this fork" in note and index.read_bytes() == original
+    monkeypatch.chdir(sibling)
+    assert observe_retry(observed)["status"] == "pending"
+    forget_fork("pi", "fork", sibling)
+    assert index.read_bytes() == original
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+def test_marker_must_remain_private(observed, tree):
+    marker = tree.parent / "auto-fix.json"
+    marker.chmod(0o644)
+    assert read_marker(tree.parent) is None and observe_retry(observed) is None
+    marker.chmod(0o600)
+    os.link(marker, tree.parent / "alias")
+    assert read_marker(tree.parent) is None and observe_retry(observed) is None
+
+
+@pytest.mark.parametrize("extra", [call(output="(no output)"), call(status="running")])
+def test_partial_original_tool_evidence_warns_before_fork_and_never_prompts_for_retry(tree, extra):
+    original = turn(0, output="A" * 41000)
+    original[1]["tool_calls"].append(extra)
+    run = SimpleNamespace(format="pi", raw={"metadata": {"session_id": "fork"}}, steps=original)
+    issue = {"category": "oversized_output", "related_steps": [1]}
+    warning = preview_warning(run, issue)
+    assert "Compare the results manually" in warning
+    assert warning in record_baseline(run, issue, "fork", tree)
+    with pytest.raises(BridgeError, match="Compare the results manually"):
+        retry_prompt(run, active_baseline(run, "pi", "fork"))
+    report = observe_retry(run)
+    assert report["status"] == "inconclusive" and report["reason"] == "missing_evidence"
+    assert warning in summary(report) and "请手动对比" in _comparison_card(report)
+
+
+def test_no_baseline_still_allows_cleanup_without_retrying_another_turn(tree):
+    run = SimpleNamespace(format="pi", raw={"metadata": {"session_id": "fork"}}, steps=turn(0))
+    issue = {"category": "oversized_output", "related_steps": [95]}
+    assert "No comparable" in preview_warning(run, issue)
+    assert "No comparable" in record_baseline(run, issue, "fork", tree)
+    baseline = active_baseline(run, "pi", "fork")
+    assert baseline["turn"] == 0 and read_marker(tree.parent)["turn"] == 0
+    with pytest.raises(BridgeError, match="isolated"):
+        retry_prompt(run, baseline)
+    report = observe_retry(run)
+    assert report["reason"] == "no_baseline" and report["before_turn"] is None
+    assert "/obs auto_fix cleanup" in summary(report)
+    assert "Original turn None" not in _comparison_card(report)
+
+
 def test_retry_excerpt_is_single_line_bounded_and_redacted_before_clipping(tree):
     prompt = "Check\n\x1b\u202elog\t" + "sk-" + "A" * 85 + " for errors" * 30
     run = SimpleNamespace(format="pi", raw={"metadata": {"session_id": "fork"}},
@@ -101,6 +225,16 @@ def test_retry_excerpt_is_single_line_bounded_and_redacted_before_clipping(tree)
     assert "Check" not in (tree.parent / "auto-fix.json").read_text()
     run.steps.extend(turn(3, prompt=prompt))
     assert observe_retry(run)["status"] == "improved"
+
+
+@pytest.mark.parametrize("prompt", ["Review sk-" + "A" * 85, "Check\x1b[2J logs", "x" * 190_001])
+def test_retry_refuses_sensitive_unsafe_or_oversized_text(tree, prompt):
+    run = SimpleNamespace(format="pi", raw={"metadata": {"session_id": "fork"}},
+                          steps=turn(0, prompt=prompt, output="big " * 10000))
+    record_baseline(run, {"category": "oversized_output", "related_steps": [1]}, "fork", tree)
+    with pytest.raises(BridgeError, match="Review turn 1 manually"):
+        retry_prompt(run, active_baseline(run, "pi", "fork"))
+    assert prompt not in (tree.parent / "auto-fix.json").read_text()
 
 
 def test_excludes_history_and_other_prompts_and_keeps_first_match(observed):
@@ -116,8 +250,50 @@ def test_excludes_history_and_other_prompts_and_keeps_first_match(observed):
                                 "largest_output_chars": 39000, "total_tokens": 200, "step_seconds": .5}
     assert report["after"] == {"tool_calls": 1, "tool_errors": 0, "affected_steps": 0,
                                "largest_output_chars": 8, "total_tokens": None, "step_seconds": None}
+    verdict = summary(report)
+    assert "Flagged steps 1 → 0 · Tool calls 1 → 1" in verdict
+    assert "Tool errors 0 → 0 · Largest output (chars) 39k → 8" in verdict
+    assert "Tokens 200 → — · Time 0.5s → —" in verdict
+    assert "/obs auto_fix --finish" in verdict and "/obs auto_fix cleanup" in verdict
     observed.steps.extend(turn(10, output="large" * 8000))
     assert observe_retry(observed) == report
+
+
+def test_summary_shows_all_measures_and_percentage_deltas_without_false_zeros(observed):
+    observed.steps.extend(turn(3))
+    report = observe_retry(observed)
+    report["before"].update(affected_steps=4, tool_calls=18, total_tokens=64_000, step_seconds=38)
+    report["after"].update(tool_calls=11, total_tokens=41_000, step_seconds=22)
+    verdict = summary(report)
+    assert verdict.startswith("✓ Auto-fix improved · Oversized tool output\n")
+    assert "Flagged steps 4 → 0 · Tool calls 18 → 11 (−39%)" in verdict
+    assert "Tokens 64k → 41k (−36%) · Time 38s → 22s (−42%)" in verdict
+    assert "Tool errors 0 → 0 · Largest output (chars) 39k → 8" in verdict
+    assert "/obs" not in summary(report, actions=False)
+    card = _comparison_card(report)
+    assert "64,000 → 41,000" in card and "(−36%)" in card
+    assert "检查如何移除副本" in card and "cleanup" in card
+    report["before"].update(total_tokens=64_001, tool_calls=0, step_seconds=None)
+    report["after"].update(total_tokens=64_000)
+    assert "64,001 → 64,000" in summary(report)
+    assert "Tool calls 0 → 11\n" in summary(report)
+    assert "Time — → 22s\n" in summary(report)
+    report["before"]["step_seconds"] = 245
+    assert "Time 4m05s → 22s" in summary(report)
+    assert "−100%" not in summary(report)
+
+
+def test_mistyped_and_interrupted_retries_can_be_corrected_without_loosening_matching(observed):
+    observed.steps.extend(turn(3, prompt="Read the log."))
+    assert "differed" in summary(observe_retry(observed))
+    assert "/obs auto_fix --retry" in summary(observe_retry(observed))
+    assert retry_prompt(observed, active_baseline(observed, "pi", "fork")) == "Read the log"
+    observed.steps.extend(turn(6))
+    observed.steps[-1]["finish"] = "aborted"
+    assert observe_retry(observed)["reason"] == "incomplete"
+    observed.steps.extend(turn(9))
+    report = observe_retry(observed)
+    assert report["status"] == "improved" and report["after_turn"] == 4
 
 
 def test_removed_instruction_cannot_earn_credit(observed, tree):
@@ -139,8 +315,12 @@ def test_attachment_identity_is_not_inferred_from_text_or_mime_type(tree, attach
     parent = turn(0, output="big " * 10000)
     parent[0]["parts"].append(attachment)
     run = SimpleNamespace(format="pi", raw={"metadata": {"session_id": "fork"}}, steps=parent)
+    warning = preview_warning(run, {"category": "oversized_output", "related_steps": [1]})
+    assert "attachments" in warning and "private" not in warning
     note = record_baseline(run, {"category": "oversized_output", "related_steps": [1]}, "fork", tree)
     assert "attachments" in note
+    with pytest.raises(BridgeError, match="attachments"):
+        retry_prompt(run, active_baseline(run, "pi", "fork"))
     assert "private" not in (tree.parent / "auto-fix.json").read_text()
     run.steps.extend(turn(3))
     assert observe_retry(run)["reason"] == "attachments"
@@ -228,6 +408,37 @@ def test_never_claim_improvement_without_evidence(observed, case, status, reason
     assert (result["status"], result["reason"]) == (status, reason)
 
 
+@pytest.mark.parametrize(("before", "after", "reason"), [
+    ("example", "example", "fewer_findings"),
+    ("example", "other", "different_model"),
+    (None, "example", "missing_model"),
+    ("example", None, "missing_model"),
+    (None, None, "missing_model"),
+    ("", "", "missing_model"),
+    ("example", "  ", "missing_model"),
+    ("unknown", "unknown", "missing_model"),
+    ("<synthetic>", "<synthetic>", "missing_model"),
+])
+def test_model_identity_required_for_comparison(tree, before, after, reason):
+    original, retry = turn(0, output="A" * 41000), turn(3)
+    # A missing tool-step ID cannot be inferred from the final response.
+    for steps, model in ((original, before), (retry, after)):
+        if model is None:
+            steps[1].pop("model_id")
+        else:
+            steps[1]["model_id"] = model
+    run = SimpleNamespace(format="pi", raw={"metadata": {"session_id": "fork"}}, steps=original)
+    issue = {"category": "oversized_output", "related_steps": [1]}
+    record_baseline(run, issue, "fork", tree)
+    run.steps.extend(retry)
+    report = observe_retry(run)
+    assert report["reason"] == reason
+    assert report["status"] == ("improved" if reason == "fewer_findings" else "inconclusive")
+    if reason == "missing_model":
+        assert "model ID is missing" in summary(report)
+        assert "缺少模型标识" in _comparison_card(report)
+
+
 def test_latest_turn_with_the_issue_becomes_the_baseline(tree):
     run = SimpleNamespace(format="pi", raw={"metadata": {"session_id": "fork"}},
                           steps=turn(0, output="A" * 41000) + turn(3, "Read again", "B" * 45000) + turn(6))
@@ -285,7 +496,7 @@ def test_changing_the_order_of_empty_searches_is_not_an_improvement(tree):
     assert observe_retry(run)["reason"] == "search_still_empty"
 
 
-def test_native_history_snapshot_dashboard_and_exports_agree(tree, tmp_session, run_cli):
+def test_native_history_snapshot_dashboard_and_exports_agree(tree, tmp_session, run_cli, monkeypatch, tmp_path):
     original = [json.loads(line) for line in Path(tmp_session.transcript).read_text().splitlines()][3:7]
     original[2]["message"]["content"][0]["content"] = "big " * 10000
     path = tree / "fork.jsonl"
@@ -297,6 +508,16 @@ def test_native_history_snapshot_dashboard_and_exports_agree(tree, tmp_session, 
     run = write(original)
     issue = next(row for row in issue_export(run)["issues"] if row["category"] == "oversized_output")
     record_baseline(run, issue, tmp_session.id, tree)
+
+    with monkeypatch.context() as elsewhere:
+        elsewhere.chdir(tmp_path)
+        code, doc = run_cli(["snapshot", "--transcript", str(path)])
+        assert code == 0 and doc["auto_fix_comparison"]["reason"] == "wrong_directory"
+        assert "full launch command" in doc["text"]
+        for action in ("--retry", "--finish"):
+            code, doc = run_cli(["auto_fix", "--transcript", str(path), "--host", "claude", "--kind", "current",
+                                 "--current-id", tmp_session.id, action])
+            assert code == 1 and "full launch command" in doc["error"]["message"]
 
     def retry(n):
         rows = copy.deepcopy(original)
@@ -312,7 +533,7 @@ def test_native_history_snapshot_dashboard_and_exports_agree(tree, tmp_session, 
     session = project_dashboard_session(session_from_run(fork))
     assert not session.user_repeats
     code, snap = run_cli(["snapshot", "--transcript", str(path)])
-    assert code == 0 and "Auto-fix · improved" in snap["text"]
+    assert code == 0 and "Auto-fix improved" in snap["text"]
     assert snap["auto_fix_comparison"].pop("summary") in snap["text"]
     code, doc = run_cli(["issue_export", "--transcript", str(path), "--artifacts", str(tree)])
     assert code == 0 and doc["text"].splitlines()[0].endswith(doc["path"])

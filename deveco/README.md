@@ -2,11 +2,11 @@
 
 An experimental adapter for inspecting DevEco Code session trajectories and how each model request is constructed. With complete request capture enabled, **Prompt Evolution** shows the serialized provider request and links it to its native assistant step. The adapter shares TrajViz's Python analysis engine, runtime dashboard, and separate Captured components panel with the other adapters.
 
-The adapter targets the plugin interface shipped with **DevEco Code 0.2.6**. It is separate from the OpenCode 2 adapter: DevEco Code uses a **`plugin` array (singular)** and loads the built JavaScript entry. The adapter also has a separate TUI entry for update commands.
+The adapter targets **DevEco Code 0.2.6**. Install the terminal entry to inspect the current session without a model turn. The agent entry adds the `obs` tool and optional prompt capture. Both use a **`plugin` array (singular)**.
 
 ## Install from a checkout
 
-Requires DevEco Code, Git, [Bun](https://bun.sh) **1.3.0+**, and either [uv](https://docs.astral.sh/uv/) or **Python 3.11+ with `venv` and `pip`**. The default analysis engine is TrajViz **0.7.1**. First-time dashboard setup needs network access to install the private TrajViz runtime.
+Requires DevEco Code, Git, [Bun](https://bun.sh) **1.3.0+**, and either [uv](https://docs.astral.sh/uv/) or **Python 3.11+ with `venv` and `pip`**. The default analysis engine is TrajViz **0.7.1**. First-time setup needs network access to install the private TrajViz runtime.
 
 From a checkout containing the `deveco` directory:
 
@@ -16,15 +16,7 @@ bun install --frozen-lockfile
 bun run build
 ```
 
-Add the built entry to `~/.config/deveco/deveco.jsonc`. Preserve existing configuration and append to an existing `plugin` array:
-
-```jsonc
-{
-  "plugin": ["/absolute/path/TrajViz-Obs/deveco/dist/index.js"]
-}
-```
-
-To enable native update commands, append the TUI entry to the `plugin` array in `~/.config/deveco/tui.json`:
+For native slash commands, add the terminal entry to `~/.config/deveco/tui.json`. In both files, preserve existing settings and append to any existing `plugin` array.
 
 ```json
 {
@@ -32,7 +24,15 @@ To enable native update commands, append the TUI entry to the `plugin` array in 
 }
 ```
 
-Keep the checkout and its installed dependencies in place. A project-specific `deveco.jsonc` can use the same entry instead. Quit DevEco Code and relaunch it from the project you want to inspect:
+For the agent tool and capture hooks, add the agent entry to `~/.config/deveco/deveco.jsonc` or your project's `deveco.jsonc`.
+
+```jsonc
+{
+  "plugin": ["/absolute/path/TrajViz-Obs/deveco/dist/index.js"]
+}
+```
+
+Keep the checkout and its dependencies in place. Quit DevEco Code and relaunch it from the project you want to inspect.
 
 ```sh
 deveco /absolute/path/to/project
@@ -40,17 +40,26 @@ deveco /absolute/path/to/project
 
 ## Inspect a session
 
-Complete an assistant response, then ask the agent to invoke the plugin's **`obs` tool**, for example:
+Complete an assistant response, then run one of these commands in the terminal or choose it in the command palette. Use each command on its own, without arguments.
 
-```text
-Call the obs tool with command "help".
-```
+| Terminal command | Result |
+| --- | --- |
+| `/obs` | Shows elapsed time, context usage, tool failures and the top issue with a suggested next step |
+| `/obs-dashboard` | Starts or reuses the current session's local dashboard and shows its browser URL |
+| `/obs-dashboard-stop` | Stops the current session's terminal dashboard |
+| `/obs-cancel` | Cancels an inspection or setup in progress |
+
+The first inspection may install the private Python environment. The terminal shows setup progress. To view the full trajectory, run **`/obs-dashboard`** and open the returned URL. DevEco uses a hyphen in this command. A message such as `/obs dashboard` may go to the coding model.
+
+### Agent tool
+
+For additional diagnostics, ask the agent to invoke the **`obs` tool**.
 
 ```text
 Call the obs tool with command "dashboard" and show me the returned local URL.
 ```
 
-The tool input is `{ "command": "dashboard" }`. Open the returned URL in your browser. The host may use its configured coding model to select the tool. The native TUI commands handle updates separately.
+The tool input is `{ "command": "dashboard" }`. DevEco may use its configured coding model to select the tool. The terminal and the agent tool manage separate dashboard processes. Stop a dashboard through the same interface that started it.
 
 | Tool command | Result |
 | --- | --- |
@@ -62,10 +71,14 @@ The tool input is `{ "command": "dashboard" }`. Open the returned URL in your br
 | `view prompt_construction --request-id <id>` | Inspect a captured request when enabled, otherwise an estimated transcript boundary |
 | `dashboard` / `dashboard --port 7863` | Start a localhost browser dashboard |
 | `dashboard stop` | Stop this session's dashboard |
-| `doctor` | Check the private analysis runtime |
-| `sessions 20` | List saved sessions in the current project |
+| `doctor` | Check the core runtime and optional features without installing packages |
+| `sessions 20` | List project sessions by ID, local time, available token and file counts, and title. `*` marks the open session. |
 | `issue_export` | List numbered issues and save bilingual suggestions to `issues.json` in the session folder. The `[auto-fix]` marker applies to hosts with session forking. DevEco Code only exports issues. |
 | `json` | Export the selected trajectory and views to the adapter's artifact directory |
+
+The tool inspects the open session. To inspect another one, resume it from the project directory with `deveco --session <id>`. Listing sessions uses only project metadata and leaves the open session unchanged.
+
+Views return up to 25 rows by default. For large results, add `page.count` to `page.offset` to request the next page with `--offset`. If a single row exceeds the 64 KiB tool limit, open the complete local file at `path`.
 
 `--request-id` accepts an exact, nonempty ID of up to 4,096 characters and only applies to `view prompt_construction`; quote IDs containing spaces, and use `--request-id="-leading-dash"` for a leading dash. Omitting it uses the view’s default selection. With complete capture enabled, the built-in **Prompt Evolution** tab and this view read the host-selected session's private HTTP request evidence. Without it, they show estimated transcript candidates. The separate component observations below do not establish final request membership.
 
@@ -77,7 +90,7 @@ The adapter keeps runtime and session artifacts under `~/.cache/trajviz-obs/deve
 
 This opt-in path is implemented for **DevEco Code 0.2.6's HTTP provider transport**. It records the request body after the provider adapter has serialized it, including the actual system/developer messages, tool schemas, conversation, and generation parameters present in that JSON. It observes the body at a local proxy boundary; it does not reveal provider-side prompt processing or exact tokenization.
 
-Keep the plugin installed as above. Each selected provider must already have an explicit `provider.<id>.options.baseURL` in DevEco configuration. For example, replace this illustrative endpoint with the provider URL you already use:
+Enable the agent entry in `deveco.jsonc` as described above. Each selected provider must already have an explicit `provider.<id>.options.baseURL` in DevEco configuration. Replace the example endpoint with the provider URL you already use.
 
 ```jsonc
 {
@@ -158,7 +171,7 @@ Private capture files stay outside ordinary trajectory and JSON exports. An expl
 
 ## Enable prompt component capture
 
-Capture is off by default. Before starting DevEco Code, create a private destination and set both launch variables:
+Capture is off by default. Enable the agent entry in `deveco.jsonc`, create a private destination and set both launch variables before starting DevEco Code.
 
 ```sh
 private_dir="$(mktemp -d)"
@@ -168,7 +181,7 @@ export TRAJVIZ_OBS_PROMPT_CAPTURE_DIR="$private_dir/captures"
 deveco /absolute/path/to/project
 ```
 
-After a response, invoke `obs` with `command: "dashboard"` and open **Captured components**. Inspect composition, captured component content, and capture history; use **Refresh captures** to include newer observations. To stop capture, unset both variables and relaunch DevEco Code. Existing capture files remain local.
+After a response, run `/obs-dashboard` or invoke `obs` with `command: "dashboard"` and open **Captured components**. Inspect composition, captured component content, and capture history. Use **Refresh captures** to include newer observations. To stop capture, unset both variables and relaunch DevEco Code. Existing capture files remain local.
 
 The verified legacy hooks expose separate observations of system sections, message history, generation parameters, user messages, and compaction inputs. They do **not** expose the final provider request body. Observations stay in separate lanes without guessed request links; a hook without a trustworthy session identity is skipped. All current DevEco stages are independent `component.*` observations, shown as `comparison_status: unlinked_component`: automatic deltas and request-level comparisons are unavailable. Timeline, composition, and content inspection remain available. Later hooks or provider lowering may change inputs after an observation. Composition sizes are serialized bytes, not token measurements.
 
@@ -193,7 +206,7 @@ If you are upgrading from a build that predates the updater, first fast-forward 
 
 On an official checkout on `main`, using `obs` can show a native update toast. Set `TRAJVIZ_OBS_UPDATE_NOTICES=0` in DevEco Code’s launch environment to turn it off. To remove Obs, remove its entries from the DevEco and TUI config files and restart.
 
-If the `obs` tool is missing, check the singular `plugin` array, the absolute `dist/index.js` path, the build output, and the full process restart. If runtime setup fails, verify Python/uv and network access, then invoke `doctor` again. DevEco account/model setup belongs to the host and is independent of TrajViz capture. If the host requires product agreements before dispatch, review them with `deveco auth consent`.
+If native commands are missing, check the `file://` URL for `dist/tui.js` in `tui.json`. For a missing `obs` tool, check the absolute `dist/index.js` path in `deveco.jsonc`. Rebuild and restart the entire process after changes. If setup fails, verify Python or uv and network access, then run `/obs` again. The tool's `doctor` command checks an existing runtime without installing packages. DevEco account and model setup belong to the host. If the host requires product agreements before dispatch, review them with `deveco auth consent`.
 
 ## Validation status
 

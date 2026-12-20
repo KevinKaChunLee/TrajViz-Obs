@@ -3,6 +3,7 @@ import { lstat, readFile, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { DefaultPackageManager, SettingsManager, getAgentDir, type ExtensionContext } from '@earendil-works/pi-coding-agent'
+import { CANCELLED } from '../../hooks/lib/display.js'
 import { LocalCheckoutUpdater } from '../../shared/local-update.js'
 import { newerRelease, type UpdateNotice } from '../../shared/update-notice.js'
 
@@ -114,7 +115,7 @@ export async function localUpdateNoticeTarget(ctx: Pick<ExtensionContext, 'cwd' 
 
 async function localUpdate(ctx: Pick<ExtensionContext, 'cwd' | 'isProjectTrusted' | 'isIdle' | 'hasPendingMessages'>, check: boolean, signal: AbortSignal, entry: string, info: SourceInfo, options: UpdateOptions): Promise<UpdateResult> {
   if (info.scope === 'project' && !ctx.isProjectTrusted()) return { text: 'Approve this project’s settings in Pi before updating its plugin.', outcome: 'rejected' }
-  if (offline()) return { text: 'Local TrajViz Obs checkout\nAvailable revision: unknown (Pi offline mode). No update performed.', outcome: check ? 'success' : 'rejected' }
+  if (offline()) return { text: 'Local TrajViz Obs checkout\nAvailable revision: — (Pi offline mode). No update performed.', outcome: check ? 'success' : 'rejected' }
   let applying = false
   const updater = await localUpdater(ctx, entry, info, options, () => applying)
   const inspected = await updater.check(signal)
@@ -125,7 +126,7 @@ async function localUpdate(ctx: Pick<ExtensionContext, 'cwd' | 'isProjectTrusted
   const transport = plan.effectiveRemote && plan.effectiveRemote !== plan.remote ? `\nTransport: ${plan.effectiveRemote}` : ''
   const accepted = await options.confirm({ title: 'Update the local TrajViz Obs checkout?', message: `Checkout: ${plan.root}\nBranch: ${plan.branch} → origin/main\nOrigin: ${plan.remote}${transport}\nVersion: ${plan.currentVersion} → ${plan.availableVersion}\nRevision: ${plan.current.slice(0, 12)} → ${plan.available.slice(0, 12)}\n\nFast-forward this shared repository, including other coding-agent adapters.\nPi reloads when idle. Run /reload in other Pi sessions.` }, signal)
   signal.throwIfAborted()
-  if (!accepted) return { text: 'Local Obs update cancelled. No checkout files were changed.', outcome: 'cancelled' }
+  if (!accepted) return { text: CANCELLED, outcome: 'cancelled' }
   return { text: `Applying the reviewed local Obs revision ${plan.available.slice(0, 12)}. Let it finish before exiting Pi.`, applyUpdate: async () => {
     if (!ctx.isIdle() || ctx.hasPendingMessages()) return { text: 'Pi started new work. No checkout update was started. Run /reload after the task finishes, then try again.', outcome: 'error' }
     applying = true
@@ -175,7 +176,7 @@ export async function prepareUpdate(ctx: Pick<ExtensionContext, 'cwd' | 'isProje
     const instructions = command
       ? `Update this checkout yourself${process.platform === 'win32' ? ' in PowerShell' : ''}, then run /reload:\n${command}`
       : 'Open the plugin’s local checkout in a terminal and update it manually, then run /reload.'
-    return { outcome: check ? 'success' : 'rejected', text: `Local TrajViz Obs checkout · ${(await manifest(root)).version ?? 'version unknown'}\nThe loaded extension could not be matched to a configured installation.\n${instructions}` }
+    return { outcome: check ? 'success' : 'rejected', text: `Local TrajViz Obs checkout · ${(await manifest(root)).version ?? '—'}\nThe loaded extension could not be matched to a configured installation.\n${instructions}` }
   }
   if (!info || info.origin !== 'package' || !gitSource(info.source)) {
     if (info?.source.startsWith('npm:')) return { text: 'This package source is not supported by /obs update. Use Pi’s package manager, then /reload.', outcome: 'rejected' }
@@ -208,13 +209,13 @@ export async function prepareUpdate(ctx: Pick<ExtensionContext, 'cwd' | 'isProje
   if (remoteIdentity !== identity.identity) return { text: 'The checkout’s origin differs from its configured Pi package. Update it manually.', outcome: 'rejected' }
   const current = (await run(['rev-parse', '--verify', 'HEAD'], root, signal)).trim()
   if (!/^[a-f0-9]{40,64}$/.test(current)) throw new Error('The plugin’s installed Git revision is unknown.')
-  const version = (await manifest(root)).version ?? 'unknown'
+  const version = (await manifest(root)).version ?? '—'
   const header = `TrajViz Obs ${version} · ${selected.scope} Git installation · ${current.slice(0, 12)}`
   if (identity.ref) return { text: `${header}\nConfigured ref: ${identity.ref}. /obs update preserves explicitly selected refs; use Pi’s package manager to change or reconcile this ref.`, outcome: check ? 'success' : 'rejected' }
-  if (offline()) return { text: `${header}\nAvailable revision: unknown (Pi offline mode). No update performed.`, outcome: check ? 'success' : 'rejected' }
+  if (offline()) return { text: `${header}\nAvailable revision: — (Pi offline mode). No update performed.`, outcome: check ? 'success' : 'rejected' }
   let upstream: string
   try { upstream = (await run(['rev-parse', '--abbrev-ref', '@{upstream}'], root, signal)).trim() }
-  catch { signal.throwIfAborted(); return { text: `${header}\nAvailable revision: unknown (no tracked origin branch). Use Pi’s package manager.`, outcome: 'rejected' } }
+  catch { signal.throwIfAborted(); return { text: `${header}\nAvailable revision: — (no tracked origin branch). Use Pi’s package manager.`, outcome: 'rejected' } }
   if (!/^origin\/[^\s]+$/.test(upstream)) return { text: `${header}\nOnly an existing tracked origin branch can be updated here. Use Pi’s package manager.`, outcome: 'rejected' }
   const branch = (await run(['symbolic-ref', '--short', 'HEAD'], root, signal)).trim()
   if (branch !== upstream.slice(7)) return { text: `${header}\nThe managed checkout uses a custom local branch. Update it manually.`, outcome: 'rejected' }
@@ -225,12 +226,19 @@ export async function prepareUpdate(ctx: Pick<ExtensionContext, 'cwd' | 'isProje
     const remote = await run(['ls-remote', '--exit-code', 'origin', `refs/heads/${upstream.slice(7)}`], root, signal)
     available = remote.split(/\s+/)[0] ?? ''
     if (!/^[a-f0-9]{40,64}$/.test(available)) throw new Error('Unknown remote revision')
-  } catch { signal.throwIfAborted(); return { text: `${header}\nAvailable revision: unknown (remote check failed). No update performed.`, outcome: 'error' } }
+  } catch { signal.throwIfAborted(); return { text: `${header}\nAvailable revision: — (remote check failed). No update performed.`, outcome: 'error' } }
   const changed = available !== current
-  const text = changed ? `${header}\nAvailable revision: ${available.slice(0, 12)} · update available. Available version: unknown until installed.` : `${header} · up to date.`
-  if (check || !changed) return { text }
+  const text = changed ? `${header}\nAvailable revision: ${available.slice(0, 12)} · update available. Available version: — (shown after installation).` : `${header} · up to date.`
+  if (check || !changed) return { text: changed ? text + '\nNext: /obs update' : text }
   await clean(root, run, signal)
   signal.throwIfAborted()
+  if (!options.confirm) return { text: `${text}\nUse /obs update in interactive Pi to review this update.`, outcome: 'rejected' }
+  const accepted = await options.confirm({
+    title: 'Update the Pi package?',
+    message: `${header}\nBranch: ${upstream}\nLatest revision: ${available.slice(0, 12)}\n\nPi will update the managed package to the branch tip and reload extensions when idle.`,
+  }, signal)
+  signal.throwIfAborted()
+  if (!accepted) return { text: CANCELLED, outcome: 'cancelled' }
   return { text: `${text}\nApplying Pi’s package update; let it finish before exiting Pi.`, applyUpdate: async () => {
     // Recheck local files at the mutation boundary. Native updates are not atomic;
     // do not reset or roll back a user checkout after a failure or interruption.
@@ -256,7 +264,7 @@ export async function prepareUpdate(ctx: Pick<ExtensionContext, 'cwd' | 'isProje
       const installedUpstream = (await run(['rev-parse', '--verify', '@{upstream}'], root)).trim()
       if (!/^[a-f0-9]{40,64}$/.test(next) || next !== installedUpstream || (await run(['symbolic-ref', '--short', 'HEAD'], root)).trim() !== branch) throw new Error('The installed revision or branch differs from its update target. Inspect the installation before reloading.')
       if (next === current) throw new Error('Pi did not advance the plugin revision. An updated installation could not be verified; check the native package manager.')
-      return { text: `TrajViz Obs updated · ${(await manifest(root)).version ?? 'version unknown'} · ${next.slice(0, 12)}.`, reload: true }
+      return { text: `TrajViz Obs updated · ${(await manifest(root)).version ?? '—'} · ${next.slice(0, 12)}.`, reload: true }
     } catch (error) {
       return { outcome: 'error', text: `${error instanceof Error ? error.message : 'Plugin update failed.'}\n${started ? 'The managed installation may be incomplete. Repair it with Pi’s package manager, then restart Pi. No rollback was attempted.' : 'No update was started. Run /reload after resolving this problem.'}` }
     }

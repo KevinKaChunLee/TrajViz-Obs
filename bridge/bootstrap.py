@@ -45,6 +45,11 @@ def _matches(version: str, pin: str | None) -> bool:
     return supported_version(version) and (not pin or version.partition("+")[0] == pin)
 
 
+def _progress(phase: str) -> None:
+    """Stable, line-delimited markers for native clients. Never forward installer output to the UI."""
+    print(f"obs-phase: {phase}", file=sys.stderr, flush=True)
+
+
 @contextlib.contextmanager
 def install_lock(path: Path, timeout: float = LOCK_WAIT_S):
     """OS-owned lock: crashes release it; the persistent file is never unlinked."""
@@ -70,6 +75,7 @@ def install_lock(path: Path, timeout: float = LOCK_WAIT_S):
                 if time.monotonic() >= deadline:
                     raise TimeoutError("Another session is setting up TrajViz; try again after it finishes.") from exc
                 if not said:
+                    _progress("wait")
                     print("Waiting for another session's TrajViz setup...", file=sys.stderr, flush=True)
                     said = True
                 time.sleep(0.1)
@@ -252,7 +258,7 @@ def run_command(argv: list[str], *, capture: bool = False) -> str:
             result = ""
         code = child.wait()
         if code:
-            raise RuntimeError(f"{Path(argv[0]).name} exited with {code}; see the setup progress above.")
+            raise RuntimeError(f"{Path(argv[0]).name} exited with {code}. Check the package source, network access and cache permissions.")
         return result
     finally:
         if deadline is not None:
@@ -322,6 +328,7 @@ def build_generation(generation: Path, request: dict, extras: list[str]) -> None
     else:
         run_command([sys.executable, "-m", "venv", str(generation)])
     python = generation / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    _progress("install")
     pip = [uv, "pip", "install", "--python", str(python)] if uv else [str(python), "-m", "pip", "install"]
     # Let pip/uv intersect unpinned requirements with the bridge's range
     # without rewriting paths, direct URLs, markers or user-specified extras.
@@ -368,8 +375,10 @@ def setup(request: dict, *, builder=build_generation, probe=probe_version) -> di
         published = False
         try:
             print("Installing TrajViz into an isolated environment...", file=sys.stderr, flush=True)
+            _progress("create")
             builder(generation, request, extras)
             python = str(generation / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+            _progress("verify")
             version = probe(python, extras)
             if not _matches(version, pin):
                 expected = f"=={pin}" if pin else REQUIRED

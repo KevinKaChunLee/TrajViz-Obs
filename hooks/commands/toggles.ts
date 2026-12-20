@@ -1,5 +1,5 @@
 import type { CommandRunResult, EngineInterface } from 'claude-code'
-import { watchLabel } from '../lib/format'
+import { statusLineLabel, watchLabel } from '../lib/display'
 import { readFlags, readLatest, setFlag } from '../lib/state'
 import { markOutcome } from '../lib/telemetry'
 import { drawStatusLine, setStatusLineEnabled } from '../lib/watch'
@@ -20,8 +20,10 @@ export async function toggles($: EngineInterface, ctx: CommandContext): Promise<
   await setFlag($, name, on)
   if (name === 'statusline') {
     setStatusLineEnabled(on)
-    if (on) await drawStatusLine($, await readLatest($))
-    else $.ui.status(undefined)
+    if (on) {
+      const snap = await readLatest($)
+      if (snap) await drawStatusLine($, snap)
+    } else $.ui.status(undefined)
   }
-  return { text: name === 'watch' ? watchLabel(on) : `${name} ${on ? 'on' : 'off'}` }
+  return { text: name === 'watch' ? watchLabel(on) : statusLineLabel(on) }
 }

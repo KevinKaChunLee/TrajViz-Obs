@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { On } from 'claude-code'
+import { deliveryStatusText, destinationStatusText } from './lib/delivery-status'
 import { SNAPSHOT } from './testdata/snapshot'
 
 const CACHE = '/cache/trajviz-obs'
@@ -120,6 +121,58 @@ const pane = {
   plugin: 'trajviz-obs', surface: 'terminal', component: 'Pane', requestId: 'obs',
   props: { title: 'obs', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 50 }, view: {} },
 } as const
+
+test('launch-token mismatch recovery mentions OpenCode only on its own adapter', () => {
+  const status = { destination_error: 'token_endpoint_mismatch', destination: PRIVATE_VALUE }
+  for (const adapter of ['claude-code', 'pi', undefined]) {
+    const text = destinationStatusText({ ...status, adapter }, 'set')
+    expect(text).toContain('Check TRAJVIZ_OBS_TELEMETRY_URL')
+    expect(text).not.toContain('OpenCode')
+    expect(text).not.toContain(PRIVATE_VALUE)
+  }
+  expect(destinationStatusText({ ...status, adapter: 'opencode' }, 'set')).toContain('OpenCode uses its launch token only for the exact collector')
+})
+
+test('delivery status explains a refused loopback connection without exposing private hosts', () => {
+  const status = { configuration: 'ready', last_failure: 'connection_refused', queued: 1, queue_capacity: 512 }
+  const local = deliveryStatusText({ ...status, destination_source: 'default' })
+  expect(local).toContain('Destination · Local default (127.0.0.1:8765 — no external server)')
+  expect(local).toContain('Local collector not running (events stay local)')
+  expect(local).toContain('/obs disable_telemetry')
+  expect(local).toContain('Fields · UTC day, agent, UI, versions, feature, outcome, duration range, IDs')
+  expect(local).toContain('No prompts, paths or command arguments')
+  for (const source of ['launch', 'saved']) {
+    const custom = { ...status, destination_source: source, destination: ENDPOINT }
+    const loopback = deliveryStatusText({ ...custom, destination_scope: 'loopback' })
+    expect(loopback).toContain('Destination · Local collector')
+    expect(loopback).toContain('Local collector not running (events stay local)')
+    const remote = deliveryStatusText({ ...custom, destination_scope: 'remote' })
+    expect(remote).toContain('Destination · Remote HTTPS collector')
+    expect(remote).not.toContain('events stay local')
+    for (const text of [loopback, remote]) {
+      expect(text).toContain('/obs telemetry_destination')
+      expect(text).not.toContain(ENDPOINT)
+      expect(text).not.toContain('127.0.0.1')
+    }
+  }
+})
+
+test('telemetry distinguishes timeout, paused upload and recovery without exposing a configuration error', () => {
+  const status = { configuration: 'ready', destination_source: 'default', last_failure: 'network',
+    last_failure_at: '2026-11-11T09:15:01Z', retry_at: '2026-11-11T09:15:31Z', queue_state: 'present' }
+  expect(deliveryStatusText(status)).toContain('Local collector unreachable (events stay local)')
+  expect(deliveryStatusText(status)).not.toContain('Network unavailable')
+  const off = deliveryStatusText({ ...status, configuration: 'disabled' })
+  expect(off).toContain('Uploads paused · /obs enable_telemetry')
+  expect(off).not.toContain('/obs disable_telemetry')
+  expect(off).not.toContain('Retry eligible')
+  const recovered = deliveryStatusText({ ...status, retry_at: null, last_success_at: '2026-11-11T09:16:02Z' })
+  expect(recovered).toContain('Last successful upload · 2026-11-11T09:16:02Z')
+  expect(recovered).not.toContain('unreachable')
+  const bad = deliveryStatusText({ configuration: 'invalid_endpoint', destination_source: 'invalid', destination: PRIVATE_VALUE })
+  expect(bad).toContain('Destination · Invalid URL')
+  expect(bad).not.toContain(PRIVATE_VALUE)
+})
 
 test('Claude records activation, commands, and tools by default without a launch URL', async ($, on) => {
   const settings: Settings = { stateDirectory: CONSENT_DIRECTORY }

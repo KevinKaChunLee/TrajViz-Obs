@@ -282,6 +282,13 @@ test('changed source, Python override, old revision and deleted interpreter use 
   expect(await readEnvState(fake({ files: { [STATE]: STATE_JSON }, pythonExists: false }).$)).toBeNull()
 })
 
+test('an interrupted bootstrap never quotes private installer stderr as a failure', async () => {
+  const w = fake({ run: versions({ uv: 'uv 0.9.0' }), spawn: () => ({
+    code: 1, chunks: [{ stream: 'stderr', text: 'https://private@packages.example.com' }],
+  }) })
+  await expect(ensureEnv(w.$, OPTIONS, () => {})).rejects.toThrow(/^obs setup: bootstrap exited with 1\. Check Python and retry \/obs setup\.$/)
+})
+
 test('a failed generation leaves the previous environment ready and its state unchanged', async () => {
   const w = fake({ files: { [STATE]: STATE_JSON }, run: versions({ uv: 'uv 0.9.0' }), spawn: () => ({ code: 1, chunks: [{ stream: 'stdout', text: JSON.stringify({ error: { message: 'network unavailable' } }) }] }) })
   await expect(ensureEnv(w.$, { ...OPTIONS, trajvizSource: '/other/source' }, () => {})).rejects.toThrow('network unavailable')

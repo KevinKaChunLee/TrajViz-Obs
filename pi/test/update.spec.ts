@@ -56,6 +56,7 @@ async function fixture(scope: 'user' | 'project' = 'user', source = SOURCE) {
   let duringUpdate = () => {}
   const context = { cwd: project, isProjectTrusted: () => trusted, isIdle: () => true, hasPendingMessages: () => false }
   const options: UpdateOptions = {
+    confirm: async () => true,
     agentDir: agent, sourceInfo: { path: entry, source, scope, origin: 'package' },
     git: async (args, cwd, abort) => {
       abort?.throwIfAborted(); inspected.push(args)
@@ -116,7 +117,7 @@ describe('Pi plugin update inspection and native management', () => {
     const h = await fixture(), settings = await readFile(h.globalFile), config = await readFile(path.join(h.root, '.git/config'))
     const result = await prepareUpdate(h.context, true, signal(), h.options)
     expect(result.text).toContain('TrajViz Obs 0.1.0'); expect(result.text).toContain('update available')
-    expect(result.text).toContain('Available version: unknown until installed'); expect(result.applyUpdate).toBeUndefined()
+    expect(result.text).toContain('Available version: — (shown after installation)'); expect(result.applyUpdate).toBeUndefined()
     expect(h.state().updates).toBe(0); expect(await readFile(h.globalFile)).toEqual(settings); expect(await readFile(path.join(h.root, '.git/config'))).toEqual(config)
     expect((await git(['rev-parse', 'HEAD'], h.root)).trim()).toBe(h.current)
     expect(h.inspected.some(args => ['fetch', 'reset', 'clean', 'pull'].includes(args[0]!))).toBe(false)
@@ -184,18 +185,18 @@ describe('Pi plugin update inspection and native management', () => {
     expect((await prepareUpdate(pinned.context, false, signal(), pinned.options)).text).toContain('preserves explicitly selected refs')
     expect(pinned.inspected.some(args => args[0] === 'ls-remote')).toBe(false)
     const h = await fixture()
-    env('PI_OFFLINE', '1'); expect((await prepareUpdate(h.context, true, signal(), h.options)).text).toContain('unknown (Pi offline mode)')
+    env('PI_OFFLINE', '1'); expect((await prepareUpdate(h.context, true, signal(), h.options)).text).toContain('— (Pi offline mode)')
     env('PI_OFFLINE', undefined); h.next(h.current)
     const current = await prepareUpdate(h.context, false, signal(), h.options)
     expect(current.text).toContain('up to date'); expect(current.text.match(/0\.1\.0/g)).toHaveLength(1)
-    expect(current.text).not.toContain('unknown until installed')
+    expect(current.text).not.toContain('— (shown after installation)')
     expect(h.state().updates).toBe(0)
   })
 
   test('remote failures remain unknown and cancellation cannot become an up-to-date claim', async () => {
     const h = await fixture(); h.failRemote()
     const result = await prepareUpdate(h.context, true, signal(), h.options)
-    expect(result.outcome).toBe('error'); expect(result.text).toContain('unknown (remote check failed)'); expect(result.text).not.toContain('up to date')
+    expect(result.outcome).toBe('error'); expect(result.text).toContain('— (remote check failed)'); expect(result.text).not.toContain('up to date')
     const abort = new AbortController(); abort.abort(); await expect(prepareUpdate(h.context, true, abort.signal, h.options)).rejects.toThrow()
     expect(h.state().updates).toBe(0)
   })
@@ -706,12 +707,29 @@ describe('Pi direct update command lifecycle', () => {
     expect(h.state().updates).toBe(0); expect(h.lifecycle()).toEqual({ closed: true, activeRevisions: 0, reloads: 1 })
   })
 
+  test('the managed Git updater also requires a review before mutation', async () => {
+    const h = await controllerFixture()
+    const questions: string[] = []
+    h.context.ui.confirm = async (_title, message) => { questions.push(message); return false }
+    await h.controller.command('update --check', h.context)
+    expect(questions).toHaveLength(0)
+    await h.controller.command('update', h.context)
+    expect(questions).toHaveLength(1)
+    expect(questions[0]).toContain(NEXT.slice(0, 12))
+    expect(h.notifications.at(-1)).toBe('Cancelled — no changes made')
+    expect(h.state().updates).toBe(0)
+    expect(h.lifecycle().closed).toBe(false)
+    const blocked = await prepareUpdate(h.context, false, signal(), { ...h.options, confirm: undefined })
+    expect(blocked.outcome).toBe('rejected')
+    expect(blocked.applyUpdate).toBeUndefined()
+  })
+
   test('declining a local update keeps Obs loaded; SDK execution cannot bypass confirmation', async () => {
     const h = await controllerFixture(true); h.local!.accepted = false
     expect((await h.controller.execute('update')).outcome).toBe('rejected')
     await h.controller.command('update', h.context)
     expect(h.local!.updates).toBe(0); expect(h.lifecycle().closed).toBe(false); expect(h.lifecycle().reloads).toBe(0)
-    expect(h.notifications.at(-1)).toContain('cancelled'); expect((await h.controller.execute('help')).text).toContain('/obs')
+    expect(h.notifications.at(-1)).toBe('Cancelled — no changes made'); expect((await h.controller.execute('help')).text).toContain('/obs')
   })
 
   test('local confirmation dismisses the progress overlay before the review dialog opens', async () => {
@@ -843,7 +861,11 @@ describe('Pi direct update command lifecycle', () => {
     Object.assign(h.context.ui, {
       setWidget() {}, setStatus() {},
       onTerminalInput: (listener: (data: string) => unknown) => { input = listener; events.push('guard'); return () => { input = undefined; events.push('unguard') } },
-      custom: (factory: any) => new Promise((resolve, reject) => { Promise.resolve(factory(tui, { fg: (_name: string, text: string) => text }, {}, resolve)).catch(reject) }),
+      custom: (factory: any, opts?: { blocked?: unknown }) => new Promise((resolve, reject) => {
+        Promise.resolve(factory(tui, { fg: (_name: string, text: string) => text }, {}, resolve)).then(view => {
+          if (opts?.blocked) { view.render(100); view.handleInput('y') }
+        }).catch(reject)
+      }),
     })
     h.updating(() => { events.push('native'); expect(input?.('typed while updating')).toEqual({ consume: true }); if (failure) throw new Error('Controlled native failure') })
     await h.controller.command('update', h.context)
@@ -868,7 +890,7 @@ describe('Pi direct update command lifecycle', () => {
     const manager = SessionManager.inMemory(h.project)
     const { session } = await createAgentSession({ cwd: h.project, agentDir: h.agent, settingsManager: settings, resourceLoader: loader, sessionManager: manager, tools: [] })
     try {
-      await session.bindExtensions({ mode: 'rpc', uiContext: { notify: (value: string) => notifications.push(value) } as any,
+      await session.bindExtensions({ mode: 'rpc', uiContext: { confirm: async () => true, notify: (value: string) => notifications.push(value) } as any,
         commandContextActions: { reload: () => session.reload() } as any })
       const history = JSON.stringify(manager.getEntries())
       await session.prompt('/controlled-update')
@@ -906,7 +928,7 @@ describe('Pi direct update command lifecycle', () => {
     try {
       // Only this private fixture receives a dummy runtime key; no provider is contacted.
       await session.modelRuntime.setRuntimeApiKey('openai', 'controlled-private-fixture-key')
-      await session.bindExtensions({ mode: 'rpc', uiContext: { notify: (value: string) => h.notifications.push(value) } as any,
+      await session.bindExtensions({ mode: 'rpc', uiContext: { confirm: async () => true, notify: (value: string) => h.notifications.push(value) } as any,
         commandContextActions: { waitForIdle: () => session.waitForIdle(), reload: async () => {
           beforeReload = JSON.stringify(manager.getEntries()); await session.reload()
         } } as any })

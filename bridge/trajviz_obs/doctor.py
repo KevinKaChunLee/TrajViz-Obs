@@ -37,8 +37,12 @@ def _llm_env(cwd: str | None, llm_extra: bool) -> dict[str, Any]:
                    "reason": "The 'llm' extra is missing. Run /obs setup to refresh the managed environment."}
     if not llm_extra:
         return unavailable
-    with contextlib.chdir(cwd) if cwd else contextlib.nullcontext():
-        config = compat.llm_config_from_env(load_dotenv=True)
+    try:
+        with contextlib.chdir(cwd) if cwd else contextlib.nullcontext():
+            config = compat.llm_config_from_env(load_dotenv=True)
+    except (OSError, ValueError, ImportError):
+        # Configuration is optional. Exception text may include provider secrets.
+        return {**unavailable, "reason": "Could not read the model configuration. Check the project .env file."}
     return {"available": True, "ready": bool(config.ready), "missing": list(config.missing), "reason": None}
 
 
@@ -50,7 +54,7 @@ def _plugins() -> dict[str, Any]:
         return {"loaded": [], "error": exc.message}
 
 
-def doctor_info(cwd: str | None) -> dict[str, Any]:
+def doctor_info(cwd: str | None, *, skip_llm_env: bool = False) -> dict[str, Any]:
     """Describe the environment; LLM settings are read with *cwd*'s ``.env`` (names only, never values)."""
     if cwd and not os.path.isdir(cwd):
         raise BridgeError("not_found", f"No such directory: {cwd}", path=cwd)
@@ -62,16 +66,18 @@ def doctor_info(cwd: str | None) -> dict[str, Any]:
         "plugins": _plugins(),
         "extras": extras,
         "attribution": {"available": ok, "reason": compat.attribution_message(reason)},
-        "llm_env": _llm_env(cwd, extras["llm"]),
+        "llm_env": ({"available": extras["llm"], "ready": False, "missing": [], "reason": "Not checked in this mode."}
+                    if skip_llm_env else _llm_env(cwd, extras["llm"])),
         "reference_root": os.environ.get("TRAJVIZ_REFERENCE_ROOT") or None,
     }
 
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("doctor", help="Report Python, TrajViz, extras, attribution and LLM configuration.")
+    p.add_argument("--skip-llm-env", action="store_true", help="Skip environment credentials for session and off modes.")
     p.add_argument("--cwd", default=None, help="Directory whose .env is read for LLM settings (default: CWD).")
 
 
 @register("doctor")
 def _doctor(args: argparse.Namespace) -> dict:
-    return doctor_info(args.cwd)
+    return doctor_info(args.cwd, skip_llm_env=args.skip_llm_env)

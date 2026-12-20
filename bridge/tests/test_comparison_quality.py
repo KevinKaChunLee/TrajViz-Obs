@@ -247,6 +247,24 @@ def test_similarity_keeps_canonical_numbers_with_cost_observation_flags(native_r
     jsonschema.validate(tv.run_group_views(projected)["run_behavior"].to_dict(), tv.view_schema("run_behavior"))
 
 
+def test_immutable_captures_use_session_names_for_display_and_preserve_paths(native_run, tmp_path):
+    from trajviz_obs.compare_cmd import compare_sessions, scorecard
+
+    def capture(char):
+        path, _ = native_run()
+        cached = path.rename(tmp_path / f"source-{char * 64}.json")
+        return str(cached), load_run(str(cached))
+
+    current_path, current = capture("a")
+    before_path, _ = capture("b")
+    pair = compare_sessions(current, before_path, anchor_patch=None, fuzzy=False, reverse=False, out_dir=tmp_path)
+    assert "reference `run-2` → compared `run-1`" in pair["text"]
+    assert pair["orientation"] == {"reference": before_path, "compared": current_path}
+    group = scorecard(current, [before_path], fuzzy=False, labels=["current"], no_self=False, out_dir=tmp_path)
+    assert [row["label"] for row in group["rows"]] == ["run-2", "current"]
+    assert "source-" not in group["text"]
+
+
 def test_cli_similarity_text_hides_an_unknown_weighted_score(native_run, tmp_path):
     from trajviz_obs.compare_cmd import scorecard
 
@@ -254,7 +272,7 @@ def test_cli_similarity_text_hides_an_unknown_weighted_score(native_run, tmp_pat
     unknown_path, _ = native_run(partial=True)
     result = scorecard(known, [str(unknown_path)], fuzzy=False, labels=["known", "partial"], no_self=False,
                        out_dir=tmp_path / "artifacts")
-    assert "Similarity to baseline known: partial —" in result["text"]
+    assert "Similarity to baseline partial: known —" in result["text"]
     behavior = json.loads(Path(result["path"]).read_text())["views"]["run_behavior"]
     assert all(isinstance(score, (int, float)) for values in behavior["data"]["similarity"].values()
                for score in values.values())

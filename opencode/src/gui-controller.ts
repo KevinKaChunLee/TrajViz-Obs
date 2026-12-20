@@ -4,10 +4,11 @@ import { fixReview, listenForFork } from './fork.js'
 import { createInteractionReporter } from './interaction.js'
 import { Obs, type CommandResult, type RunInput, type UsageInteraction } from './rpc.js'
 import { analyzeSelection, parseArgs, passArgs, quoteOption } from './shared/args.js'
-import { isSessionlessCommand, needsSessionSource, validateArguments } from './command-args.js'
+import { isSessionlessCommand, needsSessionSource, pageArguments, validateArguments } from './command-args.js'
 import { usageFeature } from './usage-features.js'
-import { commandDisplay, errorMessage as message, safeText, TABS } from './tui-model.js'
+import { PAGED_COMMANDS, canReopen, modelCopyAction, privateRetry, commandDisplay, errorMessage as message, safeText, TABS } from './tui-model.js'
 import { updatePlugin } from './update.js'
+import { canCheckForUpdates, UPDATE_TOAST_MS } from './shared/update-notice.js'
 import { UpdateNotices, type UpdateNoticeStorage } from './update-notice.js'
 import type { Snapshot, EmptySnapshot } from './types.js'
 
@@ -22,15 +23,20 @@ export type GuiOrigin = {
   server?: string
 }
 export type GuiTarget = { id: string; selector?: string; captureSessionID?: string }
-export type GuiJob = { id: string; args: string; origin: GuiOrigin; target?: GuiTarget; text: string; pending: boolean; url?: string; path?: string; data?: unknown; snapshot?: Snapshot | EmptySnapshot }
-export type GuiView = { selected?: GuiTarget; tab: number; snapshots: Record<string, Snapshot | EmptySnapshot>; errors: Record<string, string>; running?: string; latest?: string }
+export type GuiJob = { id: string; args: string; origin: GuiOrigin; target?: GuiTarget; keepCurrent?: boolean; text: string; tab?: number; unread?: boolean; started: number; pending: boolean; url?: string; path?: string; data?: unknown; snapshot?: Snapshot | EmptySnapshot }
+type Refresh = { controller: AbortController; progressID: string; client: OpenCodeClient; location?: LocationRef; started: number; text?: string }
+export type GuiView = { selected?: GuiTarget; errorsOnly?: boolean; tab: number; snapshots: Record<string, Snapshot | EmptySnapshot>; errors: Record<string, string>; running?: string; latest?: string }
 export type GuiHooks = {
   updateNoticeStorage?: UpdateNoticeStorage
   changed(): void
   confirm(confirmation: NonNullable<CommandResult['confirmation']>, signal: AbortSignal): Promise<boolean>
-  notice(text: string, error?: boolean): void
+  notice(text: string, error?: boolean, duration?: number): void
 }
-const display = (text: string) => { const clean = safeText(text); return clean.length > 64_000 ? clean.slice(0, 64_000) + '\n\nDisplay clipped. Export the full result with /obs json.' : clean }
+const display = (text: string, model = false) => {
+  const clean = safeText(text)
+  return clean.length > 64_000 ? clean.slice(0, 64_000) + '\n\nDisplay clipped. ' +
+    (model ? 'Use Copy to get the full response.' : 'Export the full result with /obs json.') : clean
+}
 const pause = (signal: AbortSignal, milliseconds = 1000) => new Promise<void>((resolve, reject) => {
   signal.throwIfAborted()
   const abort = () => { clearTimeout(timer); reject(signal.reason) }
@@ -43,15 +49,16 @@ const rpcUnavailable = (error: unknown): boolean => typeof error === 'object' &&
 export class GuiController {
   readonly views = new Map<string, GuiView>()
   readonly jobs = new Map<string, GuiJob>()
-  private readonly active = new Map<string, { controller: AbortController; client: OpenCodeClient; location?: LocationRef; nativeUpdate?: true; reviewingFix?: boolean }>()
-  private readonly refreshes = new Map<string, AbortController>()
+  private readonly active = new Map<string, { controller: AbortController; client: OpenCodeClient; location?: LocationRef; nativeUpdate?: true; reviewing?: boolean }>()
+  private readonly refreshes = new Map<string, Refresh>()
+  private readonly dismissed = new Set<string>()
   private readonly generations = new Map<string, number>()
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly dirty = new Set<string>()
   private readonly report = createInteractionReporter('desktop')
   private closed = false
   private readonly updateNotices: UpdateNotices
-  constructor(readonly hooks: GuiHooks, readonly lifetime?: AbortSignal) { this.updateNotices = new UpdateNotices(text => hooks.notice(text), hooks.updateNoticeStorage) }
+  constructor(readonly hooks: GuiHooks, readonly lifetime?: AbortSignal) { this.updateNotices = new UpdateNotices(text => hooks.notice(text, false, UPDATE_TOAST_MS), hooks.updateNoticeStorage) }
   checkUpdateNotice(origin: GuiOrigin): void {
     const client = origin.client()
     this.updateNotices.check(client, origin.location(), () => !this.closed && !this.lifetime?.aborted && origin.client() === client && origin.connected?.() !== false)
@@ -62,6 +69,10 @@ export class GuiController {
     return view
   }
   target(origin: GuiOrigin): GuiTarget { return this.view(origin).selected ?? { id: origin.id } }
+  saved(origin: GuiOrigin): boolean {
+    const target = this.target(origin)
+    return target.id !== origin.id || !!target.selector
+  }
   snapshot(origin: GuiOrigin) { return this.view(origin).snapshots[this.target(origin).id] }
   error(origin: GuiOrigin) { return this.view(origin).errors[this.target(origin).id] }
   resetInteractionConsent(client: OpenCodeClient): void { this.report.reset(client) }
@@ -79,6 +90,20 @@ export class GuiController {
   interaction(origin: GuiOrigin, feature: UsageInteraction['feature'], outcome: UsageInteraction['outcome'], started: number): void {
     this.beginInteraction(origin, started)?.(feature, outcome)
   }
+  currentOverview(origin: GuiOrigin) {
+    const view = this.view(origin)
+    const pending = view.running && this.jobs.get(view.running)
+    if (pending) pending.keepCurrent = true
+    delete view.selected
+    view.tab = 0
+    delete view.errorsOnly
+    this.hooks.changed()
+  }
+  toggleTimelineErrors(origin: GuiOrigin) {
+    const view = this.view(origin)
+    view.errorsOnly = !view.errorsOnly
+    this.hooks.changed()
+  }
   selectTab(origin: GuiOrigin, tab: number) {
     const view = this.view(origin), next = Math.max(0, Math.min(TABS.length - 1, tab))
     if (view.tab === next) return
@@ -87,16 +112,32 @@ export class GuiController {
     this.hooks.changed()
     this.interaction(origin, 'pane.tab', 'success', started)
   }
+  /** A dialog can close during dispatch, then reattach (e.g. setup). */
+  observeResult(id: string) {
+    this.dismissed.delete(id)
+    const job = this.jobs.get(id)
+    if (job?.unread) { delete job.unread; this.hooks.changed() }
+    return () => { if (!this.closed && this.jobs.get(id)?.pending) this.dismissed.add(id) }
+  }
   restoreResult(origin: GuiOrigin, id: string): boolean {
     const job = this.jobs.get(id)
-    if (this.closed || !job || job.pending || !job.target || job.origin.key !== origin.key) return false
-    this.view(origin).selected = { ...job.target }
+    if (this.closed || !job || job.pending || !job.target || job.origin.key !== origin.key || this.view(origin).running) return false
+    this.selectTarget(origin, job.target)
+    if (job.tab !== undefined) this.view(origin).tab = job.tab
     this.hooks.changed()
     return true
   }
+  private selectTarget(origin: GuiOrigin, target: GuiTarget) {
+    if (this.target(origin).id === target.id) return
+    const view = this.view(origin)
+    if (target.id === origin.id && !target.selector) delete view.selected
+    else view.selected = { ...target }
+    view.tab = 0
+    delete view.errorsOnly
+  }
   follow(origin: GuiOrigin, args: string): string {
     const parsed = parseArgs(args)
-    if (isSessionlessCommand(parsed) || ['watch', 'statusline', 'cancel', 'auto_fix', 'report'].includes(parsed.sub)) return args
+    if (!args || isSessionlessCommand(parsed) || ['pane', 'last', 'watch', 'statusline', 'cancel', 'auto_fix', 'report'].includes(parsed.sub)) return args
     if (parsed.sub === 'analyze' ? analyzeSelection(args).session !== undefined : parsed.flags.session !== undefined) return args
     const target = this.target(origin)
     if (!target.selector && target.id === origin.id) return args
@@ -183,9 +224,11 @@ export class GuiController {
       throw error
     }
   }
-  start(origin: GuiOrigin, raw: string, model?: RunInput['model'], paneSnapshot?: true): { id: string; done: Promise<void> } {
+  start(origin: GuiOrigin, raw: string, model?: RunInput['model'], paneSnapshot?: true, retry?: (text: string) => void): { id: string; done: Promise<void> } {
     if (this.closed) throw new Error('TrajViz Obs is reloading.')
-    const started = performance.now(), args = raw.trim(), invalid = validateArguments(args)
+    const started = performance.now(), args = raw.trim(), parsed = parseArgs(args)
+    const paging = PAGED_COMMANDS.includes(parsed.sub) ? pageArguments(parsed.flags) : undefined
+    const invalid = validateArguments(args, parsed) ?? (typeof paging === 'string' ? paging : undefined)
     const view = this.view(origin)
     const refusal = invalid ?? (view.running ? 'An obs command is running. Cancel it before starting another.' : undefined)
     if (refusal) {
@@ -193,15 +236,14 @@ export class GuiController {
       if (feature) this.interaction(origin, feature, 'rejected', started)
       throw new Error(refusal)
     }
-    if (parseArgs(args).sub !== 'update' && parseArgs(args).sub !== 'cancel') this.checkUpdateNotice(origin)
+    if (canCheckForUpdates(parsed.sub)) this.checkUpdateNotice(origin)
     const id = crypto.randomUUID(), controller = this.controller(), client = origin.client()
-    const job: GuiJob = { id, args, origin, text: `Running /obs ${args || 'overview'}…`, pending: true }
-    this.jobs.set(id, job); this.active.set(id, { controller, client, ...(parseArgs(args).sub === 'update' ? { nativeUpdate: true as const } : {}) }); view.running = id; view.latest = id
-    if (!args) delete view.selected
+    const job: GuiJob = { id, args, origin, text: `Running /obs ${args || 'overview'}…`, started, pending: true }
+    this.jobs.set(id, job); this.active.set(id, { controller, client, ...(parsed.sub === 'update' ? { nativeUpdate: true as const } : {}) }); view.running = id
     this.hooks.changed()
-    return { id, done: this.execute(job, controller, client, model, paneSnapshot) }
+    return { id, done: this.execute(job, controller, client, model, paneSnapshot, retry) }
   }
-  private async execute(job: GuiJob, controller: AbortController, client: OpenCodeClient, model?: RunInput['model'], paneSnapshot?: true): Promise<void> {
+  private async execute(job: GuiJob, controller: AbortController, client: OpenCodeClient, model?: RunInput['model'], paneSnapshot?: true, retry?: (text: string) => void): Promise<void> {
     const { origin, args } = job, view = this.view(origin), signal = this.signal(controller), rpc = client.rpc(Obs)
     const started = performance.now(), feature = paneSnapshot ? undefined : usageFeature(args)
     const finishUsage = feature ? this.beginInteraction(origin, started) : undefined
@@ -241,10 +283,10 @@ export class GuiController {
         }
         key = this.key(origin, target); generation = this.claim(key)
         if (!target.selector) await this.sync(origin, client, target.id, signal)
-        if (parsed.sub === 'compare' || parsed.sub === 'scorecard') for (const other of parsed.positional) {
-          const resolved = await resolve(other)
-          if (!resolved.path) await this.sync(origin, client, resolved.sessionID, signal)
-        }
+      }
+      if (parsed.sub === 'compare' || parsed.sub === 'scorecard') for (const other of parsed.positional) {
+        const resolved = await resolve(other)
+        if (!resolved.path) await this.sync(origin, client, resolved.sessionID, signal)
       }
       if (parsed.sub === 'collect') {
         const collect = passArgs(args), selector = collect[1]
@@ -259,17 +301,25 @@ export class GuiController {
           () => !this.closed && origin.client() === client && job.pending)
       }
       dispatched = true
+      if (privateRetry(args)) {
+        // Keep the prompt out of the server polling cache and the Desktop result history.
+        const result = await rpc.run(input, options)
+        this.checkClient(origin, client, signal)
+        if (!this.closed && origin.current?.() !== false) retry?.(result.text)
+        job.text = 'The retry is available only in the original dialog.'
+        return
+      }
       let result = await this.remote(job, client, input, options)
+      const current = () => !this.closed && job.pending && origin.client() === client && origin.connected?.() !== false &&
+        origin.current?.() !== false && (origin.id === 'home' || origin.location()?.directory === location.directory)
       const review = fixReview(input, result)
       if (review) {
-        const current = () => !this.closed && job.pending && origin.client() === client && origin.connected?.() !== false &&
-          origin.current?.() !== false && origin.location()?.directory === location.directory
         const check = () => {
           signal.throwIfAborted()
           if (!current()) throw new Error('Session or connection changed. Preview the fix again.')
         }
         check()
-        if (active) active.reviewingFix = true
+        if (active) active.reviewing = true
         let accepted = false
         try {
           job.text = display(review.question.message); this.hooks.changed()
@@ -281,30 +331,48 @@ export class GuiController {
             check()
           }
         } finally {
-          if (active) active.reviewingFix = false
+          if (active) active.reviewing = false
         }
         if (accepted) {
           stopFork = listenForFork(client, origin.id, job.id, options, current)
           result = await this.remote(job, client, review.apply, options)
         } else result = { text: 'Cancelled. No fix was applied.' }
       } else if (result.confirmation) {
-        job.text = display(result.text); this.hooks.changed()
         let accepted = false
-        try { accepted = await this.confirm(result.confirmation, signal) }
-        finally { if (!accepted || signal.aborted) this.cancelRemote(client, job.id, location) }
-        signal.throwIfAborted()
+        try {
+          // Dismissing the progress dialog does not cancel planning. Never
+          // present its approval in a different session on the same server.
+          if (active) active.reviewing = true
+          job.text = display(result.text); this.hooks.changed()
+          const answer = current() && await this.confirm(result.confirmation, signal)
+          this.checkClient(origin, client, signal)
+          accepted = answer && current()
+        } finally {
+          if (active) active.reviewing = false
+          if (!accepted) this.cancelRemote(client, job.id, location)
+        }
         result = accepted ? await this.remote(job, client, { ...input, confirmationID: result.confirmation.id }, options) : { text: `${result.text}\nCancelled: no model call was made.` }
       }
       signal.throwIfAborted()
       if (this.closed) return
       if (origin.client() !== client) throw new Error('The server reconnected. Run the command again to refresh its result.')
       if (result.sessionID) target = { ...target, id: result.sessionID }
-      if (needsSource) { view.selected = target; job.target = target }
+      if (needsSource) {
+        // A selector belongs to the result. Only a deliberate pane request or
+        // Open in pane changes the session followed by the live controls.
+        if (paneSnapshot && !job.keepCurrent) this.selectTarget(origin, target)
+        job.target = target
+      }
       if (result.snapshot && key && this.generations.get(key) === generation) { view.snapshots[target.id] = result.snapshot; delete view.errors[target.id] }
-      const visible = commandDisplay(result)
-      job.text = display(visible.text); job.url = result.url; job.path = result.path; job.data = visible.data; job.snapshot = result.snapshot
-      if (result.tab) { const tab = TABS.findIndex(name => name.toLowerCase() === result.tab?.toLowerCase()); if (tab >= 0) view.tab = tab }
-      if (parsed.sub === 'label' && result.path) void this.refresh(origin)
+      const visible = commandDisplay(result, 'desktop')
+      // A modal is a one-off inspection until the user chooses Open in pane.
+      const tab = TABS.findIndex(name => name.toLowerCase() === (result.tab ?? parsed.sub).toLowerCase())
+      if (tab >= 0) job.tab = tab
+      job.text = display(visible.text, !!modelCopyAction({ args, data: visible.data }))
+      job.url = result.url; job.path = result.path; job.data = visible.data; job.snapshot = result.snapshot
+      if (this.target(origin).id === target.id && !job.keepCurrent) {
+        if (parsed.sub === 'label' && result.path) void this.refresh(origin)
+      }
     } catch (error) {
       if (!dispatched && feature) {
         finishUsage?.(feature, signal.aborted ? 'cancelled' : preflightOutcome)
@@ -314,8 +382,21 @@ export class GuiController {
       stopFork?.()
       this.active.delete(job.id); job.pending = false
       if (view.running === job.id) delete view.running
+      const dismissed = this.dismissed.delete(job.id)
       if (!this.closed) {
-        // Keep bounded result history without dropping pending jobs.
+        if (!paneSnapshot && canReopen(args, job.data)) {
+          view.latest = job.id
+          if (dismissed) {
+            job.unread = true
+            if (origin.current?.() !== false && !this.lifetime?.aborted) {
+              this.hooks.notice('Obs result ready. Open Last result or run /obs last.')
+            }
+          }
+        }
+        // Evict in completion order. A long-running job can finish after
+        // many other sessions and must still be available when announced.
+        this.jobs.delete(job.id)
+        this.jobs.set(job.id, job)
         for (const [id, old] of [...this.jobs].slice(0, -16)) if (!old.pending) this.jobs.delete(id)
         this.hooks.changed()
       }
@@ -331,13 +412,15 @@ export class GuiController {
     const target = { ...this.target(origin) }, key = this.key(origin, target)
     if (this.refreshes.has(key)) { this.dirty.add(key); return 'cancelled' }
     const generation = this.claim(key), controller = this.controller(), signal = this.signal(controller), client = origin.client(), view = this.view(origin)
-    this.refreshes.set(key, controller); this.hooks.changed()
+    const pending: Refresh = { controller, progressID: crypto.randomUUID(), client, started: performance.now() }
+    this.refreshes.set(key, pending); this.hooks.changed()
     try {
       const location = await this.location(origin, client, signal)
       if (!target.selector) await this.sync(origin, client, target.id, signal)
+      pending.location = location
       const snapshot = await this.waitForRpc(origin, client, signal, () => client.rpc(Obs).snapshot({
         sessionID: target.selector ? origin.id : target.id,
-        useSynced: true,
+        useSynced: true, progressID: pending.progressID,
         ...(target.selector ? { selector: target.selector, ...(target.captureSessionID ? { captureSessionID: target.captureSessionID } : {}) } : {}),
       }, { location, signal }))
       if (this.closed || signal.aborted || origin.client() !== client || this.generations.get(key) !== generation) return 'cancelled'
@@ -349,28 +432,50 @@ export class GuiController {
       return this.closed || signal.aborted ? 'cancelled' : 'error'
     } finally {
       this.refreshes.delete(key)
-      if (!this.closed) { this.hooks.changed(); if (this.dirty.delete(key)) this.schedule(origin) }
+      if (!this.closed) { this.hooks.changed(); if (this.dirty.delete(key) && !signal.aborted) this.schedule(origin) }
     }
   }
-  refreshing(origin: GuiOrigin) { return this.refreshes.has(this.key(origin, this.target(origin))) }
+  loading(origin: GuiOrigin) { return this.refreshes.get(this.key(origin, this.target(origin))) }
+  refreshing(origin: GuiOrigin) { return !!this.loading(origin) }
   schedule(origin: GuiOrigin) {
     if (this.closed || this.target(origin).selector || this.timers.has(origin.key)) return
     this.timers.set(origin.key, setTimeout(() => { this.timers.delete(origin.key); void this.refresh(origin) }, 350))
   }
-  progress(runID: string, text: string) { const job = this.jobs.get(runID); if (job?.pending) { job.text = display(text); this.hooks.changed() } }
+  progress(runID: string, text: string, client?: OpenCodeClient) {
+    const job = this.jobs.get(runID)
+    if (job?.pending && !privateRetry(job.args) && (!client || this.active.get(runID)?.client === client)) {
+      job.text = display(text); this.hooks.changed()
+      return
+    }
+    for (const pending of this.refreshes.values()) {
+      if (pending.progressID !== runID || pending.controller.signal.aborted || (client && pending.client !== client)) continue
+      pending.text = display(text)
+      this.hooks.changed()
+      return
+    }
+  }
   async cancel(origin: GuiOrigin): Promise<void> {
     const id = this.view(origin).running, job = id ? this.active.get(id) : undefined
-    if (!id || !job) { this.hooks.notice('No obs command is running.'); return }
+    if (!id || !job) {
+      const pending = this.loading(origin)
+      if (!pending) { this.hooks.notice('No obs command is running.'); return }
+      clearTimeout(this.timers.get(origin.key)); this.timers.delete(origin.key)
+      this.view(origin).errors[this.target(origin).id] = 'Refresh cancelled.'
+      pending.controller.abort()
+      if (pending.location) this.cancelRemote(pending.client, pending.progressID, pending.location)
+      this.hooks.changed()
+      return
+    }
     job.controller.abort()
     if (!job.nativeUpdate) this.cancelRemote(job.client, id, job.location)
   }
   cancelStaleUpdates(reconnected?: OpenCodeClient): void {
     for (const [id, active] of this.active) {
-      if (!active.nativeUpdate && !active.reviewingFix) continue
+      if (!active.nativeUpdate && !active.reviewing) continue
       const origin = this.jobs.get(id)?.origin
       try {
         if (reconnected === active.client || !origin || origin.client() !== active.client || origin.connected?.() === false ||
-          (active.reviewingFix && (origin.current?.() === false || origin.location()?.directory !== active.location?.directory))) {
+          (active.reviewing && (origin.current?.() === false || (origin.id !== 'home' && origin.location()?.directory !== active.location?.directory)))) {
           active.controller.abort()
         }
       }
@@ -381,8 +486,8 @@ export class GuiController {
     this.closed = true
     this.updateNotices.close()
     for (const timer of this.timers.values()) clearTimeout(timer)
-    for (const controller of this.refreshes.values()) controller.abort()
+    for (const pending of this.refreshes.values()) pending.controller.abort()
     for (const [id, job] of this.active) { job.controller.abort(); if (!job.nativeUpdate) this.cancelRemote(job.client, id, job.location) }
-    this.timers.clear(); this.refreshes.clear(); this.active.clear()
+    this.timers.clear(); this.refreshes.clear(); this.active.clear(); this.dismissed.clear()
   }
 }

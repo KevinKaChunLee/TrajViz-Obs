@@ -45,7 +45,8 @@ def test_issues_table_prioritizes_explanations_without_changing_json(run_cli, fi
     code, result = run_cli(argv)
     assert code == 0
     table = result["inline"]["table"]
-    assert table.splitlines()[0] == "| kind | title | detail | why | steps |"
+    assert table.splitlines()[0] == "| Issue | kind | title | detail | why | steps |"
+    assert table.splitlines()[2].startswith("| #1 |")
     saved = json.loads(Path(result["path"]).read_text())["data"]
     assert saved[0]["source_id"] and saved[0]["judgment"] is None
     assert saved[0]["why"] in table

@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readFile, realpath, unlink } from 'node:fs/promises'
+import { readFile, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { Runtime, atomicFile, stopChild, type Options } from '../../opencode/src/runtime.js'
 import { Revisions } from '../../opencode/src/revisions.js'
 import { promptExplorerArgs } from '../../shared/prompt-capture.js'
-import { captureSession, record, type NativeSource } from './collect.js'
+import { captureSession, listSessions, type NativeSource } from './collect.js'
 import type { HostClient } from './host.js'
 
 export type Source = { sessionID: string; transcript: string; liveTranscript: string; artifacts: string; argv: string[] }
@@ -96,18 +96,7 @@ export class Backend {
     })
   }
   async sessions(limit: number, requested?: AbortSignal): Promise<Record<string, unknown>[]> {
-    const signal = this.signal(requested)
-    signal.throwIfAborted()
-    if (!this.client.session.list) throw new Error('This DevEco host does not expose native session listing.')
-    const response = await this.client.session.list({ query: { directory: this.directory, limit }, signal, throwOnError: true })
-    if (!Array.isArray(response.data)) throw new Error('DevEco returned no session list.')
-    const canonical = (directory: string) => realpath(directory).catch(() => path.resolve(directory))
-    const expected = await canonical(this.directory)
-    const rows = await Promise.all(response.data.map(async value => {
-      const row = record(value)
-      return typeof row.directory === 'string' && await canonical(row.directory) === expected ? row : undefined
-    }))
-    return rows.filter((row): row is Record<string, unknown> => row !== undefined).slice(0, limit)
+    return this.track(listSessions(this.client, this.directory, limit, this.signal(requested)))
   }
   /** Events trigger bounded/coalesced native reads only while a dashboard is open. */
   changed(): void {

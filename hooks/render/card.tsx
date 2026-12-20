@@ -7,6 +7,7 @@
 import type { EngineInterface, PluginOptions, RenderElement, RenderInput, SessionUsage } from 'claude-code'
 import type { Snapshot } from '../../types'
 import { runSnapshotCommand } from '../lib/actions'
+import { sessionOptions } from '../lib/args'
 import { fmtInt, fmtSecs } from '../lib/format'
 import {
   DimLine,
@@ -15,7 +16,6 @@ import {
   HealthChips,
   IssuesList,
   KpiRow,
-  PhaseRibbon,
   Swimlane,
   ToolBars,
   WarningsLine,
@@ -27,6 +27,7 @@ export type CardEvent = RenderInput<'CommandOutput'>
 
 export type CardOptions = {
   colorless?: boolean
+  savedLabel?: string
   /** The plugin configuration captured by the render hook for its actions. */
   options: PluginOptions
   /** Whether the button row is drawn (where a press can land); else the dim line of `/obs` forms. */
@@ -86,6 +87,14 @@ function provenance(text: string): string {
   return cut >= 0 ? first.slice(0, cut) : first
 }
 
+function evidenceHint(snap: Snapshot, saved: boolean): string {
+  if (!saved) return 'Run /obs issues for evidence and affected steps.'
+  const target = sessionOptions(snap.transcript.path, snap.transcript.capture_session_id)
+  // A sanitized or split command could select a different file or capture.
+  if (/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/.test(target)) return 'Pin this saved session to inspect the evidence in Issues.'
+  return `Evidence · /obs issues ${target}`
+}
+
 /**
  * The card: the provenance line with the snapshot's compute time, health
  * chips, the KPIs, the series (from 100 columns), tool bars, the phase
@@ -101,19 +110,21 @@ export function renderCard($: EngineInterface, e: CardEvent, snap: Snapshot, opt
   // The terminal measures the whole viewport, including the command result gutter.
   const columns = Math.max(1, opts.columns - (surface === 'terminal' ? 6 : 0))
   const plotWidth = Math.floor((columns - 2 * SERIES_GAP) / 3)
+  const saved = opts.savedLabel !== undefined
   const series = full ? seriesOf({ els, surface, snap, columns: plotWidth, colorless }) : []
   const bottlenecks = snap.bottlenecks.map(b => `step ${fmtInt(b.step)} ${fmtSecs(b.duration_s)} (${b.title})`).join(' · ')
   return (
     <Box flexDirection="column" gap={1}>
+      {saved ? <Text color="warning">{opts.savedLabel}</Text> : null}
       <Text dimColor>{`${provenance(e.props.text)} · computed in ${fmtInt(snap.duration_ms)} ms`}</Text>
       {showButtons ? (
         <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
           {BUTTONS.map(b => (
-            <Button key={b.key} label={b.label} {...(b.key === 'dashboard' ? { variant: 'primary' as const } : {})} onPress={() => runSnapshotCommand($, snap, b.key, { options: opts.options, presentation: { columns, isFullscreen: e.viewport?.isFullscreen === true } })} />
+            <Button key={b.key} label={saved && b.key === 'pane' ? 'Pin in pane' : b.label} {...(b.key === 'dashboard' ? { variant: 'primary' as const } : {})} onPress={() => runSnapshotCommand($, snap, b.key, { options: opts.options, presentation: { columns, isFullscreen: e.viewport?.isFullscreen === true } })} />
           ))}
         </Box>
       ) : (
-        DimLine({ els, text: BUTTONS.map(b => `/obs ${b.key}`).join(' · ') })
+        DimLine({ els, text: saved ? 'Use /obs pane --session with the same selection to pin this view.' : BUTTONS.map(b => `/obs ${b.key}`).join(' · ') })
       )}
       {HealthChips({ els, health: snap.health })}
       {KpiRow({ els, snap, usage: usage ?? undefined, columns, summary: !full })}
@@ -121,8 +132,8 @@ export function renderCard($: EngineInterface, e: CardEvent, snap: Snapshot, opt
       {DataQualityNote({ els, snap })}
       <Box flexDirection="column">
         <Text weight="semibold">Top issues</Text>
-        {IssuesList({ els, issues: snap.issues, limit: full ? ISSUES_SHOWN : ISSUES_SHOWN_MINIMAL, total: snap.counts.issues, summary: !full })}
-        {!full && snap.issues.length ? <Text dimColor>Run /obs issues for evidence and affected steps.</Text> : null}
+        {IssuesList({ els, issues: snap.issues, limit: full ? ISSUES_SHOWN : ISSUES_SHOWN_MINIMAL, total: snap.counts.issues, summary: !full, live: !saved })}
+        {!full && snap.issues.length ? <Text dimColor wrap="wrap">{evidenceHint(snap, saved)}</Text> : null}
       </Box>
       {WarningsLine({ els, warnings: snap.trajviz.warnings })}
       {full ? (
@@ -131,8 +142,7 @@ export function renderCard($: EngineInterface, e: CardEvent, snap: Snapshot, opt
         </Box>
       ) : null}
       {full ? ToolBars({ els, byTool: snap.tools.by_tool, width: columns }) : null}
-      {full ? PhaseRibbon({ els, phases: snap.phases, total: snap.counts.records, columns, colorless }) : null}
-      {full ? Swimlane({ els, surface, lanes: snap.swimlane.lanes, total: snap.swimlane.total_steps, columns, colorless }) : null}
+      {full ? Swimlane({ els, surface, phases: snap.phases, lanes: snap.swimlane.lanes, total: snap.swimlane.total_steps, columns, colorless }) : null}
       {bottlenecks ? <Text dimColor>{`Bottlenecks: ${bottlenecks}`}</Text> : null}
     </Box>
   )

@@ -49,6 +49,8 @@ describe('OpenCode plugin updates', () => {
       const result = await h.run()
       expect(result.restartRequired).toBe(true)
       expect(result.text).toContain('restart the connected server')
+      expect(result.text.split('\n').every(line => line.length <= 80)).toBe(true)
+      expect(result.text).not.toContain('/Applications/')
       expect(result.text).not.toContain('loaded UI and server match')
       expect(h.local.localUpdateStart).not.toHaveBeenCalled(); expect(h.plugin.update).not.toHaveBeenCalled()
     }
@@ -104,6 +106,8 @@ describe('OpenCode plugin updates', () => {
     expect(result.state).toBe('available')
     expect(result.text).toContain(`Loaded UI and server: ${manifest.version}`)
     expect(result.text).toContain('Installed: 1.0.0'); expect(result.text).toContain('Available: 1.0.1')
+    expect(result.text).toContain('Run /obs update to review')
+    expect(result.text).not.toContain('restart the connected server')
     expect(h.local.localUpdateCheck.mock.calls[0]).toEqual([{ sourcePath: "/server/owner's checkout/opencode" }, { location: { directory: '/remote/project' }, signal: h.controller.signal }])
     expect(h.local.localUpdateStart).not.toHaveBeenCalled(); expect(h.session.active).not.toHaveBeenCalled()
     expect(h.plugin.check).not.toHaveBeenCalled(); expect(h.plugin.update).not.toHaveBeenCalled(); expect(h.confirm).not.toHaveBeenCalled()
@@ -124,7 +128,7 @@ describe('OpenCode plugin updates', () => {
     }
     const prompt = h.confirm.mock.calls[0]?.[0].message
     expect(prompt).not.toMatch(/[a-f0-9]{40}/)
-    for (const expected of ['https://server.example:4096', 'Checkout: /server/TrajViz-Obs', 'Branch: main', 'https://github.com/rshu/TrajViz-Obs.git', 'Transport: /server/update-mirror', 'a'.repeat(12), 'b'.repeat(12), 'bun install --frozen-lockfile', 'bun run build', 'Restart the server only after']) expect(prompt).toContain(expected)
+    for (const expected of ['https://server.example:4096', 'Checkout: /server/TrajViz-Obs', 'Branch: main', 'https://github.com/rshu/TrajViz-Obs.git', 'Transport: /server/update-mirror', 'a'.repeat(12), 'b'.repeat(12), 'bun install --frozen-lockfile', 'bun run build', 'Wait for it to finish before restarting']) expect(prompt).toContain(expected)
     expect(h.local.localUpdateStart).toHaveBeenCalledTimes(1); expect(h.session.active).toHaveBeenCalledTimes(2)
     expect(h.plugin.update).not.toHaveBeenCalled(); expect(h.plugin.check).not.toHaveBeenCalled()
     expect(h.progress.mock.calls.some(([text]) => text === 'Building the adapter…')).toBe(true)
@@ -153,9 +157,13 @@ describe('OpenCode plugin updates', () => {
       const h = harness(); h.info.source = { type: 'local', path: '/server/TrajViz-Obs/opencode' }
       h.local.localUpdateCheck.mockRejectedValue({ type, message: 'The old server does not know localUpdateCheck.' })
       const result = await h.run()
-      expect(result.state).toBe('error'); expect(result.text).toContain('Local update support is unavailable')
-      expect(result.text).toContain('matching-version OpenCode CLI'); expect(result.text).toContain('"/Applications/OpenCode.app/Contents/Resources/opencode-cli" service restart')
-      expect(result.text).toContain('quitting Desktop alone leaves its service running'); expect(result.text).toContain('Then run /obs update again')
+      expect(result.state).toBe('error'); expect(result.text).toContain('local updater is unavailable')
+      expect(result.text).toContain('matching-version OpenCode CLI')
+      expect(result.text).toContain('opencode service restart on that host')
+      expect(result.text).toContain('Closing Desktop alone leaves the service running')
+      expect(result.text).toContain('/obs update --check')
+      expect(result.text).not.toContain('/Applications/')
+      expect(result.text.split('\n').every(line => line.length <= 80)).toBe(true)
       expect(h.local.localUpdateCheck).toHaveBeenCalledTimes(type === 'rpc.unavailable' ? 4 : 1)
       expect(h.local.localUpdateStart).not.toHaveBeenCalled(); expect(h.confirm).not.toHaveBeenCalled()
     }

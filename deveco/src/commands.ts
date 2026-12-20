@@ -1,13 +1,19 @@
+import { RuntimeUnavailable } from '../../opencode/src/runtime.js'
+import { doctorArgs, doctorText, doctorUnavailable, type DoctorDoc } from '../../shared/doctor.js'
+import { sessionLine } from '../../shared/session-list.js'
+import { toolPage } from '../../shared/tool-page.js'
 import { parseArgs } from '../../hooks/lib/args.js'
 import { Backend } from './backend.js'
+import { record } from './collect.js'
 import { describeDevEcoUpdate, UPDATE_COMMAND } from './update-notice.js'
 
 export const HELP = `TrajViz Obs for DevEco Code
 Start here:
-  Ask DevEco Code to run obs with {"command":"dashboard"}.
-  Use the obs tool for diagnostics. This host has no local /obs pane.
+  With the TUI plugin, use /obs or /obs-dashboard without a model turn.
+  Stop a TUI dashboard with /obs-dashboard-stop. Cancel setup with /obs-cancel.
+  Or ask DevEco Code to run obs with {"command":"dashboard"}.
 
-Commands
+Agent tool commands
   overview                 Current session diagnostics (default)
   brief                    Concise diagnostic brief
   issues                   Ranked issues and suggested fixes
@@ -19,7 +25,7 @@ Commands
   view prompt_construction [--request-id ID]
   dashboard [--port N]     Local dashboard and opt-in Captured components
   dashboard stop           Stop this session's dashboard
-  sessions [1–500]          Native sessions in this project
+  sessions [1–500]         Project sessions by ID, time, usage and title
   issue_export             Save findings and suggestions to issues.json
   json                     Export the trajectory and views to private storage
   doctor                   Analysis-runtime health
@@ -43,9 +49,28 @@ const rendered = (value: Record<string, unknown>) => {
   return pretty(value)
 }
 
+/** Fit complete UTF-8 rows with their metadata. Never cut a JSON document mid-row. */
+function viewResult(value: Record<string, unknown>, limit: number, offset: number) {
+  const data = record(value.inline).data
+  if (!Array.isArray(data)) return rendered(value)
+  const total = typeof value.rows_total === 'number' ? value.rows_total : data.length
+  const page = record(value.page)
+  return toolPage(data, Math.max(0, total - offset), limit, rows => pretty({
+    ...value, inline: { data: rows }, page: { ...page, count: rows.length },
+  })) ?? pretty({
+    view: value.view, path: value.path, rows_total: total, inline: { data: [] },
+    page: { ...page, count: 0 },
+    notice: [value.notice, 'A complete row exceeds the tool output limit. Open the saved view at path.'].filter(Boolean).join(' '),
+  })
+}
+
 export async function runCommand(backend: Backend, sessionID: string, input = '', signal?: AbortSignal): Promise<string> {
   if (input.length > 8192 || input.includes('\0')) throw new Error('The obs command is too long or contains NUL.')
-  const { sub, positional, flags } = parseArgs(input)
+  const { sub, positional, flags, passthrough } = parseArgs(input)
+  if (flags.session !== undefined || flags['session-id'] !== undefined) {
+    throw new Error('DevEco inspects the open session. Run the sessions tool command, then resume a session with deveco --session <id>.')
+  }
+  if (passthrough.length) throw new Error('DevEco obs does not accept extra arguments after --.')
   if (sub === 'update') {
     if (input.trim() === 'update') return UPDATE_COMMAND
     if (input.trim() === 'update --check') return describeDevEcoUpdate(signal)
@@ -59,12 +84,25 @@ export async function runCommand(backend: Backend, sessionID: string, input = ''
   }
   if (sub === 'doctor') {
     if (positional.length) throw new Error('Usage: doctor')
-    return rendered(await backend.runtime.run(['doctor'], signal))
+    try {
+      const doc = await backend.runtime.run<DoctorDoc>(doctorArgs('off'), signal)
+      return doctorText(doc, { host: 'DevEco Code', llmMode: 'off', dashboard: '/obs-dashboard' })
+    } catch (error) {
+      if (error instanceof RuntimeUnavailable) return doctorUnavailable({ host: 'DevEco Code', setup: 'Run /obs in the terminal to prepare the runtime.' })
+      throw error
+    }
   }
   if (sub === 'sessions') {
-    const count = positional.length ? Number(positional[0]) : 20
-    if (positional.length > 1 || !Number.isSafeInteger(count) || count < 1 || count > 500) throw new Error('Usage: sessions [1–500]')
-    return pretty(await backend.sessions(count, signal))
+    const [limit = '20'] = positional
+    const count = Number(limit)
+    if (positional.length > 1 || !/^\d+$/.test(limit) || count < 1 || count > 500) throw new Error('Usage: sessions [1–500]')
+    const rows = await backend.sessions(count, signal)
+    if (!rows.length) return 'No saved DevEco sessions for this project.'
+    const lines = rows.map(row => sessionLine(row, sessionID))
+    return toolPage(lines, lines.length, count, page => [
+      `DevEco sessions · ${page.length} shown${page.length < lines.length ? ' of ' + lines.length : ''} · * current`,
+      ...page, 'Next: deveco --session <id>',
+    ].join('\n')) ?? 'The session list exceeded the tool output limit.'
   }
   if (!sessionID) throw new Error('Open a DevEco Code session before using session diagnostics.')
   if (sub === 'dashboard') {
@@ -90,7 +128,8 @@ export async function runCommand(backend: Backend, sessionID: string, input = ''
     if (requestID !== undefined && (id !== 'prompt_construction' || sub !== 'view')) throw new Error('--request-id is only supported by view prompt_construction.')
     if (requestID !== undefined && (typeof requestID !== 'string' || !requestID.trim() || requestID.length > 4096 || requestID.includes('\0'))) throw new Error('--request-id needs an exact request ID up to 4096 characters, without NUL.')
     const options = typeof requestID === 'string' ? ['--option', `request_id=${requestID}`] : []
-    return rendered(await backend.inspect(sessionID, 'view', [...(id ? [id] : []), ...options, '--limit', String(limit), '--offset', String(offset), '--json'], signal))
+    const value = await backend.inspect(sessionID, 'view', [...(id ? [id] : []), ...options, '--limit', String(limit), '--offset', String(offset), '--json-rows'], signal)
+    return viewResult(value, limit, offset)
   }
   throw new Error(`Unsupported DevEco obs command '${sub}'. Use help for the supported read-only commands.`)
 }

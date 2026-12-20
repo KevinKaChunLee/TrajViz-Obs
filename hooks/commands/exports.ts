@@ -1,11 +1,13 @@
 import type { CommandRunResult, EngineInterface } from 'claude-code'
 import { autoFixApproval } from '../../shared/auto-fix'
 import { autoFixArgs, flagValues, valueArgv } from '../lib/args'
+import { nextCue } from '../lib/display'
 import { runBridge } from '../lib/bridge'
-import { fmtBytes, fmtInt } from '../lib/format'
+import { displayText, fmtBytes, fmtInt } from '../lib/format'
 import { artifactsDir } from '../lib/paths'
+import { withActionProgress } from '../lib/progress'
 import { ensureReady, sessionArgv } from '../lib/snapshot'
-import { confirmAction } from '../render/confirmation'
+import { confirmAction, reviewInstruction, reviewRetry } from '../render/confirmation'
 import type { CommandContext } from './index'
 import { EMPTY_TEXT, observedError, captureSessionSpec, sessionSpec } from './overview'
 import { markOutcome } from '../lib/telemetry'
@@ -18,7 +20,7 @@ type Written = { path: string; bytes: number }
 type JsonDoc = Empty | (Written & { files: string[] })
 type BundleDoc = Written & { members: string[]; members_total: number; note?: string }
 type SchemasDoc = Written & { files: string[] }
-type IssueDoc = Empty | { text: string; preview?: string; issue?: number; token?: string; dirty?: boolean }
+type IssueDoc = Empty | { text: string; preview?: string; issue?: number; token?: string; dirty?: boolean; instruction?: string }
 
 /** Both apply paths pass the preview's exact issue and token to the bridge.
  * It checks the Git state and transcript again before creating a copy. */
@@ -28,17 +30,36 @@ async function autoFix($: EngineInterface, ctx: CommandContext, argv: string[], 
   const base = ['auto_fix', ...argv, '--host', 'claude', '--current-id', id]
   const flags = ctx.parsed.flags
   const options = { timeoutMs: EXPORT_TIMEOUT_MS }
-  const doc = await runBridge<IssueDoc>($, [...base, ...autoFixArgs(flags)], options)
+  const run = (args: typeof flags) => withActionProgress($,
+    ctx.interactiveSession && args.apply ? 'Applying the reviewed fix in a copy…' : undefined,
+    () => runBridge<IssueDoc>($, [...base, ...autoFixArgs(args)], options))
+  const doc = await run(flags)
   if ('empty' in doc) return EMPTY_TEXT
+  if (flags.retry) {
+    if (id !== await $.session.id()) return changed
+    return ctx.interactiveSession ? reviewRetry($, id, doc.text) : doc.text
+  }
+  if (flags.finish || flags.cleanup || flags.confirm) return doc.text
+  if (ctx.interactiveSession && !flags.apply && doc.dirty === true && typeof doc.instruction === 'string'
+    && /^- [^\r\n]+$/.test(doc.instruction) && doc.instruction === displayText(doc.instruction)) {
+    if (id !== await $.session.id()) return changed
+    if (ctx.onFixCopy) ctx.onFixCopy(doc.instruction)
+    else if (await reviewInstruction($, id, doc.text, doc.instruction)) return 'Read-only preview closed. No changes made.'
+    return doc.text
+  }
   const review = ctx.interactiveSession && !flags.apply && autoFixApproval(doc, flags.issue)
   if (!review) return doc.text
+  if (ctx.onFixPreview) {
+    ctx.onFixPreview(review.flags)
+    return review.preview
+  }
   // When a dock will not fit, a short inline pane can hide the instruction
   // above its focused button. Request the whole window for review instead.
   const approved = await confirmAction($, review.preview, 'Apply fix', (ctx.presentation?.columns ?? 0) < 110)
   if (approved === undefined) return doc.text
   if (!approved) return 'Cancelled. No fix was applied.'
   if (id !== await $.session.id()) return changed
-  const result = await runBridge<IssueDoc>($, [...base, ...autoFixArgs(review.flags)], options)
+  const result = await run(review.flags)
   return 'empty' in result ? EMPTY_TEXT : result.text
 }
 
@@ -123,12 +144,12 @@ export async function exportCmd($: EngineInterface, ctx: CommandContext): Promis
         if (sub === 'auto_fix' && !ctx.personRequested) return { text: 'Run /obs auto_fix directly in your current session.' }
         await ensureReady($, ctx.options)
         const { argv, transcript } = await sessionArgv($, spec, undefined, captureSessionSpec(ctx))
-        if (sub === 'auto_fix') return { text: await autoFix($, ctx, argv, transcript.sessionId) }
+        if (sub === 'auto_fix') return { text: await autoFix($, ctx, argv, transcript.sessionId), isTextDisplayOnly: true }
         const call = [sub, ...argv]
         const out = outFlag(ctx)
         if (out) call.push(...valueArgv('out', out))
         const doc = await runBridge<Empty | { text: string }>($, call, { timeoutMs: EXPORT_TIMEOUT_MS })
-        return { text: 'empty' in doc ? EMPTY_TEXT : doc.text }
+        return { text: 'empty' in doc ? EMPTY_TEXT : spec ? doc.text : doc.text + '\n' + nextCue('issue_export') }
       }
       case 'json':
         return { text: await exportJson($, ctx, spec) }

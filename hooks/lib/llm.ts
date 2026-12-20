@@ -3,8 +3,9 @@
 // the replies for `llm-apply`. Every helper taking `$` is a function
 // declaration (validate follows `$` into one).
 import type { EngineInterface, ModelEffort, PluginOptions } from 'claude-code'
-import { fmtCompact, fmtInt } from './format'
-import { confirmAction } from '../render/confirmation'
+import { displayText, fmtCompact, fmtInt } from './format'
+import { progressLine } from './progress'
+import { confirmAction, confirmChoice } from '../render/confirmation'
 
 export type Feature = 'analyze' | 'fixes' | 'label'
 
@@ -20,6 +21,7 @@ export type PromptPlan = {
   feature: Feature
   hash: string
   plan: { calls: number; approx_input_tokens: number }
+  env_model?: string
   prompts?: PlannedPrompt[]
   path: string
   bytes: number
@@ -36,10 +38,34 @@ export type RunResult = { replies: Reply[]; usage: Usage }
 /** The most calls run without asking in an interactive session. */
 export const ASK_ABOVE = 4
 
-/** A single replaceable progress message leaves the pinned status and transcript alone. */
-export function labelProgress($: EngineInterface, calls: number, step?: number): void {
-  const text = calls === 0 ? undefined : step ? `Labeling step ${fmtInt(step)} of ${fmtInt(calls)}…` : `Labeling ${fmtInt(calls)} steps…`
-  $.ui.toast(text, { place: 'bar', key: 'obs-label', timeoutMs: 60_000 })
+/** A provider or pacing delay can outlast the initial progress message. */
+export function modelProgress($: EngineInterface, feature: Feature, calls: number) {
+  const line = progressLine($, feature)
+  const total = fmtInt(calls)
+  const show = (step?: number) => {
+    if (feature === 'analyze') line.show('Analyzing session…')
+    else if (feature === 'fixes') line.show(step ? `Reviewing issue ${fmtInt(step)} of ${total}…` : `Reviewing ${total} issue${calls === 1 ? '' : 's'}…`)
+    else line.show(step ? `Labeling step ${fmtInt(step)} of ${total}…` : `Labeling ${total} step${calls === 1 ? '' : 's'}…`)
+  }
+  let pending = '', latest = 0
+  return {
+    show,
+    // Only display numeric progress for this plan. Provider stderr is private.
+    stderr(chunk: string) {
+      const lines = (pending + chunk).split('\n')
+      pending = (lines.pop() ?? '').slice(0, 128)
+      for (const line of lines) {
+        const match = /^obs-model: (fixes|label) (\d+)\/(\d+)\r?$/.exec(line)
+        if (!match || match[1] !== feature || Number(match[3]) !== calls) continue
+        const step = Number(match[2])
+        if (step > latest && step <= calls) {
+          latest = step
+          show(step)
+        }
+      }
+    },
+    stop: line.stop,
+  }
 }
 
 /** Pacing waits count against Claude Code's 10-second hook budget. */
@@ -51,8 +77,10 @@ const RUN = 'Run'
 /** `<feature>: <n> calls · ~<tokens> input tokens · model <m>`: the row's first line, printed before anything runs. */
 export function planLine(plan: PromptPlan, model: string): string {
   const { calls, approx_input_tokens } = plan.plan
-  return `${plan.feature}: ${fmtInt(calls)} call${calls === 1 ? '' : 's'} · ~${fmtCompact(approx_input_tokens)} input tokens · model ${model}`
+  return `${plan.feature}: ${fmtInt(calls)} call${calls === 1 ? '' : 's'} · ~${fmtCompact(approx_input_tokens)} input tokens · model ${modelName(model)}`
 }
+
+const modelName = (model: string): string => displayText(model).replace(/\s+/g, ' ').trim()
 
 /** The summed cost as the row's last line. */
 export function usageLine(usage: Usage): string {
@@ -77,23 +105,19 @@ export async function resolveModel($: EngineInterface, options: PluginOptions, f
 
 /** The plan's prompts: inline, or from the file the bridge wrote when they were too large to inline. */
 export async function loadPrompts($: EngineInterface, plan: PromptPlan): Promise<PlannedPrompt[]> {
-  if (plan.prompts) return plan.prompts
-  const doc = JSON.parse(await $.fs.read(plan.path)) as Partial<PromptPlan>
+  const doc = plan.prompts ? plan : JSON.parse(await $.fs.read(plan.path)) as Partial<PromptPlan>
   if (doc.hash !== plan.hash || doc.feature !== plan.feature) throw new Error('The prompt plan changed while it was being read; run the command again.')
   if (!Array.isArray(doc.prompts) || doc.prompts.length !== plan.plan.calls) throw new Error('The prompt plan file is incomplete; run the command again.')
   return doc.prompts
 }
 
-/** Whether the person lets `calls` model calls run (a dismissed ask, which rejects, is no). */
-export async function confirmCalls($: EngineInterface, calls: number): Promise<boolean> {
-  const question = `Run ${fmtInt(calls)} model calls?`
+/** Keep the cost estimate visible inside both consent surfaces. */
+export async function confirmCalls($: EngineInterface, plan: PromptPlan, model: string): Promise<boolean> {
+  const { calls, approx_input_tokens } = plan.plan
+  const question = `Run ${fmtInt(calls)} model calls with ${modelName(model)} (~${fmtCompact(approx_input_tokens)} input tokens)?`
   const answer = await confirmAction($, question, RUN)
   if (answer !== undefined) return answer
-  try {
-    return (await $.ui.ask(question, [RUN, 'Cancel'])) === RUN
-  } catch {
-    return false
-  }
+  return confirmChoice($, question, RUN)
 }
 
 const sum = (into: Usage, u: { input_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number; output_tokens: number }): void => {
@@ -120,13 +144,13 @@ export async function runPlan(
 ): Promise<RunResult | null> {
   const prompts = (await loadPrompts($, plan)).slice(0, Math.max(0, opts.cap))
   if (plan.feature === 'label' && prompts.some(p => (p.delay_s ?? 0) > 0)) throw new Error(SESSION_DELAY_TEXT)
-  if (opts.confirm && prompts.length > ASK_ABOVE && !(await confirmCalls($, prompts.length))) return null
+  if (opts.confirm && prompts.length > ASK_ABOVE && !(await confirmCalls($, plan, model))) return null
   const usage: Usage = { input: 0, cache_read: 0, cache_write: 0, output: 0 }
   const replies: Reply[] = []
-  const progress = opts.confirm && plan.feature === 'label' && prompts.length > 1
+  const progress = opts.confirm && prompts.length ? modelProgress($, plan.feature, prompts.length) : undefined
   try {
     for (const p of prompts) {
-      if (progress) labelProgress($, prompts.length, replies.length + 1)
+      progress?.show(replies.length + 1)
       const r = await $.model.complete({
         model,
         ...(p.system ? { system: p.system } : {}),
@@ -140,7 +164,7 @@ export async function runPlan(
       else replies.push({ index: p.index, error: r.reason === 'api-error' && r.status !== null ? `${r.reason} ${r.status}` : r.reason })
     }
   } finally {
-    if (progress) labelProgress($, 0)
+    progress?.stop()
   }
   return { replies, usage }
 }
