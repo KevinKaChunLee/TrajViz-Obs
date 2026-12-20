@@ -49,7 +49,7 @@ const rpcUnavailable = (error: unknown): boolean => typeof error === 'object' &&
 export class GuiController {
   readonly views = new Map<string, GuiView>()
   readonly jobs = new Map<string, GuiJob>()
-  private readonly active = new Map<string, { controller: AbortController; client: OpenCodeClient; location?: LocationRef; nativeUpdate?: true; reviewingFix?: boolean }>()
+  private readonly active = new Map<string, { controller: AbortController; client: OpenCodeClient; location?: LocationRef; nativeUpdate?: true; reviewing?: boolean }>()
   private readonly refreshes = new Map<string, Refresh>()
   private readonly dismissed = new Set<string>()
   private readonly generations = new Map<string, number>()
@@ -310,16 +310,16 @@ export class GuiController {
         return
       }
       let result = await this.remote(job, client, input, options)
+      const current = () => !this.closed && job.pending && origin.client() === client && origin.connected?.() !== false &&
+        origin.current?.() !== false && (origin.id === 'home' || origin.location()?.directory === location.directory)
       const review = fixReview(input, result)
       if (review) {
-        const current = () => !this.closed && job.pending && origin.client() === client && origin.connected?.() !== false &&
-          origin.current?.() !== false && origin.location()?.directory === location.directory
         const check = () => {
           signal.throwIfAborted()
           if (!current()) throw new Error('Session or connection changed. Preview the fix again.')
         }
         check()
-        if (active) active.reviewingFix = true
+        if (active) active.reviewing = true
         let accepted = false
         try {
           job.text = display(review.question.message); this.hooks.changed()
@@ -331,18 +331,26 @@ export class GuiController {
             check()
           }
         } finally {
-          if (active) active.reviewingFix = false
+          if (active) active.reviewing = false
         }
         if (accepted) {
           stopFork = listenForFork(client, origin.id, job.id, options, current)
           result = await this.remote(job, client, review.apply, options)
         } else result = { text: 'Cancelled. No fix was applied.' }
       } else if (result.confirmation) {
-        job.text = display(result.text); this.hooks.changed()
         let accepted = false
-        try { accepted = await this.confirm(result.confirmation, signal) }
-        finally { if (!accepted || signal.aborted) this.cancelRemote(client, job.id, location) }
-        signal.throwIfAborted()
+        try {
+          // Dismissing the progress dialog does not cancel planning. Never
+          // present its approval in a different session on the same server.
+          if (active) active.reviewing = true
+          job.text = display(result.text); this.hooks.changed()
+          const answer = current() && await this.confirm(result.confirmation, signal)
+          this.checkClient(origin, client, signal)
+          accepted = answer && current()
+        } finally {
+          if (active) active.reviewing = false
+          if (!accepted) this.cancelRemote(client, job.id, location)
+        }
         result = accepted ? await this.remote(job, client, { ...input, confirmationID: result.confirmation.id }, options) : { text: `${result.text}\nCancelled: no model call was made.` }
       }
       signal.throwIfAborted()
@@ -463,11 +471,11 @@ export class GuiController {
   }
   cancelStaleUpdates(reconnected?: OpenCodeClient): void {
     for (const [id, active] of this.active) {
-      if (!active.nativeUpdate && !active.reviewingFix) continue
+      if (!active.nativeUpdate && !active.reviewing) continue
       const origin = this.jobs.get(id)?.origin
       try {
         if (reconnected === active.client || !origin || origin.client() !== active.client || origin.connected?.() === false ||
-          (active.reviewingFix && (origin.current?.() === false || origin.location()?.directory !== active.location?.directory))) {
+          (active.reviewing && (origin.current?.() === false || (origin.id !== 'home' && origin.location()?.directory !== active.location?.directory)))) {
           active.controller.abort()
         }
       }

@@ -67,7 +67,8 @@ def test_issue_export_matches_live_projection_and_protects_sources(run_cli, fixt
 
 
 def test_export_shows_approval_ids_without_source_text(run_cli, checkout, command, tmp_path):
-    code, result = run_cli(["issue_export", *command[1:3], "--artifacts", str(tmp_path)])
+    current = [*command[1:3], "--artifacts", str(tmp_path), "--kind", "current"]
+    code, result = run_cli(["issue_export", *current])
     assert code == 0
     report = json.loads(Path(result["path"]).read_text())
     assert report["issue_count"] > 0 and "private trace" not in result["text"]
@@ -78,12 +79,29 @@ def test_export_shows_approval_ids_without_source_text(run_cli, checkout, comman
         assert line.startswith(f"#{row['id']} {row['title']}")
         assert ("[auto-fix]" in line) is row["has_predefined_instruction"]
     _, plan = run_cli(command)
-    code, page = run_cli(["view", *command[1:3], "--artifacts", str(tmp_path), "issues"])
+    code, page = run_cli(["view", *current, "issues"])
     assert code == 0
     assert f"#{plan['issue']} [auto-fix]" in page["inline"]["table"]
     assert f"+ {plan['instruction']}" in plan["preview"]
     assert "output characters" in plan["preview"] and "Inspect with /obs step" in plan["preview"]
     assert f"#{plan['issue']} Oversized tool output" in result["text"] and "[auto-fix]" in result["text"]
+
+
+def test_saved_issue_drilldown_keeps_ids_and_guidance_without_live_actions(run_cli, checkout, command, tmp_path):
+    _, plan = run_cli(command)
+    issue_id = plan["issue"]
+    saved = [*command[1:3], "--kind", "other", "--artifacts", str(tmp_path)]
+    _, snap = run_cli(["snapshot", *saved])
+    issue = next(row for row in snap["issues"] if row["issue_id"] == issue_id)
+    assert issue["suggestion"] and issue["auto_fix_id"] is None
+    _, page = run_cli(["view", *saved, "issues"])
+    table = page["inline"]["table"]
+    assert f"#{issue_id}" in table and "[auto-fix]" not in table
+    _, export = run_cli(["issue_export", *saved])
+    assert f"#{issue_id} Oversized tool output" in export["text"] and "[auto-fix]" not in export["text"]
+    assert all(not item["auto_fix"] for item in export["index"])
+    report = json.loads(Path(export["path"]).read_text())
+    assert report["issues"][issue_id - 1]["has_predefined_instruction"]
 
 
 def approval(run_cli, command):

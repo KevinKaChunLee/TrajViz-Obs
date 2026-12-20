@@ -22,6 +22,11 @@ export function quoteOption(flag: string, value: string): string {
   return `--${flag}${value.startsWith('-') ? '=' : ' '}${quoteArgument(value)}`
 }
 
+/** Keep a saved session's exact source and selection together in commands and hints. */
+export function sessionOptions(path: string, captureSessionId?: string): string {
+  return quoteOption('session', path) + (captureSessionId === undefined ? '' : ' ' + quoteOption('session-id', captureSessionId))
+}
+
 export function argvValue(argv: readonly string[], flag: string): string | undefined {
   let value: string | undefined
   for (let i = 0; i < argv.length; i++) {

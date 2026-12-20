@@ -369,6 +369,38 @@ test('1.x long confirmation plans scroll independently of the choices, dismissal
   expect(approved).toBe(1)
 })
 
+test('1.x switching sessions dismisses a pending approval and suppresses a delayed one', () => {
+  const result = render(`
+    const { createSignal } = await import('solid-js')
+    const [id, setID] = createSignal('ses_main')
+    Object.defineProperty(route.params, 'sessionID', { get: id })
+    const plan = {root:'/checkout',effectiveRemote:'remote',currentVersion:'1',availableVersion:'2',available:'abc',token:'test'}
+    let applied = 0, finish
+    LocalCheckoutUpdater.prototype.check = async () => ({plan})
+    LocalCheckoutUpdater.prototype.apply = async () => { applied++; return {text:'Updated'} }
+    await run('update')
+    await mount(dialog)
+    const first = await frame()
+    setID('ses_other')
+    await Bun.sleep(10)
+    const remained = !!dialog
+    setID('ses_main')
+    view.mockInput.pressEnter()
+    await Bun.sleep(10)
+    clear()
+    LocalCheckoutUpdater.prototype.check = () => new Promise(resolve => { finish = resolve })
+    await run('update')
+    setID('ses_other')
+    finish({plan})
+    await Bun.sleep(10)
+    console.log(JSON.stringify({first, remained, applied, late: !!dialog}))
+  `)
+  expect(result.first).toContain('[Enter/y Confirm]')
+  expect(result.remained).toBe(false)
+  expect(result.applied).toBe(0)
+  expect(result.late).toBe(false)
+})
+
 test('1.x copies visible results and dashboard URLs but no hidden response data', () => {
   const result = render(`
     const { TerminalController } = await import('./src/v1/controller.ts')
@@ -425,6 +457,47 @@ test('1.x copies a completed model answer and reopens it from the modal without 
   expect(result.reopened).toContain('Analysis · Turn 3')
   expect(result.copied).toEqual(['Model answer'])
   expect(result.calls.filter((arg:string) => arg === 'analyze')).toHaveLength(1)
+})
+
+test('1.x refresh preserves the selected issue, cited step and Timeline filter', () => {
+  const result = render(`
+    const snap = structuredClone(SNAPSHOT)
+    snap.timeline[0].errors = 1
+    snap.issues[1].issue_id = 12
+    let refresh
+    Backend.prototype.snapshot = async () => structuredClone(snap)
+    await run('')
+    await mount(dialog, 70, 36)
+    await frame()
+    view.mockInput.pressKey('j')
+    await frame()
+    Backend.prototype.snapshot = () => new Promise(resolve => { refresh = resolve })
+    view.mockInput.pressKey('r')
+    await Bun.sleep(10)
+    view.mockInput.pressArrow('right')
+    const during = await frame()
+    snap.issues.unshift(snap.issues.pop())
+    refresh(structuredClone(snap))
+    await Bun.sleep(10)
+    await mount(dialog, 70, 36)
+    const issue = await frame()
+    view.mockInput.pressKey('7')
+    await frame()
+    view.mockInput.pressKey('e')
+    await frame()
+    Backend.prototype.snapshot = async () => structuredClone(snap)
+    view.mockInput.pressKey('r')
+    await Bun.sleep(10)
+    await mount(dialog, 70, 36)
+    const timeline = await frame()
+    console.log(JSON.stringify({during, issue, timeline}))
+  `)
+  expect(result.during).toContain('[e Step 143]')
+  expect(result.issue).toContain('[e Step 143]')
+  expect(result.issue).toContain('#12')
+  expect(result.timeline).toContain('[e Show all]')
+  expect(result.timeline).toContain('#306')
+  expect(result.timeline).not.toContain('#311')
 })
 
 test('1.x switches between newest activity and confirmed errors in place', () => {

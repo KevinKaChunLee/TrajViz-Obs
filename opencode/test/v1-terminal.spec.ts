@@ -180,6 +180,7 @@ const keys = ['TRAJVIZ_OBS_TELEMETRY', 'TRAJVIZ_OBS_TELEMETRY_STATE_DIR', 'TRAJV
 let env: [string, string | undefined][], directory: string, backend: Backend, controller: TerminalController
 const decline = async (_title: string, _message: string) => false
 let confirm = mock(decline)
+let session: string
 const closePane = mock(() => {})
 beforeEach(async () => {
   env = keys.map(key => [key, process.env[key]])
@@ -194,9 +195,10 @@ beforeEach(async () => {
   }
   backend = new Backend(host, { cacheRoot: directory })
   confirm = mock(decline)
+  session = 'ses_first'
   const preferences = { watch: true, statusline: false }
   controller = new TerminalController(backend, {
-    confirm, closePane, notify() {}, preference(name, value) { return preferences[name] = value ?? preferences[name] },
+    currentSession: () => session, confirm, closePane, notify() {}, preference(name, value) { return preferences[name] = value ?? preferences[name] },
   }, new AbortController().signal)
 })
 afterEach(async () => {
@@ -328,6 +330,30 @@ test('update checks and declined plans never apply changes, confirmation uses on
   expect((await run('update')).text).toContain('Updated to 0.6.1')
   expect(apply.mock.calls[0]![0]).toBe('reviewed')
 })
+
+for (const phase of ['planning', 'confirmation']) {
+  test(`a session change during ${phase} prevents a paid model continuation`, async () => {
+    backend.options.llm = 'env'
+    const runtime = spyOn(backend.runtime, 'run').mockResolvedValue({ feature: 'fixes', hash: 'test', plan: { calls: 5, approx_input_tokens: 120 } })
+    confirm.mockImplementation(async () => { session = 'ses_final'; return true })
+    const pending = run('fixes')
+    if (phase === 'planning') session = 'ses_final'
+    expect(commandUsageOutcome(await pending)).toBe('cancelled')
+    expect(confirm).toHaveBeenCalledTimes(phase === 'planning' ? 0 : 1)
+    expect(runtime.mock.calls.map(([args]) => args[0])).toEqual(['llm-prompt'])
+  })
+
+  test(`a session change during ${phase} prevents applying an update`, async () => {
+    availableUpdate()
+    const apply = spyOn(LocalCheckoutUpdater.prototype, 'apply').mockResolvedValue({ state: 'updated', text: 'Updated' })
+    confirm.mockImplementation(async () => { session = 'ses_final'; return true })
+    const pending = run('update')
+    if (phase === 'planning') session = 'ses_final'
+    expect(commandUsageOutcome(await pending)).toBe('cancelled')
+    expect(confirm).toHaveBeenCalledTimes(phase === 'planning' ? 0 : 1)
+    expect(apply).not.toHaveBeenCalled()
+  })
+}
 
 test('late cancellation preserves the update worker’s final result', async () => {
   availableUpdate()

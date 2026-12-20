@@ -616,6 +616,32 @@ describe('Desktop command coordination', () => {
     } finally { ui.dispose() }
   })
 
+  test.each(['planning', 'confirming', 'accepting'])('switching Desktop sessions while %s discards a paid plan', async phase => {
+    const h = connection(), { ui, hooks } = controller()
+    let current = true
+    h.origin.current = () => current
+    h.rpc.run.mockImplementationOnce(async () => {
+      if (phase === 'planning') current = false
+      return { text: 'Plan', confirmation: { id: 'plan', title: 'Run?', message: 'Five calls' } }
+    })
+    hooks.confirm.mockImplementationOnce(async () => {
+      current = false
+      if (phase === 'confirming') ui.cancelStaleUpdates()
+      return true
+    })
+    try {
+      const job = ui.start(h.origin, 'label --max-steps 5')
+      const dismiss = ui.observeResult(job.id)
+      dismiss()
+      await job.done
+      expect(hooks.confirm).toHaveBeenCalledTimes(phase === 'planning' ? 0 : 1)
+      expect(h.rpc.start).toHaveBeenCalledTimes(1)
+      expect(h.rpc.cancel).toHaveBeenCalledTimes(1)
+      expect(h.rpc.cancel.mock.calls[0]?.[0]).toEqual({ runID: job.id })
+      expect(ui.view(h.origin).running).toBeUndefined()
+    } finally { ui.dispose() }
+  })
+
   test('accepting a model plan reuses its run, selection and model', async () => {
     const h = connection(), { ui } = controller()
     h.rpc.run.mockResolvedValueOnce({ text: 'Plan', confirmation: { id: 'plan', title: 'Run?', message: 'Five calls' } })

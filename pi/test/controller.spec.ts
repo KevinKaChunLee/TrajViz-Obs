@@ -291,6 +291,50 @@ describe('Pi controller state and cancellation', () => {
     expect(h.controller.state.snapshot).toHaveProperty('title', 'selected session')
   })
 
+  test.each(['snapshot', 'error'])('pinning a saved session invalidates a live %s and timer started during selection', async outcome => {
+    const h = await fixture()
+    await h.controller.execute('pane')
+    const selecting = deferred<void>(), saved = deferred<Snapshot>(), live = deferred<Snapshot>()
+    h.backend.snapshot = async (_ctx, _signal, selector) => {
+      if (!selector) return live.promise
+      selecting.resolve()
+      return saved.promise
+    }
+    const pin = h.controller.execute('pane --session saved')
+    await selecting.promise
+    let progress!: (phase: string) => void
+    h.backend.runtime.withSetupProgress = async (report, work) => { progress = report; return work() }
+    const refreshing = h.controller.refresh()
+    h.controller.schedule(h.context)
+    saved.resolve({ ...SNAPSHOT, title: 'saved' })
+    await pin
+    progress('late live progress')
+    expect(h.controller.state.setup).toBeUndefined()
+    if (outcome === 'error') live.reject(new Error('late live failure'))
+    else live.resolve({ ...SNAPSHOT, title: 'live' })
+    expect(await refreshing).toBe('cancelled')
+    expect(h.controller.state.error).toBeUndefined()
+    expect(h.controller.state.snapshot).toHaveProperty('title', 'saved')
+    expect(h.controller.state.watchPaused).toBe(true)
+    expect((await h.controller.execute('cancel')).text).toBe('No obs command is running.')
+  })
+
+  test('a live refresh error during selection clears when the saved snapshot arrives', async () => {
+    const h = await fixture()
+    await h.controller.execute('pane')
+    const saved = deferred<Snapshot>()
+    h.backend.snapshot = async (_ctx, _signal, selector) => {
+      if (!selector) throw new Error('live refresh failed')
+      return saved.promise
+    }
+    const pin = h.controller.execute('pane --session saved')
+    expect(await h.controller.refresh()).toBe('error')
+    saved.resolve({ ...SNAPSHOT, title: 'saved' })
+    await pin
+    expect(h.controller.state.error).toBeUndefined()
+    expect(h.controller.state.snapshot).toHaveProperty('title', 'saved')
+  })
+
   test('manual refresh retains a selected capture and automatic watch stays paused until returning current', async () => {
     const h = await fixture()
     const captures: { selector?: string; capturedID?: string }[] = []

@@ -6,6 +6,7 @@ import type { CommandResult, RunInput, UsageInteraction } from '../src/rpc.js'
 import { setup } from '../src/tui.js'
 
 function host(options: Record<string, unknown> = {}, onSession = true) {
+  let sessionID = 'ses_current'
   let setupComplete = false
   let panel: { name: string; sessionID: string } | undefined
   let command: ((input?: string) => void | Promise<void>) | undefined
@@ -65,7 +66,7 @@ function host(options: Record<string, unknown> = {}, onSession = true) {
     } },
     ui: {
       toast: { show: toast },
-      router: { current: () => onSession ? { type: 'session', sessionID: 'ses_current' } : { type: 'home' } },
+      router: { current: () => onSession ? { type: 'session', sessionID } : { type: 'home' } },
       panel: { current: () => panel, open: (name: string) => { panel = { name, sessionID: 'ses_current' }; return true }, close: () => { panel = undefined } },
       dialog: { set: (_input: unknown) => {}, show: dialogShow, clear: dialogClear, confirm },
       model: { current: () => ({ providerID: 'test-provider', modelID: 'test-model', variant: 'high' }) },
@@ -75,6 +76,7 @@ function host(options: Record<string, unknown> = {}, onSession = true) {
   const cleanup = setup(context as unknown as Plugin.Context)
   setupComplete = true
   return { rpc, sessionGet, messageList, toast, confirm, dialogShow, dialogClear, cleanup, persisted, memory, plugin, installation, client: context.client,
+    switchSession: (id: string) => { sessionID = id },
     reconnect: (client: typeof context.client) => { context.client = client; nativeEvent({ details: { type: 'server.connected' } }) },
     listeners, unsubscribed, nativeEvent: (type: string) => nativeEvent({details:{type}}), command: (args: string) => Promise.resolve(command!(args)) }
 }
@@ -546,6 +548,32 @@ describe('OpenCode command adapter', () => {
       await h.command('collect cursor --help')
       expect(h.rpc.sync).toHaveBeenCalledTimes(0)
       expect(h.sessionGet).toHaveBeenCalledTimes(0)
+    } finally { h.cleanup() }
+  })
+
+  test.each(['planning', 'confirming'])('switching sessions while %s discards the original model plan', async phase => {
+    const h = host(), entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
+    const pause = async () => { entered.resolve(); await resume.promise }
+    h.rpc.run.mockImplementationOnce(async () => {
+      if (phase === 'planning') await pause()
+      return { text: 'Plan', confirmation: { id: 'plan', title: 'Run?', message: 'Five calls' } }
+    })
+    h.confirm.mockImplementationOnce(async () => {
+      if (phase === 'confirming') await pause()
+      return true
+    })
+    try {
+      const run = h.command('fixes --limit 5')
+      await entered.promise
+      if (phase === 'planning') h.dialogClear()
+      h.switchSession('ses_other')
+      resume.resolve()
+      await run
+      expect(h.confirm).toHaveBeenCalledTimes(phase === 'planning' ? 0 : 1)
+      expect(h.rpc.run).toHaveBeenCalledTimes(1)
+      expect(h.rpc.cancel).toHaveBeenCalledTimes(1)
+      expect(h.rpc.cancel.mock.calls[0]?.[0]).toEqual({ runID: h.rpc.run.mock.calls[0]![0].runID })
+      expect(h.memory.get('ui-v1')).toHaveProperty('running', {})
     } finally { h.cleanup() }
   })
 

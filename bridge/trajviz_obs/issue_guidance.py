@@ -298,7 +298,7 @@ def applied_category(run: Trajectory) -> str | None:
     return report["category"]
 
 
-def issue_actions(run: Trajectory, rows: list[dict]) -> list[dict]:
+def issue_actions(run: Trajectory, rows: list[dict], *, live: bool) -> list[dict]:
     """Resolve against the dashboard's ranking. A pane row number is never an approval ID."""
     if not rows:
         return []
@@ -306,7 +306,7 @@ def issue_actions(run: Trajectory, rows: list[dict]) -> list[dict]:
     ranked = (prepare_overview_issues(project_dashboard_session(session_from_run(run)))
               if len(run.steps) <= MAX_STEPS else [])
     numbers = {(i.source_id, i.kind, i.title, i.steps): n for n, i in enumerate(ranked, 1)}
-    applied = applied_category(run)
+    applied = applied_category(run) if live else None
     actions = []
     for row in rows:
         issue = OverviewIssue(**row)
@@ -314,7 +314,7 @@ def issue_actions(run: Trajectory, rows: list[dict]) -> list[dict]:
         guide = guidance_for(issue)
         number = numbers.get((issue.source_id, issue.kind, issue.title, tuple(issue.steps)))
         actions.append({"issue_id": number, "category": category, "suggestion": guide.fix[0],
-                        "auto_fix_id": number if guide.auto_fix and category != applied else None})
+                        "auto_fix_id": number if live and guide.auto_fix and category != applied else None})
     return actions
 
 

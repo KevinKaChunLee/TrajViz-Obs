@@ -662,7 +662,7 @@ export function issueTitle(issue: Issue, index: number, live = true): string {
 }
 
 /** A fixed inset keeps wrapped evidence and recommendations under the title. */
-export function IssuesList({ els, issues, limit, total = issues.length, summary = false, emptyText = 'No observed issues.' }: { els: Els; issues: Issue[]; limit: number; total?: number; summary?: boolean; emptyText?: string }): RenderElement {
+export function IssuesList({ els, issues, limit, total = issues.length, summary = false, live = true, emptyText = 'No observed issues.' }: { els: Els; issues: Issue[]; limit: number; total?: number; summary?: boolean; live?: boolean; emptyText?: string }): RenderElement {
   const { Box, Text } = els
   const shown = issues.slice(0, Math.max(0, limit))
   if (shown.length === 0) return <Text dimColor>{emptyText}</Text>
@@ -671,7 +671,7 @@ export function IssuesList({ els, issues, limit, total = issues.length, summary 
       {shown.map((issue, i) => (
         <Box flexDirection="column">
           <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
-            <Text color={issueColor(issue)} weight="semibold" wrap={summary ? 'truncate-end' : 'wrap'}>{issueTitle(issue, i)}</Text>
+            <Text color={issueColor(issue)} weight="semibold" wrap={summary ? 'truncate-end' : 'wrap'}>{issueTitle(issue, i, live)}</Text>
             {!summary && issue.steps.length > 0 ? <Text dimColor>{stepsText(issue.steps)}</Text> : null}
           </Box>
           {!summary ? <Box key={`issue-body:${i}`} flexDirection="column" paddingLeft={2}>

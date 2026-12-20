@@ -20,6 +20,7 @@ import manifest from '../../package.json' with { type: 'json' }
 const loadedAt = Date.now()
 
 type Actions = {
+  currentSession(): string
   confirm(title: string, message: string, signal: AbortSignal): Promise<boolean>
   notify(text: string, duration?: number): void
   progress?(text: string): void
@@ -60,7 +61,14 @@ export class TerminalController {
     }
   }
 
-  private async update(check: boolean, signal: AbortSignal): Promise<CommandResult> {
+  // Planning is asynchronous. A delayed plan must never open in, or be
+  // approved by, the conversation a user navigated to in the meantime.
+  private async confirm(sessionID: string, title: string, message: string, signal: AbortSignal) {
+    const current = () => !signal.aborted && this.actions.currentSession() === sessionID
+    return current() && await this.actions.confirm(title, message, signal) && current()
+  }
+
+  private async update(sessionID: string, check: boolean, signal: AbortSignal): Promise<CommandResult> {
     const status = await this.updater.check(signal)
     signal.throwIfAborted()
     const expected = status.installedVersion ?? status.plan?.currentVersion
@@ -74,7 +82,7 @@ export class TerminalController {
       'Close this terminal’s dashboards, fast-forward the shared checkout and rebuild with locked dependencies.',
       'Restart the terminal and Desktop after updating.',
     ].join('\n')
-    if (!await this.actions.confirm('Update TrajViz Obs?', detail, signal)) return usageOutcome({ text: CANCELLED }, 'cancelled')
+    if (!await this.confirm(sessionID, 'Update TrajViz Obs?', detail, signal)) return usageOutcome({ text: CANCELLED }, 'cancelled')
     const result = await this.updater.apply(plan.token, { signal, progress: this.actions.notify,
       beforeApply: async () => { await this.backend.stop('dashboard'); await this.backend.stop('converge') } })
     return { text: result.text }
@@ -102,7 +110,7 @@ export class TerminalController {
     const signal = AbortSignal.any([controller.signal, this.lifetime])
     const runID = randomUUID(), started = performance.now()
     const execute = async (): Promise<CommandResult> => {
-      if (sub === 'update') return this.update(flags.check === true, signal)
+      if (sub === 'update') return this.update(sessionID, flags.check === true, signal)
       if (sub === 'watch' || sub === 'statusline') {
         const value = this.actions.preference(sub, positional.length ? positional[0] === 'on' : !this.actions.preference(sub))
         return { text: sub === 'watch' ? watchLabel(value) : statusLineLabel(value) }
@@ -119,7 +127,7 @@ export class TerminalController {
       const result = await command()
       if (!result.confirmation) return result
       const { title, message, id } = result.confirmation
-      if (!await this.actions.confirm(title, message, signal)) return usageOutcome({ text: CANCELLED }, 'cancelled')
+      if (!await this.confirm(sessionID, title, message, signal)) return usageOutcome({ text: CANCELLED }, 'cancelled')
       return command(id)
     }
     let outcome: UsageOutcome = 'error'

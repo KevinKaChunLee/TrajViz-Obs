@@ -261,10 +261,12 @@ export function setup(context: Plugin.Context): () => void {
 
   // A native dialog.confirm() can remain pending after a command or its plugin
   // has been cancelled. Own the dialog so only this prompt closes on abort.
-  function confirmAction(action: 'update' | 'model' | 'fix', question: { title: string; message: string }, signal: AbortSignal, restore: () => void): Promise<boolean> {
+  function confirmAction(base: string, action: 'update' | 'model' | 'fix', question: { title: string; message: string }, signal: AbortSignal, restore: () => void): Promise<boolean> {
+    // The user may have dismissed the loading dialog and navigated away
+    // while the original session's plan was being prepared.
+    const current = () => (active() ?? 'home') === base
     return new Promise(resolve => {
-      if (signal.aborted) { resolve(false); return }
-      const session = active()
+      if (signal.aborted || !current()) { resolve(false); return }
       let visible = false, settled = false, scroll: ScrollBoxRenderable | undefined
       const finish = (accepted: boolean, close: boolean, reason?: 'reconnect') => {
         if (settled) return
@@ -275,7 +277,7 @@ export function setup(context: Plugin.Context): () => void {
         if (close && owned) context.ui.dialog.clear()
         // Native dismissals also call onClose. Report a decline exactly once,
         // without echoing a command abort, reload or superseded confirmation.
-        if (owned && !accepted && !disposed && !signal.aborted && active() === session) {
+        if (owned && !accepted && !disposed && !signal.aborted && current()) {
           const message = {
             fix: 'Cancelled. No fix was applied.',
             model: 'Cancelled. No model call was made.',
@@ -287,7 +289,7 @@ export function setup(context: Plugin.Context): () => void {
       const abort = () => finish(false, true)
       const accept = () => {
         if (!visible || settled || confirmation() !== controls) return
-        if (active() !== session) return finish(false, true)
+        if (!current()) return finish(false, true)
         finish(true, false)
         restore()
       }
@@ -301,6 +303,7 @@ export function setup(context: Plugin.Context): () => void {
       try {
         visible = true; setConfirmation(controls)
         const Confirmation = () => {
+          createEffect(() => { if (!current()) controls.cancel() })
           const terminal = useTerminalDimensions()
           const fix = action === 'fix'
           const [width, setWidth] = createSignal(24)
@@ -474,7 +477,7 @@ export function setup(context: Plugin.Context): () => void {
           check: parsed.flags.check === true, location: directory, signal: controller.signal,
           current: () => !disposed && context.client === client,
           progress: text => { if (!disposed && context.client === client) update(draft => { draft.jobs[runID]!.text = displayResult(text) }) },
-          confirm: (question, signal) => confirmAction('update', question, signal, () => { if (!disposed && context.client === client) showResult(runID) }),
+          confirm: (question, signal) => confirmAction(base, 'update', question, signal, () => { if (!disposed && context.client === client) showResult(runID) }),
         })
         if (!disposed) update(draft => { draft.jobs[runID]!.text = displayResult(result.text); draft.jobs[runID]!.pending = false })
         return
@@ -539,7 +542,7 @@ export function setup(context: Plugin.Context): () => void {
       if (review) {
         const current = () => !disposed && client === context.client && active() === base && jobs.has(runID)
         if (!current()) throw new Error('The active session changed. Preview the fix again.')
-        const accepted = await confirmAction('fix', review.question, controller.signal, () => {
+        const accepted = await confirmAction(base, 'fix', review.question, controller.signal, () => {
           if (current()) showResult(runID)
         })
         check()
@@ -559,11 +562,11 @@ export function setup(context: Plugin.Context): () => void {
         try {
           check()
           update(draft => { draft.jobs[runID]!.text = displayResult(result.text) })
-          const accepted = await confirmAction('model', result.confirmation, controller.signal, () => {
+          const accepted = await confirmAction(base, 'model', result.confirmation, controller.signal, () => {
             if (!disposed && context.client === client && presentation === 'dialog') showResult(runID)
           })
           check()
-          confirmed = accepted
+          confirmed = accepted && (active() ?? 'home') === base
         } finally {
           // Abort/dispose already cancel remotely. A decline or reconnect
           // discards the plan on the original server without blocking the UI.
@@ -831,7 +834,7 @@ export function setup(context: Plugin.Context): () => void {
           const controller = new AbortController()
           aborts.add(controller)
           try {
-            if (!await confirmAction('model', ASK_ISSUE, controller.signal, () => context.ui.dialog.clear())) return
+            if (!await confirmAction(base, 'model', ASK_ISSUE, controller.signal, () => context.ui.dialog.clear())) return
           } finally { aborts.delete(controller) }
           if (disposed || active() !== base || client !== context.client || id() !== target) return
         }

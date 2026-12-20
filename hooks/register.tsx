@@ -1,4 +1,5 @@
 import type { Register } from 'claude-code'
+import { isCurrentSnapshot } from './lib/actions'
 import { obsCompletions, parseArgs } from './lib/args'
 import { safeRenderText } from './lib/format'
 import { resetServers, stopAll } from './lib/servers'
@@ -157,7 +158,10 @@ export const register: Register = (on, options) => {
     if (id === null) return next(e)
     const snap = await readSnapshotMember($, id)
     if (snap === null || isEmpty(snap)) return next(e)
-    return safeRenderText(renderCard($, e, snap, { options, showButtons: showsButtons(e), columns: cardColumns(e), usage: snap.engine_usage ?? null, colorless: colorless && e.surface === 'terminal' }))
+    const marker = e.props.text.split('\n', 2)[1]
+    let savedLabel = marker?.startsWith('Saved session · ') ? marker : undefined
+    if (!savedLabel && !await isCurrentSnapshot($, snap)) savedLabel = 'Saved session · one-time view'
+    return safeRenderText(renderCard($, e, snap, { options, savedLabel, showButtons: showsButtons(e), columns: cardColumns(e), usage: snap.engine_usage ?? null, colorless: colorless && e.surface === 'terminal' }))
   })
 
   // The live pane (`$.ui.open({ id: 'obs' })`): the latest snapshot on the

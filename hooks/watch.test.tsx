@@ -72,6 +72,20 @@ test('the live summary uses current usage, recorded cost and a safe issue catego
   for (const width of [0, 8, 16, 22, 42, 56, 80]) expect(liveStatus(snap, width).text.length).toBeLessThanOrEqual(width)
 })
 
+test('a long turn stays red when its failure moves into timeline history, until the next prompt', () => {
+  const first = { ...SNAPSHOT.timeline[0]!, step: 1, turn: 1, errors: 1 }
+  const successes = Array.from({ length: 60 }, (_, i) => ({ ...first, step: i + 2, errors: 0 }))
+  const session = { ...SNAPSHOT, tools: { ...SNAPSHOT.tools, failed: 1 } }
+  const initial = liveStatus({ ...session, timeline: [first, ...successes.slice(0, 59)] })
+  const long = { ...session, timeline: successes, timeline_history: { steps: [first], omitted_errors: 0 } }
+  expect(initial.tone).toBe('error')
+  expect(liveStatus(long)).toEqual(initial)
+  const prompt = { ...first, role: 'user', step: 62, turn: 2, errors: 0 }
+  const next = liveStatus({ ...long, timeline: [...successes.slice(1), prompt] })
+  expect(next.tone).toBe('normal')
+  expect(next.text).toContain('1 failed')
+})
+
 type Host = {
   clock: MockClock
   ran: string[][]

@@ -1,6 +1,6 @@
 import type { CommandPresentation, CommandRunResult, EngineInterface, PluginOptions } from 'claude-code'
 import { dispatch } from '../commands/index'
-import { parseArgs, quoteOption } from './args'
+import { parseArgs, sessionOptions } from './args'
 import { withActionProgress } from './progress'
 import { publicationGeneration } from './publication'
 import { derivedTranscriptPath } from './session'
@@ -37,21 +37,24 @@ async function runAction($: EngineInterface, args: string, ctx: ActionContext): 
   return result
 }
 
-/**
- * A card or pane action applies to the displayed trajectory. The active
- * session keeps a plain command so its live engine context window is used;
- * another session, including a card retained across /clear, names its path.
- */
-export async function runSnapshotCommand($: EngineInterface, snap: { transcript: { path: string; capture_session_id?: string } }, command: string, ctx: ActionContext): Promise<CommandRunResult> {
+type SnapshotSource = { transcript: { path: string; capture_session_id?: string } }
+
+/** A card retained across /clear can no longer offer actions for the live session. */
+export async function isCurrentSnapshot($: EngineInterface, snap: SnapshotSource): Promise<boolean> {
+  if (snap.transcript.capture_session_id !== undefined) return false
   const session = await readSession($)
   const current = session.transcriptPath ?? await derivedTranscriptPath($, await $.session.cwd(), await $.session.id())
-  const isCurrent = snap.transcript.capture_session_id === undefined && snap.transcript.path === current
-  const args = isCurrent ? command : `${command} ${quoteOption('session', snap.transcript.path)}${snap.transcript.capture_session_id === undefined ? '' : ` ${quoteOption('session-id', snap.transcript.capture_session_id)}`}`
+  return snap.transcript.path === current
+}
+
+/** Recheck on press. The active session uses the live engine context window. */
+export async function runSnapshotCommand($: EngineInterface, snap: SnapshotSource, command: string, ctx: ActionContext): Promise<CommandRunResult> {
+  const args = await isCurrentSnapshot($, snap) ? command : `${command} ${sessionOptions(snap.transcript.path, snap.transcript.capture_session_id)}`
   return runAction($, args, ctx)
 }
 
 /** A pane awaiting its first snapshot still applies actions to its selected session. */
 export async function runSelectedCommand($: EngineInterface, command: string, ctx: ActionContext): Promise<CommandRunResult> {
   const selected = await readSavedPane($)
-  return runAction($, selected ? `${command} ${quoteOption('session', selected.path)}${selected.captureSessionId === undefined ? '' : ` ${quoteOption('session-id', selected.captureSessionId)}`}` : command, ctx)
+  return runAction($, selected ? `${command} ${sessionOptions(selected.path, selected.captureSessionId)}` : command, ctx)
 }

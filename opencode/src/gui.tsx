@@ -184,7 +184,7 @@ export function setup(ctx: GuiContext): () => void {
     if (session) return origin(session)
     const server = ctx.servers.list().map(id => ctx.servers.get(id)).find(server => server?.builtin)
     if (!server) throw new Error('Open a project or connect a server first.')
-    return { key: `${server.id}\nhome`, id: 'home', client: () => server.client, connected: () => server.connected, location: () => undefined, server: server.name }
+    return { key: `${server.id}\nhome`, id: 'home', client: () => server.client, connected: () => server.connected, current: () => !active(), location: () => undefined, server: server.name }
   }
   const openPane = (session?: SessionRef, feature: 'pane' | 'overview' = 'pane') => {
     const target = session ?? active()

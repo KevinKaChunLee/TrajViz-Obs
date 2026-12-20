@@ -17,6 +17,7 @@ const NOW = 1_761_150_000_000
 
 /** A second snapshot, told from the fixture by its step count. */
 const SECOND = { ...SNAPSHOT, counts: { ...SNAPSHOT.counts, assistant_steps: 350 } }
+const FIXABLE = { ...SNAPSHOT, issues: [{ ...SNAPSHOT.issues[0]!, title: 'Shell reads', issue_id: 3, auto_fix_id: 3 }] }
 
 type RunAnswer = { exitCode: number; stdout: string }
 const json = (doc: unknown): RunAnswer => ({ exitCode: 0, stdout: `${JSON.stringify(doc)}\n` })
@@ -234,7 +235,7 @@ test('native card actions execute JSON and pane handlers without command re-entr
 })
 
 test('every action on an old card keeps its transcript after the native session changes', async ($, on) => {
-  const { runs } = host(on, [SNAPSHOT])
+  const { runs } = host(on, [FIXABLE])
   on('classic.SessionStart', () => ({}))
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const first = await obs($)
@@ -242,12 +243,48 @@ test('every action on an old card keeps its transcript after the native session 
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount(row(first, surface, { columns: 120, rows: 40, isFullscreen: true }))
+    expect(await ui.find({ type: 'Text', text: /#3 Shell reads/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /\[auto-fix\]/ })).toBeUndefined()
     for (const key of BUTTON_KEYS) await ui.press({ key })
     await ui.unmount()
   }
   expect(runs.map(args => parseArgs(args))).toEqual([...BUTTON_KEYS, ...BUTTON_KEYS].map(sub => ({
     sub, positional: [], flags: { session: DERIVED }, passthrough: [],
   })))
+})
+
+test('compact cards offer automatic fixes only for live findings and keep the exact evidence selector', async ($, on) => {
+  const path = '/outside/my "quoted" run\\draft.jsonl'
+  const capture = '-run "two"'
+  const saved = { ...FIXABLE, transcript: { ...FIXABLE.transcript, path, session_id: 'saved' } }
+  const multi = { ...FIXABLE, transcript: { ...FIXABLE.transcript, path, capture_session_id: capture } }
+  host(on, [FIXABLE, saved, multi])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const viewport = { columns: 72, rows: 32 }
+  const live = await $.ui.mount(row(await obs($), 'terminal', viewport))
+  expect(await live.find({ type: 'Text', text: /#3 \[auto-fix\] Shell reads/ })).toBeDefined()
+  expect(await live.find({ type: 'Text', text: /Run \/obs issues for evidence/ })).toBeDefined()
+  await live.unmount()
+  for (const id of [undefined, capture]) {
+    const text = await obs($, 'overview --session saved' + (id ? ' --session-id="-run \\"two\\""' : ''))
+    const ui = await $.ui.mount(row(text, 'terminal', viewport))
+    expect(await ui.find({ type: 'Text', text: /#3 Shell reads/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /\[auto-fix\]/ })).toBeUndefined()
+    const hint = await ui.find({ type: 'Text', text: /\/obs issues/ })
+    expect(parseArgs(hint!.text.split('/obs ')[1]!)).toEqual({
+      sub: 'issues', positional: [], flags: { session: path, ...(id ? { 'session-id': id } : {}) }, passthrough: [],
+    })
+    await ui.unmount()
+  }
+})
+
+test('a selector with line breaks is never offered as a copyable evidence command', async ($, on) => {
+  host(on, [{ ...FIXABLE, transcript: { ...FIXABLE.transcript, path: '/outside/run\nname.jsonl' } }])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount(row(await obs($, 'overview --session saved'), 'terminal', { columns: 72, rows: 32 }))
+  expect(await ui.find({ type: 'Text', text: /\/obs issues/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /#3 Shell reads/ })).toBeDefined()
+  await ui.unmount()
 })
 
 test('saved-card actions quote its path and never follow a newer selected snapshot', async ($, on) => {

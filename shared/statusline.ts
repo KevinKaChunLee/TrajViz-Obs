@@ -1,4 +1,4 @@
-import type { Snapshot } from '../types'
+import type { Snapshot, TimelineRow } from '../types'
 import { fmtCompact, fmtPct, statusIcon, UNKNOWN } from '../hooks/lib/display'
 
 // Never put excerpts, paths, or arbitrary issue titles in a persistent status line.
@@ -34,8 +34,12 @@ export function liveStatus(snap: Snapshot, width = 80): LiveStatus {
   // Count failures across the whole session, but don't leave a recovered run
   // red forever. Older snapshots have no turn boundaries.
   const turn = snap.timeline.at(-1)?.turn
-  const currentFailure = turn == null ? (failed ?? 0) > 0 : snap.timeline.some(row =>
-    row.turn === turn && ((row.errors ?? 0) > 0 || row.category.includes('error')))
+  // A single turn can outgrow the recent timeline. Its older failures are
+  // retained separately so the error filter and the status line agree.
+  const failedThisTurn = (row: TimelineRow) =>
+    row.turn === turn && ((row.errors ?? 0) > 0 || row.category.includes('error'))
+  const currentFailure = turn == null ? (failed ?? 0) > 0
+    : snap.timeline.some(failedThisTurn) || snap.timeline_history?.steps.some(failedThisTurn)
   const high = context != null && context > 80
   const tone = currentFailure ? 'error' : high ? 'warning' : 'normal'
   const top = issues[0]

@@ -90,7 +90,8 @@ def export_issues(args: argparse.Namespace) -> dict:
     if observation:
         lines.append(summary(observation))
     index = []
-    applied = applied_category(run)
+    live = args.kind == "current" and args.session_id is None
+    applied = applied_category(run) if live else None
     # Use only the predefined title and step numbers, never diagnostic excerpts.
     for issue in report["issues"]:
         steps = issue["related_steps"]
@@ -98,7 +99,7 @@ def export_issues(args: argparse.Namespace) -> dict:
         location = f" · step {first}" if first is not None else ""
         if location and len(steps) > 1:
             location += f" +{len(steps) - 1}"
-        eligible = issue["has_predefined_instruction"] and not report["truncated"] and issue["category"] != applied
+        eligible = live and issue["has_predefined_instruction"] and not report["truncated"] and issue["category"] != applied
         marker = " [auto-fix]" if eligible else ""
         lines.append(f"#{issue['id']} {issue['title']}{location}{marker}")
         index.append({"id": issue["id"], "category": issue["category"], "auto_fix": eligible, "step": first})

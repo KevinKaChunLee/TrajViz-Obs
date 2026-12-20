@@ -433,6 +433,6 @@ def test_issue_actions_follow_export_order_and_require_exact_match(fixture_run, 
     other = replace(issue, steps=(8,))
     monkeypatch.setattr(issue_guidance, "prepare_overview_issues", lambda _: [other, issue])
     rows = [asdict(issue), asdict(replace(issue, steps=(3,)))]
-    matched, missing = issue_guidance.issue_actions(fixture_run, rows)
+    matched, missing = issue_guidance.issue_actions(fixture_run, rows, live=True)
     assert matched["issue_id"] == matched["auto_fix_id"] == 2 and matched["suggestion"]
     assert missing["issue_id"] is missing["auto_fix_id"] is None

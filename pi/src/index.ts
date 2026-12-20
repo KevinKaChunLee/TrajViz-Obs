@@ -182,12 +182,13 @@ export class Controller {
       }
     }
   }
+  private cancelRefresh(): void {
+    clearTimeout(this.refreshTimer); this.refreshTimer = undefined
+    this.refreshAbort?.abort()
+  }
   private setWatch(value?: boolean): boolean {
     if (value !== undefined) this.state.watch = value
-    if (!this.state.watch) {
-      clearTimeout(this.refreshTimer); this.refreshTimer = undefined
-      this.refreshAbort?.abort()
-    }
+    if (!this.state.watch) this.cancelRefresh()
     this.draw()
     return this.state.watch
   }
@@ -211,14 +212,12 @@ export class Controller {
     if (parsed.sub === 'pane' && ctx.mode !== 'tui') return rejected('The obs pane requires interactive Pi. Use /obs or /obs dashboard instead.')
     if (parsed.sub === 'cancel' && !parsed.positional.length && !Object.keys(parsed.flags).length) {
       const running = Boolean(this.active || this.refreshAbort || this.refreshTimer)
-      clearTimeout(this.refreshTimer); this.refreshTimer = undefined
-      this.active?.abort(); this.refreshAbort?.abort()
+      this.active?.abort(); this.cancelRefresh()
       return { text: running ? 'Obs command cancelled.' : 'No obs command is running.' }
     }
     if (this.active) return rejected('An obs command is running. Press Escape in its progress panel or use /obs cancel.')
     const session = ctx.sessionManager.getSessionId()
-    clearTimeout(this.refreshTimer); this.refreshTimer = undefined
-    this.refreshAbort?.abort()
+    this.cancelRefresh()
     const active = new AbortController(); this.active = active
     this.state.busy = true; this.state.setup = undefined; this.state.error = undefined; this.draw()
     const progress = (text: string) => {
@@ -258,6 +257,10 @@ export class Controller {
         if (result.url) this.dashboardUrls.set(key, { url: result.url, sessionID: result.dashboardSessionID })
       }
       if (result.snapshot) {
+        // Watch events can start another live refresh while a saved capture loads.
+        // Retire work from the previous selection before publishing the new one.
+        if (selected || this.selection) this.cancelRefresh()
+        this.state.error = undefined
         this.selection = selected; this.state.watchPaused = Boolean(selected); this.state.snapshot = result.snapshot
         if (result.pane) { this.hideWidget(); this.state.tab = 0 }
         else this.widget = true
@@ -610,9 +613,9 @@ export class Controller {
   close(): Promise<void> {
     this.reloadAbort?.abort()
     if (this.closing) return this.closing
-    this.closed = true; this.last = undefined; clearTimeout(this.refreshTimer)
+    this.closed = true; this.last = undefined; this.cancelRefresh()
     this.noticeAbort?.abort(); this.pendingNotice = undefined
-    this.active?.abort(); this.refreshAbort?.abort(); this.dismissPane(); this.closeProgress?.()
+    this.active?.abort(); this.dismissPane(); this.closeProgress?.()
     this.progressToken = undefined; this.closeProgress = undefined; this.progressRender = undefined
     if (this.ctx.mode === 'tui') { this.ctx.ui.setWidget('trajviz-obs', undefined); this.ctx.ui.setStatus('trajviz-obs', undefined) }
     this.closing = (async () => { await this.noticeTask; await this.promptCapture.close(); await this.usage.flush(); await this.backend.close() })()

@@ -249,7 +249,7 @@ def _json_page(rows: list[dict], limit: int, offset: int) -> list[dict]:
 
 
 def view_payload(run: Trajectory, view_id: str, options: dict, *, limit: int, offset: int, out_dir: Path,
-                 inline_json: bool, json_rows: bool = False) -> dict:
+                 inline_json: bool, json_rows: bool = False, live: bool = False) -> dict:
     """One view (*options* already coerced): written whole to ``out_dir/<id>.json``, a page of it inline (at most
     :data:`INLINE_STDOUT_BYTES` on stdout)."""
     _options_help(view_id)
@@ -289,7 +289,7 @@ def view_payload(run: Trajectory, view_id: str, options: dict, *, limit: int, of
             key = "table"
             if view_id == "issues":
                 # Resolve before paging. Keep saved TrajViz schemas and JSON output untouched.
-                actions = issue_actions(run, rows)
+                actions = issue_actions(run, rows, live=live)
                 rows = [{"Issue": ("#" + str(action["issue_id"]) if action["issue_id"] else "—")
                          + (" [auto-fix]" if action["auto_fix_id"] else ""), **row}
                         for row, action in zip(rows, actions, strict=True)]
@@ -487,7 +487,7 @@ def _view(args: argparse.Namespace) -> dict:
                 raise BridgeError("request_capture_scope", "View output must be outside the private capture root.")
     return view_payload(run, args.view_id, coerce_options(args.view_id, raw, run), limit=args.limit,
                         offset=args.offset, out_dir=_artifacts(args) / "views", inline_json=args.json,
-                        json_rows=args.json_rows)
+                        json_rows=args.json_rows, live=args.kind == "current" and args.session_id is None)
 
 
 @register("json")

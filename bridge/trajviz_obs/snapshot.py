@@ -427,7 +427,7 @@ def _display_previews(value: Any, path: tuple[str | int, ...], clipped: list[str
 
 def build_snapshot(run: Trajectory, *, transcript_path: str, facts: TranscriptFacts,
                    agents_meta: dict[str, AgentMeta], artifacts: Path | None, max_points: int = 400,
-                   duration_ms: int = 0) -> dict:
+                   duration_ms: int = 0, live: bool = False) -> dict:
     """The snapshot document for *run* (see the contract in the bridge plan, Task 5).
 
     *duration_ms* is the time already spent (loading); the document's ``duration_ms`` adds this call's own.
@@ -493,7 +493,7 @@ def build_snapshot(run: Trajectory, *, transcript_path: str, facts: TranscriptFa
         "issues": [{**action, "kind": i.get("kind"), "title": i.get("title"), "detail": i.get("detail"), "why": i.get("why"),
                     "steps": list(i.get("steps") or [])[:ROW_STEPS], "evidence": _evidence(
                         run, i.get("steps") or [], kind=i.get("kind", ""), title=i.get("title", ""))}
-                   for i, action in zip(top_issues, issue_actions(run, top_issues), strict=True)],
+                   for i, action in zip(top_issues, issue_actions(run, top_issues, live=live), strict=True)],
         "bottlenecks": [{"step": b.get("step_idx"), "duration_s": b.get("duration"), "cause": b.get("cause"),
                          "title": b.get("title"), "detail": b.get("detail")}
                         for b in views["bottlenecks"][:TOP_BOTTLENECKS]],
@@ -608,10 +608,11 @@ def _snapshot(args: argparse.Namespace) -> dict:
         metadata = run.raw.get("metadata", {})
         facts = TranscriptFacts(metadata.get("title") or None, [p[:200] for p in prompts[:20]], len(users), 0)
         meta = {}
+    selection = getattr(args, "session_id", None)
     snap = build_snapshot(run, transcript_path=args.transcript, facts=facts, agents_meta=meta,
+                         live=args.kind == "current" and selection is None,
                          artifacts=args.artifacts, max_points=args.max_points,
                          duration_ms=int((time.monotonic() - started) * 1000))
-    selection = getattr(args, "session_id", None)
     if selection:
         snap["transcript"]["capture_session_id"] = selection
     return snap

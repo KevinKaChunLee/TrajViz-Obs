@@ -4,7 +4,7 @@ import type { EngineInterface, PluginOptions, RenderElement } from 'claude-code'
 import type { Snapshot } from '../../types'
 import { timelineEntries, timelineNote } from '../../shared/timeline'
 import { dispatch } from '../commands/index'
-import { parseArgs, quoteOption } from '../lib/args'
+import { parseArgs, sessionOptions } from '../lib/args'
 import { autoFixId, CANCELLED, issueNumber } from '../lib/display'
 import { clip, displayText, fmtInt, fmtSecs, stepsText } from '../lib/format'
 import { publicationGeneration } from '../lib/publication'
@@ -102,8 +102,7 @@ async function inspect($: EngineInterface, props: Props, index: number, detail: 
   const issue = snap.issues[index]
   const generation = publicationGeneration()
   const entry = { ...currentSelection(props), source: source(snap), issue: index, detail }
-  const target = pinned ? ' ' + quoteOption('session', snap.transcript.path) + (snap.transcript.capture_session_id === undefined
-    ? '' : ' ' + quoteOption('session-id', snap.transcript.capture_session_id)) : ''
+  const target = pinned ? ' ' + sessionOptions(snap.transcript.path, snap.transcript.capture_session_id) : ''
   let args: string | undefined
   if (detail.step !== undefined) {
     if (!Number.isSafeInteger(detail.step) || detail.step < 0) return

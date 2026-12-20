@@ -66,6 +66,7 @@ function confirm(api: TuiPluginApi, title: string, message: string, signal: Abor
     }
     if (signal.aborted) return resolve(false)
     const Review = () => {
+      createEffect(() => { if (currentSession(api) !== owner) cancel() })
       const size = useTerminalDimensions()
       const color = palette(api)
       const text = safeText(message)
@@ -138,6 +139,7 @@ const plugin: TuiPluginModule = {
     function controller() {
       const directory = api.state.path.directory || process.cwd()
       if (!host) host = new TerminalController(new Backend(terminalHost(api, directory), settings), {
+        currentSession: () => currentSession(api),
         confirm: (title, message, signal) => confirm(api, title, message, signal), notify, preference,
         progress: text => modelProgress?.(text),
         closePane: () => setPane(undefined),
@@ -152,7 +154,8 @@ const plugin: TuiPluginModule = {
       const capture = typeof flags['session-id'] === 'string' ? ' ' + quoteOption('session-id', flags['session-id']) : ''
       return ' ' + quoteOption('session', result.path ?? flags.session) + capture
     }
-    type Origin = { pinID?: string; back?(): void; page?: PageRequest; pages?: ViewPages; cursor?: IssueCursor; errorsOnly?: boolean }
+    type Position = { cursor?: IssueCursor; errorsOnly?: boolean }
+    type Origin = Position & { pinID?: string; back?(): void; page?: PageRequest; pages?: ViewPages }
     const results = new Map<string, { result: CommandResult; args: string; pages?: ViewPages; page?: PageRequest }>()
     function show(result: CommandResult, args: string, initialTab = 0, expanded = false, origin?: Origin, reopen = false, cachedPage?: DisplayResult) {
       const [tab, setTab] = createSignal(initialTab)
@@ -183,9 +186,10 @@ const plugin: TuiPluginModule = {
       if (!reopen && settings.openBrowser) open()
       const Result = () => {
         const size = useTerminalDimensions()
+        const position = () => ({ cursor: nav.selection(), errorsOnly: nav.errorsOnly() })
         const back = () => {
-          const cursor = nav.selection(), errorsOnly = nav.errorsOnly()
-          return () => show(result, args, tab(), full(), { cursor, errorsOnly, pinID: origin?.pinID }, true)
+          const saved = { ...position(), pinID: origin?.pinID }
+          return () => show(result, args, tab(), full(), saved, true)
         }
         const nav = issueNavigation({
           snapshot: () => facts, tab, selectTab: select, initial: origin?.cursor,
@@ -279,7 +283,7 @@ const plugin: TuiPluginModule = {
             if (host?.busy) return
             if (key === 'r' && result.sessionID && !result.path) host?.backend.invalidate(result.sessionID)
             const next = (key === 'r' ? 'overview' : 'dashboard') + target
-            void run(next, { visible: () => visible, tab, full }, { pinID: origin?.pinID }).catch(error => notify(errorMessage(error)))
+            void run(next, { visible: () => visible, tab, full, position }, { pinID: origin?.pinID }).catch(error => notify(errorMessage(error)))
           } else return
           event.preventDefault()
         })
@@ -315,7 +319,7 @@ const plugin: TuiPluginModule = {
     }
     let progress: ReturnType<typeof setInterval> | undefined
     const refreshing = new Map<string, { owner: string; controller: AbortController }>()
-    async function run(args: string, parent?: { visible(): boolean; tab(): number; full(): boolean }, origin?: Origin) {
+    async function run(args: string, parent?: { visible(): boolean; tab(): number; full(): boolean; position?(): Position }, origin?: Origin) {
       const id = currentSession(api)
       if (args.trim() === 'last') {
         const cached = results.get(id)
@@ -381,6 +385,9 @@ const plugin: TuiPluginModule = {
           if (results.get(id)?.result === result) notify('Result ready. Reopen with /obs last.')
           return
         }
+        // Keep navigation responsive while a refresh is running. Restore the
+        // position from the moment the new snapshot replaces the old one.
+        if (result.snapshot && parent?.position) origin = { ...origin, ...parent.position() }
         show(result, args, parent?.tab(), parent?.full(), origin)
       } finally {
         if (timer) {
