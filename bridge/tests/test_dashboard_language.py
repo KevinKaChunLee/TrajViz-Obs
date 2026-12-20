@@ -67,13 +67,17 @@ def test_localize_only_authored_kpi_verdicts():
 
 
 @pytest.mark.parametrize("detail, expected", [
+    ("Recorded outcomes 502/503 · 5 failed", "已记录 502/503 次调用结果，其中 5 次失败"),
+    ("Recorded outcomes 0/1", "已记录 0/1 次调用结果"),
+    ("Token totals recorded for 2/3 steps; Cache reads recorded for 1/3 steps",
+     "2/3 个步骤记录了 Token 总数，1/3 个步骤记录了缓存读取量"),
     (("12.5 gen tok/s — moderate throughput; tool wait excluded from denominator. "
       "Based on 9/23 assistant steps with measured output and generation time."),
      "每秒生成 12.5 个 Token，吞吐量中等，已扣除工具等待时间，23 个助手步骤中有 9 个记录了输出量和生成时间"),
     ("Throughput unavailable. 0/23 assistant steps with measured output and generation time.",
      "吞吐量不可用，23 个助手步骤中有 0 个记录了输出量和生成时间"),
 ])
-def test_localize_throughput_coverage(detail, expected):
+def test_localize_kpi_coverage(detail, expected):
     translated = localize_kpis(f"<div title='{detail}' data-status='good'><p>{detail}</p></div>")
     assert f"data-tv-i18n-en='{detail}'" in translated
     assert translated.count(expected) == 2

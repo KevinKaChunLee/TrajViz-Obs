@@ -1,7 +1,7 @@
 """``resolve`` and ``sessions``: find a session transcript and list this project's sessions.
 
-Native listing reads at most the first 50 lines for a transcript's start time
-and counts newlines. Capture listing uses TrajViz's bounded saved-OTLP reader.
+Native listing samples bounded head and tail records for timestamps and titles.
+Only small files are counted in full. Capture listing uses TrajViz's bounded saved-OTLP reader.
 """
 
 from __future__ import annotations
@@ -26,7 +26,9 @@ MAX_LIMIT = 500
 #: Most bytes the listed sessions take in the stdout JSON; later rows are left out and counted in ``cut``.
 LIST_BYTES = 200 * 1024
 
-_CHUNK = 1 << 20
+_SAMPLE = 128 * 1024
+_COUNT_LIMIT = 1 << 20
+_TITLE_LENGTH = 80
 
 
 @dataclass(frozen=True)
@@ -49,39 +51,88 @@ def _transcripts(folder: Path) -> list[tuple[str, os.stat_result]]:
         entries = list(os.scandir(folder))
     except (FileNotFoundError, NotADirectoryError):
         return []
-    found = [(e.name[: -len(".jsonl")], e.stat()) for e in entries if e.name.endswith(".jsonl") and e.is_file()]
+    found = [(e.name[: -len(".jsonl")], e.stat()) for e in entries if e.name.endswith(".jsonl") and e.is_file(follow_symlinks=False)]
     return sorted(found, key=lambda item: (-item[1].st_mtime_ns, item[0]))
 
 
-def _timestamp(line: bytes) -> str | None:
+def _record(line: bytes) -> dict:
     try:
         record = json.loads(line)
-    except ValueError:
-        return None
-    value = record.get("timestamp") if isinstance(record, dict) else None
-    return value if isinstance(value, str) and value else None
+    except (ValueError, RecursionError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _excerpt(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    from agent_trajviz._redact import redact
+
+    # Redact before clipping. A partial secret can otherwise evade detection.
+    clean = "".join(ch if ch.isprintable() else " " for ch in value[:2048])
+    clean = " ".join(redact(clean)[0].split())
+    return clean if len(clean) <= _TITLE_LENGTH else clean[:_TITLE_LENGTH - 1] + "…"
+
+
+def _prompt(record: dict) -> str:
+    if record.get("type") != "user" or any(record.get(k) for k in ("isMeta", "isSidechain", "isCompactSummary")):
+        return ""
+    message = record.get("message")
+    if not isinstance(message, dict) or message.get("role", "user") != "user":
+        return ""
+    content = message.get("content")
+    if isinstance(content, list):
+        if any(isinstance(item, dict) and item.get("type") == "tool_result" for item in content):
+            return ""
+        content = next((item.get("text") for item in content if isinstance(item, dict)
+                        and item.get("type") == "text" and item.get("text")), None)
+    text = _excerpt(content)
+    return "" if text.startswith(("<", "[Request interrupted")) else text
 
 
 def _started(path: Path) -> str | None:
-    """The first ``timestamp`` in the first :data:`STARTED_LINES` lines, else None."""
+    """The first timestamp in the bounded transcript header."""
     with path.open("rb") as handle:
-        for _ in range(STARTED_LINES):
-            line = handle.readline()
-            if not line:
-                break
-            if found := _timestamp(line):
-                return found
-    return None
+        head = handle.read(_SAMPLE)
+    return _start_time(_header(head))
 
 
-def _records(path: Path) -> int:
-    """Lines in *path*, counting an unterminated last line (a record being written) as one."""
-    count, last = 0, b"\n"
+def _header(data: bytes) -> list[dict]:
+    return [_record(line) for line in data[:_SAMPLE].split(b"\n", STARTED_LINES)[:STARTED_LINES]]
+
+
+def _start_time(records: list[dict]) -> str | None:
+    return next((value for row in records if isinstance(value := row.get("timestamp"), str) and value), None)
+
+
+def _metadata(path: Path, size: int) -> dict:
+    """Prefer the latest explicit name over auto-generated names and user excerpts."""
     with path.open("rb") as handle:
-        while chunk := handle.read(_CHUNK):
-            count += chunk.count(b"\n")
-            last = chunk[-1:]
-    return count + (last != b"\n")
+        data = handle.read(size if size <= _COUNT_LIMIT else _SAMPLE)
+        if size > _COUNT_LIMIT:
+            handle.seek(size - _SAMPLE)
+            tail = handle.read(_SAMPLE)
+        else:
+            tail = data[-_SAMPLE:]
+    records = _header(data)
+    started = _start_time(records)
+    prompt = next((text for row in records if (text := _prompt(row))), "")
+    # A rename may be appended long after the first prompt.
+    if size > _SAMPLE or data.count(b"\n") >= STARTED_LINES:
+        records.extend(_record(line) for line in tail.split(b"\n")[-STARTED_LINES:] if b"title" in line)
+    title = generated = ""
+    for row in records:
+        if row.get("type") == "custom-title":
+            title = _excerpt(row.get("customTitle"))
+        elif row.get("type") == "ai-title":
+            generated = _excerpt(row.get("aiTitle"))
+    count = None
+    if size <= _COUNT_LIMIT:
+        count = data.count(b"\n") + int(bool(data) and not data.endswith(b"\n"))
+    meta = {"started": started, "records": count}
+    if label := title or generated or prompt:
+        meta["title"] = label
+    return meta
 
 
 def _resolved_file(path: Path) -> Resolved:
@@ -159,8 +210,12 @@ def list_sessions(*, cwd: str, config_dir: Path, limit: int) -> list[dict[str, A
     rows = []
     for sid, st in _transcripts(project)[:limit]:
         path = project / f"{sid}.jsonl"
+        try:
+            meta = _metadata(path, st.st_size)
+        except OSError:  # The transcript may disappear between scandir and open.
+            continue
         rows.append({"id": sid, "path": str(path), "mtime_ms": st.st_mtime_ns // 1_000_000, "size": st.st_size,
-                     "records": _records(path), "started": _started(path)})
+                     **meta})
     return rows
 
 
@@ -261,5 +316,6 @@ def _capture_sessions(args: argparse.Namespace) -> dict:
              *(str(row["id"]) for row in shown)]
     if cut:
         lines.append(f"… {cut} more")
-    lines.append("Select one with --session <capture-path> --session-id <id>.")
+    if shown:
+        lines.append("Next: /obs pane --session <capture-path> --session-id <id>")
     return {"path": args.transcript, "sessions": shown, "cut": cut, "text": "\n".join(lines)}

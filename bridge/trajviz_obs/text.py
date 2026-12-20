@@ -53,15 +53,26 @@ def _duration(seconds: Any) -> str:
 
 def _health(snap: dict) -> str:
     pairs = []
+    verdicts = {"good": "✓ Good", "ok": "✓ Good", "warn": "! Warning", "bad": "× Needs attention"}
     for row in snap.get("health") or []:
         metric, label = row.get("metric"), row.get("label")
         if metric in ("Cache Efficiency", "Tool Success"):
             metric = metric.capitalize()
         if label is None or str(label).strip().lower() in {"", "n/a", "unknown", "unavailable", "?", "—"}:
-            pairs.append(f"{metric} unavailable")
+            pairs.append(f"{metric} {UNKNOWN}")
         else:
-            pairs.append(f"{metric} {row.get('status') or UNKNOWN} ({label})")
+            verdict = verdicts.get(row.get("status"), UNKNOWN)
+            pairs.append(f"{metric} {label} ({verdict})")
     return "Health: " + (" · ".join(pairs) if pairs else "none")
+
+
+def _cost(snap: dict) -> str:
+    cost = (snap.get("engine_usage") or {}).get("cost") or {}
+    usd = cost.get("usd")
+    if type(usd) not in (int, float) or not math.isfinite(usd) or usd < 0:
+        return UNKNOWN
+    amount = "<$0.01" if 0 < usd < 0.01 else f"${usd:.2f}"
+    return ("~" if cost.get("source") == "estimate" else "") + amount
 
 
 def _numbers(snap: dict) -> str:
@@ -70,11 +81,11 @@ def _numbers(snap: dict) -> str:
     split = " · ".join(f"{name} {_num(tokens.get(key))}" for name, key in
                        (("fresh", "input"), ("cache read", "cache_read"), ("cache write", "cache_write"),
                         ("output", "output")))
-    calls = _plural(counts.get("tool_calls"), "tool call") + (f" ({_num(rate)}% ok)" if rate is not None else "")
+    calls = _plural(counts.get("tool_calls"), "tool call") + (f" ({_num(rate)}% success)" if rate is not None else "")
     return " · ".join([
         _plural(counts.get("assistant_steps"), "assistant step"), _plural(counts.get("prompts"), "prompt"),
         _plural(counts.get("agents"), "agent"), f"{_num(tokens.get('total'))} tokens ({split})", calls,
-        f"Elapsed {_duration(timing.get('wall_clock_s'))}",
+        f"Elapsed {_duration(timing.get('wall_clock_s'))}", f"Cost {_cost(snap)}",
     ])
 
 
@@ -111,7 +122,10 @@ def _issues(snap: dict) -> list[str]:
             parts.append(_steps(issue["steps"]))
         if issue.get("evidence"):
             parts.append(issue["evidence"])
-        lines.append(f"{n}. " + " — ".join(parts))
+        number = issue.get("issue_id", n)
+        prefix = f"{number}. " if number else "• "
+        badge = "[auto-fix] " if issue.get("auto_fix_id") else ""
+        lines.append(prefix + badge + " — ".join(parts))
     return lines
 
 
@@ -146,7 +160,7 @@ def render_overview(snap: dict) -> str:
     lines = [_health(snap), _numbers(snap), *_context(snap), *_issues(snap), *_bottlenecks(snap), *_hints(snap),
              *_warnings(snap)]
     if snap.get("auto_fix_comparison"):
-        lines.insert(0, snap["auto_fix_comparison"]["summary"])
+        lines[:0] = snap["auto_fix_comparison"]["summary"].splitlines()
     return "\n".join(_clip(line, LINE_CHARS) for line in lines)
 
 

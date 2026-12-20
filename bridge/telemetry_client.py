@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import hmac
 import http.client
+import ipaddress
 import json
 import os
 import random
@@ -57,7 +58,8 @@ _TOKEN = re.compile(r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]")
 _TOKEN_DIGEST = re.compile(r"[0-9a-f]{64}")
 _AUTHORITY = re.compile(r"(?:[A-Za-z0-9_.-]+|\[[A-Za-z0-9_.:-]+(?:%25[A-Za-z0-9_.-]+)?\])(?::[0-9]+)?")
 _MAX_DESTINATION_BYTES = 4096
-_FAILURES = frozenset({"network", "throttled", "collector_unavailable", "authentication", "endpoint", "payload_rejected"})
+_FAILURES = frozenset({"network", "connection_refused", "throttled", "collector_unavailable", "authentication",
+                       "endpoint", "payload_rejected"})
 # The standalone sender also runs on system Python 3.9 before the managed runtime exists.
 _UTC = timezone.utc  # noqa: UP017
 
@@ -85,6 +87,20 @@ def _endpoint(url: str, *, allow_base: bool = False) -> str | None:
         if len(endpoint) <= 2048:
             return endpoint
     return None
+
+
+def _destination_scope(endpoint: str) -> str:
+    """Describe a validated URL without resolving DNS or returning a private hostname."""
+    host = urlsplit(endpoint).hostname
+    if host in {"localhost", "localhost."}:
+        return "loopback"
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return "remote"
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return "loopback" if address.is_loopback else "remote"
 
 
 def configured_token(env: Mapping[str, str]) -> str | None:
@@ -538,7 +554,11 @@ def _send(endpoint: str, payload: dict, *, token: str | None = None) -> _Deliver
     except urllib.error.HTTPError as error:
         with error:
             status, headers = error.code, error.headers
-    except (OSError, http.client.HTTPException):
+    except (OSError, http.client.HTTPException) as exc:
+        # urllib usually wraps the OS error. TLS and timeouts do not imply
+        # a missing collector, so keep them distinct from a refused socket.
+        if isinstance(getattr(exc, "reason", exc), ConnectionRefusedError):
+            return _Delivery("retry", "connection_refused")
         return _Delivery("retry", "network")
     delivery = _http_result(status, headers.get("Retry-After") if headers else None)
     if headers and headers.get(SCHEMA_HEADER, "").strip() == str(AGENT_VERSION_SCHEMA):
@@ -691,7 +711,7 @@ def _queue_status(path: Path, token: str | None) -> dict:
 
 def _delivery_status(settings: UsageSettings, adapter: str) -> dict:
     status = {
-        "adapter": adapter, "configuration": settings.configuration,
+        "adapter": adapter, "configuration": settings.configuration, "destination_source": settings.destination_source,
         "credential_configured": settings.credential_configured,
         "queue_state": "unscoped", "queue_capacity": MAX_PENDING, "queued": None, "dropped": None, "expired": None,
         "rejected": None, "last_success_at": None, "last_failure_at": None, "last_failure": None, "last_http_status": None,
@@ -699,6 +719,7 @@ def _delivery_status(settings: UsageSettings, adapter: str) -> dict:
     }
     if settings.endpoint is None:
         return status
+    status["destination_scope"] = _destination_scope(settings.endpoint)
     if settings.directory is None:
         status["queue_state"] = "unavailable"
         return status

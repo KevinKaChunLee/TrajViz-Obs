@@ -1,8 +1,10 @@
 import type { CommandPresentation, CommandRunResult, EngineInterface, PluginOptions } from 'claude-code'
 import { dispatch } from '../commands/index'
 import { parseArgs, quoteOption } from './args'
-import { derivedTranscriptPath, selectSession } from './session'
-import { readSession } from './state'
+import { withActionProgress } from './progress'
+import { publicationGeneration } from './publication'
+import { derivedTranscriptPath } from './session'
+import { readSavedPane, readSession } from './state'
 
 export type ActionContext = {
   options: PluginOptions
@@ -15,12 +17,19 @@ export type ActionContext = {
  * never queue a slash command that cannot reach this plugin's handler.
  */
 async function runAction($: EngineInterface, args: string, ctx: ActionContext): Promise<CommandRunResult> {
+  const generation = publicationGeneration()
+  const parsed = parseArgs(args)
+  // The pane shows its own loading state. AI actions hand off from planning
+  // to the model's per-call progress rather than stacking another line.
+  const label = parsed.sub === 'dashboard' ? 'Opening dashboard…'
+    : parsed.sub === 'json' ? 'Exporting JSON…' : undefined
   let result: CommandRunResult
   try {
-    result = await dispatch($, { ...ctx, args, parsed: parseArgs(args) })
+    result = await withActionProgress($, label, () => dispatch($, { ...ctx, args, parsed, interactiveSession: true }))
   } catch (error) {
     result = { text: `obs: ${error instanceof Error ? error.message : String(error)}` }
   }
+  if (generation !== publicationGeneration()) return {}
   $.ui.log(`/obs ${args}`)
   // Native log rows sanitize embedded newlines as replacement characters.
   // Keep each result line readable, including multiline AI answers/errors.
@@ -37,15 +46,12 @@ export async function runSnapshotCommand($: EngineInterface, snap: { transcript:
   const session = await readSession($)
   const current = session.transcriptPath ?? await derivedTranscriptPath($, await $.session.cwd(), await $.session.id())
   const isCurrent = snap.transcript.capture_session_id === undefined && snap.transcript.path === current
-  // /obs pane otherwise keeps a previously selected saved session when it
-  // already has a latest snapshot. A current card explicitly returns to current.
-  if (isCurrent && session.selected !== null) await selectSession($, null)
   const args = isCurrent ? command : `${command} ${quoteOption('session', snap.transcript.path)}${snap.transcript.capture_session_id === undefined ? '' : ` ${quoteOption('session-id', snap.transcript.capture_session_id)}`}`
   return runAction($, args, ctx)
 }
 
 /** A pane awaiting its first snapshot still applies actions to its selected session. */
 export async function runSelectedCommand($: EngineInterface, command: string, ctx: ActionContext): Promise<CommandRunResult> {
-  const selected = (await readSession($)).selected
+  const selected = await readSavedPane($)
   return runAction($, selected ? `${command} ${quoteOption('session', selected.path)}${selected.captureSessionId === undefined ? '' : ` ${quoteOption('session-id', selected.captureSessionId)}`}` : command, ctx)
 }

@@ -1,6 +1,7 @@
 import type { CommandRunResult, EngineInterface } from 'claude-code'
+import { nextCue } from '../lib/display'
 import { runBridge } from '../lib/bridge'
-import { fmtBytes, fmtInt, fmtTime } from '../lib/format'
+import { displayText, fmtBytes, fmtInt, fmtTime } from '../lib/format'
 import { configDir } from '../lib/paths'
 import { resolveTranscript } from '../lib/session'
 import { ensureReady } from '../lib/snapshot'
@@ -14,24 +15,29 @@ const SESSIONS_TIMEOUT_MS = 120_000
 export const SESSIONS_USAGE = `Usage: /obs sessions [N]  (N from 1 to ${MAX_LIMIT})`
 
 /** One of the bridge's `sessions` rows: stat and a glance at the file, never a load. */
-export type SessionRow = { id: string; path: string; mtime_ms: number; size: number; records: number; started: string | null }
+export type SessionRow = { id: string; path: string; mtime_ms: number; size: number; records: number | null; started: string | null; title?: string }
 
 type SessionsDoc = { project_dir: string; sessions: SessionRow[]; cut?: number }
 
-/** The listing as a table: id, start, size, records; the current session marked; the rows cut counted. */
+/** Keep exact IDs copyable on a separate line, even on a narrow terminal. */
+function line(text: string): string {
+  return displayText(text).replace(/[\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim()
+}
+
 export function sessionsTable(doc: SessionsDoc, currentId: string): string {
-  if (doc.sessions.length === 0) return `No sessions for this project in ${doc.project_dir}.`
-  const cells = doc.sessions.map(s => [s.id, fmtTime(new Date(s.started ?? ''), true), fmtBytes(s.size), fmtInt(s.records)])
-  const widths = [0, 1, 2, 3].map(i => Math.max(...cells.map(row => (row[i] as string).length)))
-  const lines = doc.sessions.map((s, r) => {
-    const [id, when, size, records] = cells[r] as [string, string, string, string]
-    const row = `  ${id.padEnd(widths[0] as number)}  ${when.padEnd(widths[1] as number)}  ${size.padEnd(widths[2] as number)}  ${records.padStart(widths[3] as number)} records`
-    return s.id === currentId ? `${row}  ← this session` : row
-  })
   const n = doc.sessions.length
-  const head = `${fmtInt(n)} session${n === 1 ? '' : 's'} in ${doc.project_dir}, newest first:`
+  if (!n) return `No sessions for this project in ${line(doc.project_dir)}.`
+  const lines = [`${fmtInt(n)} session${n === 1 ? '' : 's'} · newest first · ● current`]
+  for (const s of doc.sessions) {
+    const when = fmtTime(new Date(s.started ?? s.mtime_ms), true)
+    const title = s.title && line(s.title)
+    const count = s.records == null ? '' : ` · ${fmtInt(s.records)} ${s.records === 1 ? 'record' : 'records'}`
+    const id = line(s.id)
+    lines.push(`${s.id === currentId ? '●' : ' '} ${when} · ${title || id}`,
+      `  ${title ? id + ' · ' : ''}${fmtBytes(s.size)}${count}`)
+  }
   if (doc.cut) lines.push(`  … ${fmtInt(doc.cut)} more`)
-  return [head, ...lines].join('\n')
+  return lines.join('\n')
 }
 
 /** `/obs sessions [N]`: this project's sessions, newest first, through the bridge's `sessions`. */
@@ -45,13 +51,13 @@ export async function sessions($: EngineInterface, ctx: CommandContext): Promise
     if (spec) {
       const transcript = await resolveTranscript($, spec)
       const doc = await runBridge<{ text: string }>($, ['capture-sessions', '--transcript', transcript.path, '--limit', String(limit ?? 20)], { timeoutMs: SESSIONS_TIMEOUT_MS })
-      return { text: doc.text }
+      return { text: doc.text, isTextDisplayOnly: true }
     }
     const argv = ['sessions', '--cwd', await $.session.cwd(), '--config-dir', await configDir($)]
     if (limit !== undefined) argv.push('--limit', String(limit))
     const doc = await runBridge<SessionsDoc>($, argv, { timeoutMs: SESSIONS_TIMEOUT_MS })
     const text = sessionsTable(doc, await $.session.id())
-    return { text: doc.sessions.length === 0 ? markOutcome(ctx.telemetry, 'empty', text) : text }
+    return { text: doc.sessions.length === 0 ? markOutcome(ctx.telemetry, 'empty', text) : text + '\n' + nextCue('sessions'), isTextDisplayOnly: true }
   } catch (e) {
     return { text: observedError(ctx.telemetry, e, spec) }
   }

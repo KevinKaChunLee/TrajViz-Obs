@@ -5,6 +5,8 @@ import { clip, displayText, fmtCompact, fmtInt, fmtPct, fmtSecs, safeRenderText 
 import { bar, fit, sparkline } from './lib/sparkline'
 import { DEFAULT_COLOR, encodeCells, sparklineRaster, stackedRaster, swimlaneRaster } from './lib/raster'
 import { sha256 } from './lib/identity'
+import { patternSections } from '../shared/patterns'
+import { SNAPSHOT } from './testdata/snapshot'
 
 /** A `$` whose only facet is `env.get` over the given variables. */
 const envOf = (vars: Record<string, string>): EngineInterface =>
@@ -86,6 +88,26 @@ test('render sanitation preserves action identity and source text instead of cha
   expect(children?.[3]).toMatchObject({ props: { key: 'action', label: 'Open', hotkey: 'd' }, press })
   expect((children?.[3] as { press: unknown }).press).toBe(press)
   expect(tree.children?.[0]).toMatchObject({ children: ['\u001b[31merror\u001b[0m'] })
+})
+
+test('Patterns offers a tool for the primary operation and uses singular counts', () => {
+  const commands = ['cat a', "sed -n '1,8p' src", '/usr/bin/grep name src | head', 'rg -i term', 'find . -name file',
+    'rg --files', 'find . -delete', 'sed -i s/x/y/ file', 'unknown cat', 'head -n20 file']
+  const sections = patternSections({ ...SNAPSHOT, patterns: {
+    ...SNAPSHOT.patterns, tool_selection: commands.map((command, step) => ({ command, step, pattern: '^cat' })),
+    fruitless_streaks: [{ start: 1, end: 1, length: 1 }, { start: 3, end: 4, length: 2 }],
+    hotspots: [{ file: 'a', touches: 1 }], edit_thrash: [{ path: 'b', count: 1 }],
+  } })
+  const lines = (title: string) => sections.find(s => s.title === title)?.lines
+  expect(lines('Tool selection')).toEqual([
+    'Step 0 · cat a · try Read', "Step 1 · sed -n '1,8p' src · try Read",
+    'Step 2 · /usr/bin/grep name src | head · try Grep', 'Step 3 · rg -i term · try Grep',
+    'Step 4 · find . -name file · try Glob', 'Step 5 · rg --files · try Glob',
+    'Step 6 · find . -delete', 'Step 7 · sed -i s/x/y/ file', 'Step 8 · unknown cat', 'Step 9 · head -n20 file · try Read',
+  ])
+  expect(lines('Searches without results')).toEqual(['Step 1 · 1 search', 'Steps 3–4 · 2 searches'])
+  expect(lines('Hotspots')).toEqual(['a · 1 touch'])
+  expect(lines('Repeated edits')).toEqual(['b · 1 edit'])
 })
 
 test('slug, formats, sparkline', () => {
@@ -175,6 +197,32 @@ test('raster cells pack as LE u32 triplets', () => {
   expect(glyph(f, 2, 1, 0)).toBe('█')
   const w = sparklineRaster([1], 3, 1, 0x00aaff)
   expect(decodeCells(w.cells)[2]).toEqual([0x20, DEFAULT_COLOR, DEFAULT_COLOR])
+})
+
+test('known context capacity fixes both chart scales and clamps overages without losing gaps', () => {
+  const values = [120, null, 500, 1000, 1300]
+  expect(sparkline(values, 5, 1000)).toBe('▁—▄██')
+  expect(sparkline([120], 1, 1000)).toBe('▁')
+  const cells = decodeCells(sparklineRaster(values, 5, 4, 0x112233, 1000).cells)
+  const column = (index: number) => [0, 1, 2, 3].map(row => glyph(cells, 5, index, row)).join('')
+  expect([0, 1, 2, 3, 4].map(column)).toEqual(['   ▄', '   ·', '  ██', '████', '████'])
+  const low = decodeCells(sparklineRaster([120], 1, 4, 0x112233, 1000).cells)
+  expect(glyph(low, 1, 0, 0)).toBe(' ')
+  expect(glyph(low, 1, 0, 3)).toBe('▄')
+})
+
+test('stacked cells split at eighth boundaries and partial tops use the largest visible segment', () => {
+  const [fresh, read, write, out] = [0x110000, 0x002200, 0x000033, 0x004444] as const
+  const cells = decodeCells(stackedRaster([
+    { values: [2, 0, 0, 2], fg: fresh }, { values: [98, 80, 95, 11], fg: read },
+    { values: [0, 20, 0, 0], fg: write }, { values: [0, 0, 5, 0], fg: out },
+  ], 4, 4).cells)
+  // 2% occupies one of 32 eighths. Cache read owns the rest of the first bar.
+  expect(cells[12]).toEqual([0x2581, fresh, read])
+  expect(cells[0]).toEqual([0x2588, read, DEFAULT_COLOR])
+  expect(cells[1]).toEqual([0x2582, read, write])
+  expect(cells[2]).toEqual([0x2586, read, out])
+  expect(cells[15]).toEqual([0x2584, read, DEFAULT_COLOR])
 })
 
 test('stacked and swimlane rasters', () => {

@@ -16,7 +16,9 @@ test('interactive approval requires a clean, structured preview for this issue a
     expect(fixReview(input, { ...result, data: { ...data, ...invalid } })).toBeUndefined()
   }
   expect(fixReview(input, { ...result, sessionID: 'other' })).toBeUndefined()
-  expect(fixReview({ ...input, args: 'auto_fix --apply ' + data.token }, result)).toBeUndefined()
+  for (const args of ['--apply ' + data.token, '--retry', '--finish', 'cleanup', `cleanup ${data.token} --confirm ${data.token}`]) {
+    expect(fixReview({ ...input, args: 'auto_fix ' + args }, result)).toBeUndefined()
+  }
   expect(fixReview({ ...input, args: 'issue_export' }, result)).toBeUndefined()
 })
 

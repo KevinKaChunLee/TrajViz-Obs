@@ -71,7 +71,7 @@ describe('Diagnostic presentation', () => {
     const snapshot = structuredClone(ZERO_SNAPSHOT)
     for (const label of ['N/A', 'unknown', 'unavailable', '—', '']) {
       expect(healthRowTone(snapshot, { metric: 'Throughput', status: 'good', label, detail: 'No measured data' })).toBe('neutral')
-      expect(healthRowLabel(snapshot, { metric: 'Throughput', status: 'good', label, detail: 'No measured data' })).toBe('Unavailable')
+      expect(healthRowLabel(snapshot, { metric: 'Throughput', status: 'good', label, detail: 'No measured data' })).toBe('— Unavailable')
     }
     snapshot.tools.calls = 0
     expect(healthRowTone(snapshot, { metric: 'Tool Success', status: 'good', label: '100%', detail: 'No tool calls' })).toBe('neutral')

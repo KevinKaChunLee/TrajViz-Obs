@@ -1,5 +1,5 @@
 // The `obs` tool the model calls (`mcp__trajviz-obs__obs`, behind
-// ToolSearch): the same data as `/obs` for the selected session, served by
+// ToolSearch): the same data as `/obs` for the live session, served by
 // the `tool.call` hook in register.tsx through `serveTool`. `brief` is the
 // bridge's `brief`; `issues` and `health` are the rows of the latest
 // snapshot (one is taken and kept when none is stored); `view` is the
@@ -21,7 +21,7 @@ import { MAX_LIMIT, catalogText, type CatalogEntry, type ViewPayload } from '../
 export const OBS_TOOL: ToolSpec = {
   name: 'obs',
   description:
-    "TrajViz data about the selected Claude Code session (the same data /obs shows): a statistics brief, the issues or health rows, or one TrajViz view by id. Answers top-N JSON (at most 64 KB) and the path of the full file.",
+    "TrajViz data about the live Claude Code session (the same data /obs shows): a statistics brief, the issues or health rows, or one TrajViz view by id. Answers top-N JSON (at most 64 KB) and the path of the full file.",
   inputSchema: {
     type: 'object',
     properties: {
@@ -93,30 +93,30 @@ function viewAnswer(p: ViewPayload, limit: number): ObsResult {
   return text === undefined ? answer(pathText(p)) : { result: text }
 }
 
-type Selection = { spec?: string; captureSessionId?: string; generation: number; telemetry: OutcomeTracker }
+type Selection = { generation: number; telemetry: OutcomeTracker }
 
 function emptyAnswer(selection: Selection): ObsResult {
   return markOutcome(selection.telemetry, 'empty', answer(EMPTY_TEXT))
 }
 
 function checkSelection(selection: Selection): void {
-  if (selection.generation !== publicationGeneration()) throw new BridgeError('session_changed', 'The selected session changed during analysis; run /obs again.')
+  if (selection.generation !== publicationGeneration()) throw new BridgeError('session_changed', 'The live session changed during analysis; run /obs again.')
 }
 
 /** `issues` or `health`: the top `limit` rows of the latest snapshot, one taken and kept when none is stored. */
 async function snapshotRows($: EngineInterface, options: PluginOptions, what: 'issues' | 'health', limit: number, selection: Selection): Promise<ObsResult> {
   let snap = await readLatest($)
-  const selected = await readSession($)
-  const expectedPath = selected.selected?.path ?? selected.transcriptPath
-  let stale = selected.selected !== null || snap === null || (expectedPath !== null && snap.transcript.path !== expectedPath) || (snap !== null && snap.transcript.capture_session_id !== selection.captureSessionId)
+  const live = await readSession($)
+  let stale = snap === null || snap.transcript.capture_session_id !== undefined ||
+    (live.transcriptPath !== null && snap.transcript.path !== live.transcriptPath)
   if (!stale && snap !== null) {
     try {
-      const stat = await $.fs.stat(expectedPath ?? snap.transcript.path)
+      const stat = await $.fs.stat(snap.transcript.path)
       stale = stat.kind === 'dir' || stat.size !== snap.transcript.size || Math.floor(stat.mtimeMs) !== snap.transcript.mtime_ms
     } catch { /* A host without stat can still serve the recorded snapshot. */ }
   }
   if (stale) {
-    ;({ snap } = await captureSnapshot($, options, selection.spec, selection.generation, selection.captureSessionId))
+    ;({ snap } = await captureSnapshot($, options, undefined, selection.generation))
   }
   checkSelection(selection)
   if (snap === null || isEmpty(snap)) return emptyAnswer(selection)
@@ -133,7 +133,7 @@ async function snapshotRows($: EngineInterface, options: PluginOptions, what: 'i
 /** The bridge's `brief` of the session. */
 async function briefOf($: EngineInterface, options: PluginOptions, selection: Selection): Promise<ObsResult> {
   await ensureReady($, options)
-  const { argv } = await sessionArgv($, selection.spec, selection.generation, selection.captureSessionId)
+  const { argv } = await sessionArgv($, undefined, selection.generation)
   const doc = await runBridge<{ brief: string } | { empty: true; reason: string }>($, ['brief', ...argv], { timeoutMs: BRIEF_TIMEOUT_MS })
   checkSelection(selection)
   return 'brief' in doc ? answer(doc.brief) : emptyAnswer(selection)
@@ -142,7 +142,7 @@ async function briefOf($: EngineInterface, options: PluginOptions, selection: Se
 /** The bridge's `view --json-rows` of `id` (the catalog when none). */
 async function viewOf($: EngineInterface, options: PluginOptions, id: string | undefined, viewOptions: string[], limit: number, selection: Selection): Promise<ObsResult> {
   await ensureReady($, options)
-  const { argv } = await sessionArgv($, selection.spec, selection.generation, selection.captureSessionId)
+  const { argv } = await sessionArgv($, undefined, selection.generation)
   const call = ['view', ...argv]
   if (id !== undefined) call.push(id)
   call.push(...viewOptions, '--limit', String(limit), '--json-rows')
@@ -181,16 +181,12 @@ async function answerTool($: EngineInterface, options: PluginOptions, input: Obs
   if (viewId !== undefined && typeof viewId !== 'string') return markOutcome(telemetry, 'rejected', answer(VIEW_ID_TEXT))
   const viewOptions = optionArgv(input['options'])
   if (viewOptions === null) return markOutcome(telemetry, 'rejected', answer(OPTIONS_TEXT))
-  let spec: string | undefined
   try {
-    const generation = publicationGeneration()
-    const selected = (await readSession($)).selected
-    spec = selected?.path
-    const selection = { spec, captureSessionId: selected?.captureSessionId, generation, telemetry }
+    const selection = { generation: publicationGeneration(), telemetry }
     if (what === 'brief') return await briefOf($, options, selection)
     if (what === 'view') return await viewOf($, options, viewId || undefined, viewOptions, limit, selection)
     return await snapshotRows($, options, what as 'issues' | 'health', limit, selection)
   } catch (e) {
-    return answer(observedError(telemetry, e, spec))
+    return answer(observedError(telemetry, e))
   }
 }

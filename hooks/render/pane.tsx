@@ -5,25 +5,26 @@
 // `e.props.bodyColumns`, and a footer naming the snapshot. `placePane` and
 // `renderPane` are function declarations taking `$` (validate follows `$`
 // across an import only into one); state is reached through state.ts.
-import type { EngineInterface, HookFailure, PaneOpenArgs, PluginOptions, RenderElement, RenderInput, SessionUsage, Timer, UiOpenResult } from 'claude-code'
-import type { Dashboards, EmptySnapshot, Flags, Snapshot } from '../../types'
+import type { EngineInterface, HookFailure, PaneOpenArgs, PluginOptions, RenderElement, RenderInput, SessionUsage, Timer, UiKeyInput, UiOpenResult } from 'claude-code'
+import type { Dashboards, EmptySnapshot, Flags, SavedPane, Snapshot } from '../../types'
 import { EMPTY_TEXT } from '../commands/overview'
-import { refreshPane } from '../commands/pane'
+import { dismissPane, paneProblem, refreshPane, returnToLive } from '../commands/pane'
 import { runSelectedCommand, runSnapshotCommand } from '../lib/actions'
-import { clip, displayText, failureSummary, fmtCompact, fmtInt, fmtPct, fmtSecs, fmtTime, qualitySummary, quantity, unavailableView, watchLabel } from '../lib/format'
+import { clip, displayText, failureSummary, fmtCompact, fmtInt, fmtPct, fmtTime, qualitySummary, quantity, unavailableView, watchLabel } from '../lib/format'
 import { isEmpty } from '../lib/snapshot'
 import { toggleWatch, writePaneTab } from '../lib/state'
 import { reportTelemetry, telemetryConsentAtStart, type OutcomeTracker } from '../lib/telemetry'
-import { patternSections } from './patterns'
+import { clearInspection, inspectionMode, issueLink, issuesBody, previewShortcut, revealTop, timelineBody, type Inspection } from './inspection'
+import { patternSections } from '../../shared/patterns'
 import {
   ContextBlock,
   Comparison,
   HealthChips,
-  issueColor,
-  IssuesList,
   MdTable,
   PaneMetrics,
   PaneTrends,
+  PhaseRibbon,
+  recordedFill,
   Swimlane,
   ToolBars,
   WarningsLine,
@@ -47,6 +48,7 @@ export const NARROW_COLUMNS = 48
 
 /** The tabs by hotkey: `1` Overview … `7` Timeline. */
 export const TABS: readonly string[] = ['Overview', 'Tools', 'Issues', 'Patterns', 'Agents', 'Context', 'Timeline']
+const SHORT_TABS = ['Over', 'Tools', 'Issues', 'Pat', 'Agt', 'Ctx', 'Log'] as const
 
 export const NO_SNAPSHOT_TEXT = 'No snapshot yet: press r or run /obs.'
 export const DRAG_TEXT = 'Open Dashboard for detailed charts.'
@@ -58,11 +60,14 @@ export const PANE_USAGE_TIMEOUT_MS = 500
 export type PaneEvent = RenderInput<'Pane'>
 
 /** Captured figures suffice; live Context reads can also include the breakdown. */
-export type PaneUsage = Partial<Pick<SessionUsage, 'context' | 'cost'>>
+export type PaneUsage = Partial<Pick<SessionUsage, 'context'>> & Pick<NonNullable<Snapshot['engine_usage']>, 'cost'>
 
 /** What the render hook hands `renderPane` beyond the state: the options (for a refresh) and the engine's usage. */
 export type PaneExtras = {
   options: PluginOptions
+  selected: SavedPane | null
+  inspection: Inspection
+  phase?: string
   colorless?: boolean
   /** `$.session.usage()`, with the breakdown on the Context tab; null where the session has none. */
   usage: PaneUsage | null
@@ -115,7 +120,9 @@ export async function paneUsage($: EngineInterface, tab: number, fallback: PaneU
   })
   try {
     const live = tab === 6 ? $.session.usage({ breakdown: 'summary' }) : $.session.usage()
-    return await Promise.race([live.catch(() => fallback), expired])
+    const usage = await Promise.race([live.catch(() => fallback), expired])
+    if (!usage?.cost || usage === fallback) return usage
+    return { ...usage, cost: { ...usage.cost, source: 'estimate' } }
   } catch {
     return fallback
   } finally {
@@ -141,48 +148,60 @@ export function renderPaneFailure($: EngineInterface, e: PaneEvent, error: HookF
 
 // --- tab bodies -------------------------------------------------------------
 
-type Body = { els: Els; e: PaneEvent; snap: Snapshot; columns: number; usage: PaneUsage | null; colorless?: boolean }
+type Body = PaneExtras & { els: Els; e: PaneEvent; snap: Snapshot; columns: number; pinned: boolean }
 
-/** The dock and short inline surface show a compact summary before detailed diagnostics. */
-function overviewBody(b: Body): RenderElement {
-  const { els, e, snap, columns, usage } = b
+/** Short inline seats lead with the next action. Docks can also fit the
+ * session identity, four paired metric rows, and the recent trends. */
+function overviewBody($: EngineInterface, b: Body): RenderElement {
+  const { els, e, snap, columns, usage, colorless, pinned } = b
   const { Box, Text } = els
-  const short = e.props.scroll.bodyRows < 24
+  const short = e.props.scroll.bodyRows < 21
+  const tiny = e.props.scroll.bodyRows < 12
+  const shown = tiny ? 1 : short ? 2 : OVERVIEW_ISSUES
   const issues = snap.counts.issues ?? snap.issues.length
+  const first = snap.issues[0]
+  const next = first?.suggestion || first?.why
+  const focusFirst = e.surface === 'terminal' && !e.props.isFocused
   const quality = qualitySummary(snap)
-  const qualityLink = ' · /obs view data_quality'
-  // Resizing a dock into a short inline pane can leave only nine body rows.
-  // Keep the actionable finding visible before the longer evidence notes.
-  if (e.props.scroll.bodyRows < 12) return (
-    <Box flexDirection="column">
-      {PaneMetrics({ els, snap, usage: usage ?? undefined, columns, compact: true })}
-      {Comparison({ els, snap })}
-      {snap.issues.length ? (
-        <Box flexDirection="column">
-          <Text color={issueColor(snap.issues[0]!)} weight="semibold" wrap="truncate-end">{`Top issue: ${snap.issues[0]!.title}`}</Text>
-          <Text dimColor>{`${fmtInt(issues)} issue${issues === 1 ? '' : 's'} · press 3 for evidence`}</Text>
-        </Box>
-      ) : <Text dimColor>No observed issues.</Text>}
-      {WarningsLine({ els, warnings: snap.trajviz.warnings })}
+  const title = displayText(snap.title ?? '').replace(/\s+/g, ' ').trim()
+  const identity = !short && !pinned
+  // Both the full grid and the compact token line include cache
+  // efficiency, even when it is unknown.
+  const health = snap.health.filter(row => {
+    if (/^cache[ _]efficiency$/i.test(row.metric)) return false
+    if (row.status === 'unavailable' || /^(?:n\/a|unknown|\?)?$/i.test(row.label.trim())) return true
+    if (/^tool[ _]success$/i.test(row.metric)) return short || columns < 56
+    if (/^errors$/i.test(row.metric) && row.label === String(snap.tools.failed)) return columns < 56
+    return !/^context$/i.test(row.metric)
+  })
+  const findings = first ? <Box key="top-issues" flexDirection="column">
+    <Box flexDirection="row" flexWrap="wrap" columnGap={2} rowGap={0}>
+      <Text weight="semibold">{`${quantity(issues, 'issue')} · ${focusFirst ? 'Ctrl+X Tab, then' : 'press'} 3 for evidence`}</Text>
+      {!focusFirst ? previewShortcut($, b, shown) : null}
     </Box>
-  )
-  const latestPhase = snap.phases.reduce<Snapshot['phases'][number] | null>((latest, phase) =>
-    latest === null || phase.end >= latest.end ? phase : latest, null)
+    {issueLink($, b, 0)}
+    {next ? <Box paddingLeft={2}><Text wrap={tiny ? 'truncate-end' : 'wrap'}>{`Try: ${clip(displayText(next).replace(/\s+/g, ' '), Math.max(24, (columns - 2) * (short ? 2 : 3) - 6))}`}</Text></Box> : null}
+    {snap.issues.slice(1, shown).map((_, i) => issueLink($, b, i + 1))}
+  </Box> : <Text dimColor>No observed issues.</Text>
   return (
     <Box flexDirection="column" gap={short ? 0 : 1}>
-      {PaneMetrics({ els, snap, usage: usage ?? undefined, columns, compact: short })}
       {Comparison({ els, snap })}
-      {HealthChips({ els, health: snap.health, compact: short })}
+      {short ? findings : null}
       <Box flexDirection="column">
-        <Text weight="semibold">{short && snap.issues.length ? `Top issues · press 3 for evidence (${fmtInt(issues)} total)` : 'Top issues'}</Text>
-        {IssuesList({ els, issues: short ? snap.issues.slice(0, 2) : snap.issues, limit: OVERVIEW_ISSUES, total: short ? undefined : snap.counts.issues, summary: true })}
-        {!short && snap.issues.length ? <Text dimColor>Press 3 for evidence and affected steps.</Text> : null}
+        {identity || quality ? <Box flexDirection="row" columnGap={1} flexWrap="wrap">
+          {identity ? <Box flexGrow={1} width={Math.max(12, columns - (quality ? quality.length + 2 : 0))}>
+            <Text weight="semibold" wrap="truncate-end">{title ? `Live · ${title}` : 'Live session'}</Text>
+          </Box> : null}
+          {quality ? <Text color="warning" wrap="wrap">{quality}</Text> : null}
+        </Box> : null}
+        {PaneMetrics({ els, snap, usage: usage ?? undefined, columns, compact: short })}
+        {!tiny && health.length ? HealthChips({ els, health, compact: short }) : null}
       </Box>
-      {quality ? <Text color="warning" wrap="truncate-end">{columns >= 48
-        ? clip(quality.length + qualityLink.length > columns ? quality.split(' · ')[0]! : quality, columns - qualityLink.length) + qualityLink
-        : 'Partial' + qualityLink}</Text> : null}
-      {!short ? PaneTrends({ els, snap, columns }) : null}
-      {!short && latestPhase ? <Box key="latest-phase"><Text dimColor wrap="wrap">{`Latest phase: ${latestPhase.name}`}</Text></Box> : null}
+      {!short ? findings : null}
+      {!short ? <Box flexDirection="column">
+        {PaneTrends({ els, snap, columns })}
+        {snap.phases.length && columns >= NARROW_COLUMNS ? PhaseRibbon({ els, phases: snap.phases, total: snap.swimlane.total_steps, columns, colorless, compact: true }) : null}
+      </Box> : null}
       {WarningsLine({ els, warnings: snap.trajviz.warnings })}
       {!short && columns < NARROW_COLUMNS ? <Text dimColor>{DRAG_TEXT}</Text> : null}
     </Box>
@@ -195,7 +214,7 @@ function toolsBody({ els, snap, columns }: Body): RenderElement {
   const { tools, files, skills } = snap
   return (
     <Box flexDirection="column" gap={1}>
-      <Text>{`${quantity(tools.calls, 'call')} · ${fmtPct(tools.success_rate)} ok · ${failureSummary(tools.failed, tools.unknown)}`}</Text>
+      <Text>{`${quantity(tools.calls, 'call')} · Tool success ${fmtPct(tools.success_rate)} · ${failureSummary(tools.failed, tools.unknown)}`}</Text>
       {ToolBars({ els, byTool: tools.by_tool, width: columns })}
       <Box flexDirection="column">
         {snap.availability?.file_interactions?.status === 'partial' ? <Text dimColor>Partial evidence: file counts reflect recorded activity.</Text> : null}
@@ -208,40 +227,17 @@ function toolsBody({ els, snap, columns }: Body): RenderElement {
   )
 }
 
-/** Tab 3: every issue, then the bottlenecks. */
-function issuesBody({ els, snap }: Body): RenderElement {
-  const { Box, Text } = els
-  return (
-    <Box flexDirection="column" gap={1}>
-      {IssuesList({ els, issues: snap.issues, limit: snap.issues.length, total: snap.counts.issues })}
-      {snap.bottlenecks.length ? (
-        <Box flexDirection="column">
-          <Text weight="semibold">Bottlenecks</Text>
-          {snap.bottlenecks.map(b => (
-            <Text>{`step ${fmtInt(b.step)} ${fmtSecs(b.duration_s)} (${b.title}) · ${b.cause} · ${b.detail}`}</Text>
-          ))}
-        </Box>
-      ) : null}
-    </Box>
-  )
-}
-
 /** Tab 4: curated pattern summaries that wrap in a narrow dock. */
 function patternsBody({ els, snap }: Body): RenderElement {
   const { Box, Text } = els
-  const patterns = patternSections(snap.patterns)
-  const sections = patterns.filter(section => section.lines.length > 0)
-  const missing = patterns.filter(section => unavailableView(snap, section.key))
-  if (sections.length === 0) return <Text dimColor>{missing.length ? 'Patterns unavailable: required evidence was not recorded. /obs view data_quality' : 'No patterns found.'}</Text>
   return (
     <Box flexDirection="column" gap={1}>
-      {sections.map(s => (
+      {patternSections(snap).map(s => (
         <Box flexDirection="column">
           <Text weight="semibold">{s.title}</Text>
           {s.lines.map(line => <Text wrap="wrap">{line}</Text>)}
         </Box>
       ))}
-      {missing.length ? <Text dimColor wrap="wrap">{`Unavailable: ${missing.map(section => section.title).join(', ')}. /obs view data_quality`}</Text> : null}
     </Box>
   )
 }
@@ -263,12 +259,12 @@ function agentsBody({ els, e, snap, columns, colorless }: Body): RenderElement {
 }
 
 /** Tab 6: TrajViz's context numbers and series beside the engine's own breakdown. */
-function contextBody({ els, e, snap, columns, usage, colorless }: Body): RenderElement {
+function contextBody({ els, e, snap, columns, usage, colorless, pinned }: Body): RenderElement {
   const { Box, Text } = els
   const c = snap.context
   const window = c.window === null ? `window — (${c.window_note ?? c.window_source})` : `window ${fmtCompact(c.window)} (${c.window_source})`
-  const now = c.current_occupancy === null ? 'now —' : `now ${fmtPct(c.current_pct)} (${fmtCompact(c.current_occupancy)})`
-  const peak = c.peak_occupancy === null ? 'peak —' : `peak ${fmtPct(c.peak_pct)} (${fmtCompact(c.peak_occupancy)})`
+  const now = c.current_occupancy === null ? 'now —' : `now ${fmtPct(recordedFill(c, 'current'))} (${fmtCompact(c.current_occupancy)})`
+  const peak = c.peak_occupancy === null ? 'peak —' : `peak ${fmtPct(recordedFill(c, 'peak'))} (${fmtCompact(c.peak_occupancy)})`
   const drop = c.largest_drop === null ? '' : ` · largest drop ${fmtCompact(c.largest_drop)}`
   const rows = usage?.context?.breakdown?.categories ?? []
   const width = Math.max(0, ...rows.map(r => r.name.length))
@@ -276,53 +272,24 @@ function contextBody({ els, e, snap, columns, usage, colorless }: Body): RenderE
     <Box flexDirection="column" gap={1}>
       <Text>{`${window} · ${now} · ${peak} · ${quantity(c.compaction_count, 'compaction')}${drop}`}</Text>
       {ContextBlock({ els, surface: e.surface, snap, columns, colorless })}
-      <Box flexDirection="column">
+      {!pinned ? <Box flexDirection="column">
         <Text weight="semibold">{`Claude Code context${usage?.context?.percent !== undefined ? ` · ${fmtPct(usage.context.percent)} of ${fmtCompact(usage.context.window)}` : ''}`}</Text>
         {rows.length ? (
           rows.map(r => <Text dimColor={r.kind !== 'used'}>{`${r.name.padEnd(width)}  ${fmtCompact(r.tokens)}`}</Text>)
         ) : (
           <Text dimColor>Breakdown unavailable. Try /context.</Text>
         )}
-      </Box>
+      </Box> : <Text dimColor wrap="wrap">Saved session · Only recorded context is available.</Text>}
     </Box>
   )
 }
 
-/** Tab 7: one line of activity and one optional preview per recent step. */
-function timelineBody({ els, snap, columns }: Body): RenderElement {
-  const { Box, Text } = els
-  if (!snap.timeline.length) return <Text dimColor>No recent steps.</Text>
-  return <Box key="timeline" flexDirection="column">
-    {snap.timeline.slice(-TABLE_ROWS).map(row => {
-      const agent = row.agent && !['main', '__main__', '—'].includes(row.agent)
-        ? snap.agents.find(a => a.id === row.agent)?.label ?? row.agent : ''
-      const failed = (row.errors ?? 0) > 0 || row.category.includes('error')
-      const unknown = row.unknown_outcomes ? `${fmtInt(row.unknown_outcomes)} unknown` : row.errors === null && row.tool_calls ? 'unknown' : ''
-      const outcomes = [row.errors ? `${fmtInt(row.errors)} err` : '', unknown].filter(Boolean).join(', ')
-      const tools = row.tool_calls ? quantity(row.tool_calls, 'tool') + (outcomes ? ` (${outcomes})` : '') : outcomes
-      const category = row.category !== row.role ? row.category.replace(/_/g, ' ') : ''
-      const role = `#${row.step} ${row.role}`
-      const duration = row.duration_s === null ? '' : fmtSecs(row.duration_s)
-      const tokens = !row.tokens && row.role === 'user' ? '' : `${fmtCompact(row.tokens)} tok`
-      const full = [role, category, agent, tools, duration, tokens].filter(Boolean).join(' · ')
-      const compact = [role, tools || category, duration, tokens, agent].filter(Boolean).join(' · ')
-      const header = full.length <= columns ? full : compact
-      const preview = displayText(row.preview).replace(/\s+/g, ' ').trim()
-      return <Box flexDirection="column">
-        <Text weight="semibold" color={failed ? 'error' : unknown ? 'warning' : undefined} wrap="truncate-end">{header}</Text>
-        {preview ? <Text dimColor wrap="truncate-end">{`  ${preview}`}</Text> : null}
-      </Box>
-    })}
-    {snap.timeline.length > TABLE_ROWS ? <Text dimColor>{`Last ${TABLE_ROWS} steps. Open Dashboard for earlier steps.`}</Text> : null}
-  </Box>
-}
-
-function tabBody(tab: number, b: Body): RenderElement {
+function tabBody($: EngineInterface, tab: number, b: Body): RenderElement {
   switch (tab) {
     case 2:
       return toolsBody(b)
     case 3:
-      return issuesBody(b)
+      return issuesBody($, b)
     case 4:
       return patternsBody(b)
     case 5:
@@ -330,9 +297,9 @@ function tabBody(tab: number, b: Body): RenderElement {
     case 6:
       return contextBody(b)
     case 7:
-      return timelineBody(b)
+      return timelineBody($, b, TABLE_ROWS)
     default:
-      return overviewBody(b)
+      return overviewBody($, b)
   }
 }
 
@@ -344,31 +311,52 @@ async function closeFromPane($: EngineInterface, options: PluginOptions): Promis
   let outcome: 'success' | 'error' = 'error'
   try {
     await $.ui.close({ id: PANE_ID })
+    await dismissPane($)
     outcome = 'success'
   } finally {
     void reportTelemetry($, options, 'pane.close', outcome, Date.now() - started, consentAtStart)
   }
 }
 
-async function selectTab($: EngineInterface, tab: number, options: PluginOptions): Promise<void> {
+// ui.key is available in the dock and inline. Preserve the native focus
+// ring for confirmation choices, and the issue selector's own j/k hotkeys.
+export function paneShortcut(event: UiKeyInput, mode: Inspection['mode']) {
+  if (event.ctrl || event.meta) return
+  if (event.key === 'tab') return mode === 'review' ? undefined : event.shift ? 'previous' : 'next'
+  if (event.shift) return
+  if (event.key === 'escape') return mode === 'review' ? 'cancel' : undefined
+  if (mode === 'issues') return
+  if (event.key === 'j') return 'pane:scrollDown'
+  if (event.key === 'k') return 'pane:scrollUp'
+}
+
+export function adjacentTab(tab: number, direction: 'previous' | 'next'): number {
+  return 1 + (tab - 1 + (direction === 'next' ? 1 : -1) + TABS.length) % TABS.length
+}
+
+export async function selectTab($: EngineInterface, tab: number | 'next' | 'previous', extras: Pick<PaneExtras, 'inspection' | 'options'>): Promise<void> {
   const started = Date.now()
   const consentAtStart = telemetryConsentAtStart($)
   let outcome: 'success' | 'error' = 'error'
   try {
-    await writePaneTab($, tab)
+    clearInspection(extras.inspection)
+    await writePaneTab($, typeof tab === 'number' ? tab : current => adjacentTab(current, tab))
+    $.ui.invalidate('ui.render')
+    revealTop($)
     outcome = 'success'
   } finally {
-    void reportTelemetry($, options, 'pane.tab', outcome, Date.now() - started, consentAtStart)
+    void reportTelemetry($, extras.options, 'pane.tab', outcome, Date.now() - started, consentAtStart)
   }
 }
 
-async function refreshFromPane($: EngineInterface, options: PluginOptions): Promise<void> {
+async function refreshFromPane($: EngineInterface, options: PluginOptions, live = false): Promise<void> {
   const started = Date.now()
   const consentAtStart = telemetryConsentAtStart($)
   const telemetry: OutcomeTracker = { outcome: 'success' }
   const bar = { place: 'bar', key: 'obs-refresh' } as const
   try {
-    $.ui.toast('Refreshing session…', { ...bar, timeoutMs: 60_000 })
+    if (live) await returnToLive($)
+    $.ui.toast('⏳ Refreshing session…', { ...bar, timeoutMs: 60_000 })
     const row = await refreshPane($, options, undefined, undefined, telemetry)
     $.ui.toast(row ?? 'Session refreshed.', bar)
   } catch (error) {
@@ -412,54 +400,65 @@ export function renderPane(
   // Outside fullscreen the terminal reports even its tallest seat as inline.
   const inline = e.props.placement === 'inline'
   const expanded = e.props.placement === 'full' || (inline && e.props.scroll.bodyRows > INLINE_ROWS)
+  const { phase } = extras
+  const mode = snap && !isEmpty(snap) ? inspectionMode(snap, extras.inspection, tab) : undefined
+  if (e.surface === 'terminal') extras.inspection.mode = mode
+  const escape = e.surface === 'terminal' && e.props.isFocused && mode !== 'review' ? 'Esc to return to prompt' : ''
+  const close = <Button key="close" label="Close" hotkey="x" plain onPress={() => { clearInspection(extras.inspection); return closeFromPane($, extras.options) }} />
+  if (phase && (!snap || isEmpty(snap))) return <Box flexDirection="column" gap={1}>
+    <Text color="permission" weight="semibold" wrap="wrap">⏳ {phase}</Text>
+    <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
+      {close}
+      {escape ? <Text dimColor>{escape}</Text> : null}
+    </Box>
+  </Box>
+  const problem = !phase && !snap ? paneProblem() : undefined
   const body =
     snap === null ? (
-      <Text dimColor>{NO_SNAPSHOT_TEXT}</Text>
+      <Text dimColor={!problem} color={problem ? 'warning' : undefined} wrap="wrap">{problem ?? NO_SNAPSHOT_TEXT}</Text>
     ) : isEmpty(snap) ? (
       <Text dimColor>{EMPTY_TEXT}</Text>
     ) : (
-      tabBody(tab, { els, e, snap, columns, usage: extras.usage, colorless: extras.colorless })
+      tabBody($, tab, { ...extras, els, e, snap, columns, pinned: extras.selected !== null })
     )
-  const footer =
-    snap === null || isEmpty(snap)
-      ? null
-      : `Updated ${fmtTime(new Date(snap.generated_at))} · ${quantity(snap.counts.assistant_steps, 'step')} · ${watchLabel(flags.watch)}${tab === 1 && e.props.scroll.bodyRows < 12 && qualitySummary(snap) ? ' · quality: /obs view data_quality' : ''}`
+  const selected = extras.selected
+  const pinLabel = selected ? displayText(selected.label).replace(/\s+/g, ' ') : ''
+  const compact = columns < 56
+  const link = dashboards.insight ?? dashboards.converge
+  let footer = escape
+  if (snap && !isEmpty(snap)) {
+    footer = `Updated ${fmtTime(new Date(snap.generated_at))}${escape ? ' · ' + escape : ''}`
+    if (!e.props.isFocused && e.surface === 'terminal' && (tab !== 1 || !snap.issues.length)) footer += ' · Ctrl+X Tab to focus'
+    if (columns >= footer.length + 12) footer += ' · /obs help'
+  }
   return (
-    <Box flexDirection="column" gap={e.props.scroll.bodyRows < 24 ? 0 : 1}>
+    <Box flexDirection="column">
       <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
         {TABS.map((label, i) => {
           const n = i + 1
+          const title = columns >= 80 ? label : !compact ? SHORT_TABS[i]! : n === tab ? label : String(n)
           const style = n === tab ? { variant: 'primary' as const } : { dimColor: true }
-          return <Button key={`tab:${n}`} label={n === tab ? `▸ ${label}` : label} hotkey={String(n)} plain {...style} onPress={() => selectTab($, n, extras.options)} />
+          return <Button key={`tab:${n}`} label={n === tab ? `▸ ${title}` : title} hotkey={String(n)} plain {...style} onPress={() => selectTab($, n, extras)} />
         })}
       </Box>
       <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
-        <Button key="dashboard" label="Dashboard" hotkey="d" variant="primary" plain onPress={() => snap !== null ? runSnapshotCommand($, snap, 'dashboard', extras) : runSelectedCommand($, 'dashboard', extras)} />
-        <Button key="refresh" label="Refresh" hotkey="r" plain onPress={() => refreshFromPane($, extras.options)} />
-        <Button key="watch" label={watchLabel(flags.watch)} hotkey="w" plain onPress={() => toggleWatchFromPane($, extras.options)} />
+        <Button key="dashboard" label={columns < 58 ? 'Web' : 'Dashboard'} hotkey="d" variant="primary" plain onPress={() => snap !== null ? runSnapshotCommand($, snap, 'dashboard', extras) : runSelectedCommand($, 'dashboard', extras)} />
+        {!phase ? <Button key="refresh" label={compact ? 'Sync' : 'Refresh'} hotkey="r" plain onPress={() => refreshFromPane($, extras.options)} /> : null}
+        {selected ? (!phase ? <Button key="unpin" label="Live" hotkey="0" variant="primary" plain onPress={() => refreshFromPane($, extras.options, true)} /> : null) :
+          <Button key="watch" label={watchLabel(flags.watch)} hotkey="w" plain onPress={() => toggleWatchFromPane($, extras.options)} />}
         <Button key="expand" label={expanded ? 'Restore' : 'Expand'} hotkey="f" plain onPress={() => resizePane($, extras.options, expanded, inline)} />
-        <Button key="close" label="Close" hotkey="x" plain onPress={() => closeFromPane($, extras.options)} />
+        {close}
       </Box>
+      {phase ? <Text color="permission" weight="semibold" wrap="wrap">⏳ {phase}</Text> : null}
+      {selected ? <Text color="warning" wrap="truncate-end">{`Pinned · ${clip(pinLabel, Math.max(8, columns - 26))} · manual refresh`}</Text> : null}
+      {body}
+      {link && mode !== 'review' && mode !== 'detail' ? <Button key="copy-url" label={dashboards.insight ? 'Copy dashboard URL' : 'Copy comparison URL'} hotkey="c" plain onPress={async press => {
+        const result = await $.ui.copy({ text: link.url, surface: press.surface }).catch(() => null)
+        $.ui.toast(result?.isCopied ? 'URL copied.' : 'Clipboard unavailable. Select and copy the URL manually.')
+      }} /> : null}
       {dashboards.insight ? <Text dimColor wrap="wrap">{`Dashboard: ${dashboards.insight.url}`}</Text> : null}
       {dashboards.converge ? <Text dimColor wrap="wrap">{`Compare: ${dashboards.converge.url}`}</Text> : null}
-      <Box flexDirection="column">
-        {tab === 1 && e.props.scroll.bodyRows < 24 ? null : <Text weight="semibold">{TABS[tab - 1] ?? TABS[0]}</Text>}
-        {snap?.transcript.capture_session_id !== undefined ? <Text dimColor wrap="wrap">{`Captured session: ${snap.transcript.capture_session_id}`}</Text> : null}
-        {columns >= 72 && e.props.scroll.bodyRows >= 24 ? <Text dimColor wrap="wrap">{TAB_GUIDES[tab - 1] ?? TAB_GUIDES[0]}</Text> : null}
-      </Box>
-      {body}
       {footer ? <Text dimColor>{footer}</Text> : null}
     </Box>
   )
 }
-
-/** Explain the question each diagnostic tab answers, without adding controls. */
-const TAB_GUIDES = [
-  'Session health and recent activity. Start with the top issues below.',
-  'Tool usage, failures, files touched, and skills used.',
-  'Ranked findings with evidence, affected steps, and suggested next checks.',
-  'Repeated behavior that may explain wasted work or failures.',
-  'Agent workload and when each agent was active.',
-  'Transcript context estimates alongside Claude Code’s current context usage.',
-  'Recent steps in order. Open Dashboard to inspect the full workflow.',
-] as const

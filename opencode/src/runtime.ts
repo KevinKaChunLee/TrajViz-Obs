@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { setupPhase } from './setup-progress.js'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { mkdir, readFile, writeFile, rename, access, unlink } from 'node:fs/promises'
 import { constants, accessSync } from 'node:fs'
@@ -32,7 +34,7 @@ function setupFailure(message: string, stderr: string): string {
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '')
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s]*@/gi, '$1[redacted]@')
     .replace(/([a-z][a-z0-9+.-]*:\/\/[^?#\s]+)[?#][^\s]*/gi, '$1?[redacted]')
-  const lines = clean.split('\n').map(line => line.trim()).filter(Boolean)
+  const lines = clean.split('\n').map(line => line.trim()).filter(line => line && !setupPhase(line))
   const relevant = lines.filter(line => /\b(error|failed|failure|could not|cannot|no matching|not found|timed out|refused|denied|ssl|certificate)\b/i.test(line))
   const tail = (relevant.length ? relevant : lines).slice(-6).join('\n').slice(-1600)
   return tail ? `${message.replace(/; see the setup progress above\.?/i, '.')}\nSetup output:\n${tail}` : message
@@ -63,11 +65,19 @@ export function stopChild(child: ChildProcessWithoutNullStreams): void {
   }
 }
 
+type Progress = (message: string) => void
+// A setup with an alternate source uses a separate Runtime within the same command.
+const progressScope = new AsyncLocalStorage<Progress>()
+
+export class RuntimeUnavailable extends Error {}
+
 export class Runtime {
   readonly cache: string
   readonly children = new Set<ChildProcessWithoutNullStreams>()
   private environment?: Environment
   private preparing?: Promise<Environment>
+  private readonly observers = new Set<Progress>()
+  private phase?: string
   private closed = false
   readonly bridge: string
   private readonly protectedInputs?: () => readonly string[]
@@ -75,6 +85,22 @@ export class Runtime {
     this.cache = path.resolve(cwd, options.cacheRoot ?? path.join(process.env.XDG_CACHE_HOME ?? path.join(homedir(), '.cache'), 'trajviz-obs', host.cacheNamespace ?? 'opencode2'))
     this.bridge = host.bridge ?? fileURLToPath(new URL(/* @vite-ignore */ '../runtime/bridge/', import.meta.url))
     this.protectedInputs = host.protectedInputs
+  }
+  /** Only commands that actually join this install receive its status. */
+  async withSetupProgress<T>(listener: Progress, work: () => Promise<T>): Promise<T> {
+    let active = true
+    const report = (message: string) => {
+      if (active && !this.closed) {
+        try { listener(message) } catch { /* a dismissed UI must not interrupt installation */ }
+      }
+    }
+    try { return await progressScope.run(report, work) }
+    finally { active = false }
+  }
+  private progress(message: string): void {
+    if (this.phase === message) return
+    this.phase = message
+    for (const report of this.observers) report(message)
   }
   spawn(argv: readonly string[]): ChildProcessWithoutNullStreams {
     if (this.closed) throw new Error('The obs plugin is unloading.')
@@ -90,7 +116,7 @@ export class Runtime {
     if (error.code === 'unsupported_trajviz' && this.environment?.python === argv[0]) this.environment = undefined
     const message = error.message ?? 'Bridge operation failed.'
     const setup = error.code === 'setup_failed' && typeof message === 'string'
-      && /see the setup progress above/i.test(message) && argv.some(value => path.basename(value) === 'bootstrap.py')
+      && /see the setup progress above|check the package source, network access and cache permissions/i.test(message) && argv.some(value => path.basename(value) === 'bootstrap.py')
     return new Error(setup ? setupFailure(message, stderr) : message)
   }
   async execute<T>(argv: readonly string[], signal?: AbortSignal, timeout = 120_000, maxBytes = 4 * 1024 * 1024, raw = false): Promise<T> {
@@ -105,7 +131,32 @@ export class Runtime {
       signal?.addEventListener('abort', abort, { once: true })
       const timer = setTimeout(() => fail(new Error(`Operation exceeded ${Math.round(timeout / 1000)} seconds.`)), timeout)
       child.stdout.on('data', chunk => { bytes += Buffer.byteLength(chunk); if (bytes > maxBytes) fail(new Error('Bridge output exceeded its size limit. Export a smaller view.')); else stdout += chunk })
-      child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-65536) })
+      const bootstrap = argv.at(-2) === '--request' && path.basename(argv.at(-3) ?? '') === 'bootstrap.py'
+      // Setup is shared across sessions. Inference progress belongs only to
+      // the invoking command and must never echo provider stderr.
+      const operation = path.basename(argv[2] ?? '') === 'trajviz_obs_cli.py'
+        ? argv.slice(argv[3] === '--host-parent' ? 5 : 3).find(arg => !arg.startsWith('--host-input=')) : undefined
+      const modelProgress = (operation === 'fixes' || operation === 'label') && argv.includes('--plan-hash')
+        ? progressScope.getStore() : undefined
+      let partial = ''
+      child.stderr.on('data', (chunk: string) => {
+        stderr = (stderr + chunk).slice(-65536)
+        if ((!bootstrap && !modelProgress) || failure || this.closed) return
+        const lines = (partial + chunk).split(/[\r\n]/)
+        const tail = lines.pop()!
+        partial = tail.length <= 64 ? tail : '…'
+        for (const line of lines) {
+          if (modelProgress) {
+            const step = /^obs-model: (fixes|label) ([1-9]\d{0,5})\/([1-9]\d{0,5})$/.exec(line)
+            if (step && step[1] === operation && Number(step[2]) <= Number(step[3])) {
+              modelProgress(`${operation === 'label' ? 'Labeling' : 'Reviewing issues'} · Call ${step[2]} of ${step[3]}…`)
+            }
+          } else {
+            const phase = setupPhase(line)
+            if (phase) this.progress(phase)
+          }
+        }
+      })
       child.once('error', error => { failure = error })
       child.once('close', code => {
         clearTimeout(timer); signal?.removeEventListener('abort', abort)
@@ -113,10 +164,20 @@ export class Runtime {
         try {
           if (raw) { if (code !== 0) throw new Error(stderr || 'Command failed'); resolve(stdout as T); return }
           const doc = JSON.parse(stdout)
-          if (doc?.error) throw this.bridgeError(argv, doc.error, stderr)
+          // A completed analysis can include a provider error alongside
+          // a display reply and usage. Keep that distinct from CLI failures.
+          if (doc?.error && !(code === 0 && typeof doc.error === 'string' && typeof doc.reply === 'string')) {
+            throw this.bridgeError(argv, doc.error, stderr)
+          }
+          if (bootstrap && code !== 0) throw new Error(`Obs setup exited with ${code ?? 'a signal'}. Check Python and retry setup.`)
           if (code !== 0) throw new Error(`Bridge exited ${code}: ${stderr.trim().split('\n').slice(-1).join('')}`)
           resolve(doc as T)
-        } catch (error) { reject(error instanceof SyntaxError ? new Error(`Bridge returned no valid result: ${stderr.trim().split('\n').slice(-1).join('')}`) : error) }
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) { reject(error); return }
+          // An interrupted bootstrap can leave private package URLs on stderr.
+          reject(new Error(bootstrap ? 'Obs setup returned no valid result. Check Python and retry setup.'
+            : `Bridge returned no valid result: ${stderr.trim().split('\n').slice(-1).join('')}`))
+        }
       })
     })
   }
@@ -132,7 +193,7 @@ export class Runtime {
     this.environment = undefined
     return this.ready(extras, signal)
   }
-  async ready(extras: string[] = [], signal?: AbortSignal): Promise<Environment> {
+  async ready(extras: string[] = [], signal?: AbortSignal, install = true): Promise<Environment> {
     signal?.throwIfAborted()
     const source = this.source
     const pythonOption = this.options.python ?? ''
@@ -140,9 +201,45 @@ export class Runtime {
       && runtimeMatches(source, env.trajviz) && (env.pythonOption ?? '') === pythonOption
       && typeof env.python === 'string' && path.isAbsolute(env.python)
       && Array.isArray(env.extras) && ['llm', 'charts', 'zstd', ...extras].every(e => env.extras.includes(e))
-    if (this.environment && matches(this.environment)) return this.environment
-    if (this.preparing) { await this.preparing; return this.ready(extras, signal) }
-    this.preparing = (async () => {
+    const verify = async (env: Environment) => {
+      try {
+        const actual = await this.execute<string>([env.python, '-I', '-c', VERSION_PROBE], signal, 10_000, 4096, true)
+        return actual.trim() === env.trajviz
+      } catch { signal?.throwIfAborted(); return false }
+    }
+    const unavailable = () => new RuntimeUnavailable('No compatible Obs runtime found. No packages were installed.')
+    const pinned = this.environment
+    if (pinned && matches(pinned)) {
+      // Normal commands use the pinned runtime. Doctor verifies that it still
+      // exists and matches without launching a repair or waiting for setup.
+      if (install || await verify(pinned)) return pinned
+      if (this.environment === pinned) this.environment = undefined
+      throw unavailable()
+    }
+    const listener = install && progressScope.getStore()
+    const observer = listener && ((text: string) => { if (!signal?.aborted) listener(text) })
+    if (observer) {
+      this.observers.add(observer)
+      if (this.phase) observer(this.phase)
+    }
+    if (install && this.preparing) {
+      // Cancelling a waiter must neither block behind nor kill another session's setup.
+      const pending = this.preparing
+      let cancel: (() => void) | undefined
+      try {
+        if (!signal) await pending
+        else await Promise.race([pending, new Promise<never>((_, reject) => {
+          cancel = () => reject(new Error('Cancelled.'))
+          if (signal.aborted) cancel()
+          else signal.addEventListener('abort', cancel, { once: true })
+        })])
+      } finally {
+        if (cancel) signal?.removeEventListener('abort', cancel)
+        if (observer) this.observers.delete(observer)
+      }
+      return this.ready(extras, signal)
+    }
+    const prepare = async () => {
       try {
         const prior: Environment = JSON.parse(await readFile(path.join(this.cache, 'state.json'), 'utf8'))
         const relativeSource = /^(?:\.\.?[/\\]|~[/\\])/.test(source) && !source.startsWith('~')
@@ -151,10 +248,11 @@ export class Runtime {
         if (matches(prior) && managed && (!relativeSource || prior.sourceCwd === this.cwd) && await exists(prior.python)) {
           // A copied or damaged cache can claim the right version. Verify the
           // interpreter once before pinning this generation for the session.
-          const actual = await this.execute<string>([prior.python, '-I', '-c', VERSION_PROBE], signal, 10_000, 4096, true)
-          if (actual.trim() === prior.trajviz) return prior
+          if (await verify(prior)) return prior
         }
       } catch { signal?.throwIfAborted() }
+      if (!install) throw unavailable()
+      this.progress('Checking Python for TrajViz setup…')
       let host: string[] | undefined
       if (!this.options.python) {
         try { await this.execute(['uv', '--version'], signal, 10_000, 65536, true); host = ['uv', 'run', '--no-project', '--python', '>=3.11', '--', 'python', '-I'] } catch { signal?.throwIfAborted() }
@@ -175,11 +273,18 @@ export class Runtime {
       const installed = await this.execute<Environment>([...host, path.join(this.bridge, 'bootstrap.py'), '--request', JSON.stringify(request)], signal, 600_000, 65536)
       if (!matches(installed)) throw new Error('TrajViz setup returned an incompatible environment. Check trajvizSource and reload the plugin.')
       return installed
-    })()
-    try { this.environment = await this.preparing; return this.environment } finally { this.preparing = undefined }
+    }
+    // Doctor neither initiates nor waits for a potentially long-running installer.
+    if (!install) return prepare()
+    this.preparing = prepare()
+    try { this.environment = await this.preparing; return this.environment } finally {
+      this.preparing = undefined
+      this.phase = undefined
+      if (observer) this.observers.delete(observer)
+    }
   }
   async argv(args: readonly string[], signal?: AbortSignal, extras: string[] = []): Promise<string[]> {
-    const env = await this.ready(extras, signal)
+    const env = await this.ready(extras, signal, args[0] !== 'doctor')
     return [env.python, '-I', path.join(this.bridge, 'trajviz_obs_cli.py'), ...(process.platform === 'win32' ? [] : ['--host-parent',String(process.pid)]),
       ...(this.protectedInputs?.() ?? []).map(file => `--host-input=${file}`), ...args]
   }

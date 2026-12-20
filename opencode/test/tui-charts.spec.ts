@@ -17,7 +17,13 @@ test('native charts preserve gaps, zeroes, colors and cell bounds across termina
       durations:{steps:[0,1,2,3,4,5],seconds:[0,null,1,5,2,10],outliers:[5]},
       context:{turns:[0,1,2,3,4,5],occupancy:[0,10,null,40,30,80],compactions:[2]},
     }
-    source.tools.by_tool=[{tool:'读取配置🧪\\nnext line',calls:1000,errors:1,unknown:0},{tool:'one',calls:1,errors:0,unknown:0}]
+    source.tools.by_tool=[
+      {tool:'读取配置🧪\\nnext line',calls:1000,errors:1,unknown:0},
+      {tool:'mixed',calls:1000,errors:500,unknown:0},
+      {tool:'rare',calls:1000,errors:1,unknown:0},
+      {tool:'partial',calls:1000,errors:1,unknown:null},
+      {tool:'one',calls:1,errors:0,unknown:0},
+    ]
     source.swimlane={total_steps:6,lanes:[{id:'main',label:'开发代理🧪\\nnext line',segments:[{start:0,end:1},{start:4,end:5}]}]}
     source.phases=[{name:'verify fix',start:3,end:5},{name:'understand',start:0,end:2}]
     const before = JSON.stringify(source), results=[]
@@ -61,7 +67,7 @@ test('native charts preserve gaps, zeroes, colors and cell bounds across termina
     if(item.chart==='overview') {
       expect(item.frame).toContain('Tokens / step')
       expect(item.frame).toContain('Step time')
-      expect(item.frame.replace(/\s/g,'')).toContain('Excludesrecordedsubagentwaits.SeeTimelineforfullduration.')
+      expect(item.frame.replace(/\s/g,'')).toContain('Steptimeexcludesrecordedsubagentwaits.SeeTimelineforfullduration.')
       expect(item.frame).toMatch(/Flags +[—-] +!/)
       expect(item.frame).not.toMatch(/Seconds[^\n]*[?—]/)
       expect(item.frame).toContain(item.mode === 'dumb' ? '- incomplete' : '— incomplete')
@@ -71,13 +77,21 @@ test('native charts preserve gaps, zeroes, colors and cell bounds across termina
       expect(item.frame.replace(/\s/g,'').match(/Latestphase:verifyfix/g)).toHaveLength(1)
       if(item.mode==='color')expect(item.colors).toContain('0,0,255,255')
     }
-    if(item.chart==='tools')expect(item.frame.replace(/\s/g,'')).toContain('1call·')
+    if(item.chart==='tools') {
+      expect(item.frame.replace(/\s/g,'')).toContain('1call·')
+      expect(item.frame).toMatch(item.mode === 'dumb' ? /mixed +#+x+/ : /mixed +█+×+/)
+      expect(item.frame).toMatch(item.mode === 'dumb' ? /rare +#+x\s/ : /rare +█+×\s/)
+      expect(item.frame).toMatch(item.mode === 'dumb' ? /partial +x-+/ : /partial +×—+/)
+    }
     if(item.chart==='healthy'){
       expect(item.frame).not.toMatch(/Flags|incomplete|compaction|outlier|subagent waits|_ zero|\?/)
-      expect(item.frame).toMatch(/Fresh +\S+ +1\b/)
-      expect(item.frame).toMatch(/Cache read +\S+ +20k\b/)
-      expect(item.frame).toMatch(/Cache write +\S+ +10\b/)
-      expect(item.frame).toMatch(/Output +\S+ +4\b/)
+      expect(item.frame).toContain('shared scale')
+      expect(item.frame).toMatch(item.mode === 'dumb' ? /Fresh +\.\. +1\b/ : /Fresh +▁▁ +1\b/)
+      expect(item.frame).toMatch(item.mode === 'dumb' ? /Cache read +=@ +20k\b/ : /Cache read +▄█ +20k\b/)
+      expect(item.frame).toMatch(item.mode === 'dumb' ? /Cache write +\.\. +10\b/ : /Cache write +▁▁ +10\b/)
+      expect(item.frame).toMatch(item.mode === 'dumb' ? /Output +\.\. +4\b/ : /Output +▁▁ +4\b/)
+      expect(item.frame).toMatch(item.mode === 'dumb' ? /Seconds +=@ +2\.0s/ : /Seconds +▄█ +2\.0s/)
+      expect(item.frame).toMatch(item.mode === 'dumb' ? /% window +\.: +20%/ : /% window +▁▂ +20%/)
     }
     if(!['overview','healthy'].includes(item.chart))expect(item.frame).not.toContain('Latest phase:')
     if(item.chart==='agents'){
@@ -85,6 +99,68 @@ test('native charts preserve gaps, zeroes, colors and cell bounds across termina
       expect(item.frame.replace(/\s/g,'').split('/obsviewagent_swimlane')).toHaveLength(2)
     }
     if(item.mode==='dumb')expect(item.frame).not.toMatch(/[█▁▂▃▄▅▆▇━]/)
+  }
+})
+
+test('compact Overview keeps all six traces aligned with their peaks in one viewport', () => {
+  const code = `
+    import { testRender } from '@opentui/solid'
+    import { TerminalCharts, terminalPalette } from './src/tui-charts.tsx'
+    import { SNAPSHOT } from '../hooks/testdata/snapshot.ts'
+    process.env.TERM='xterm-256color'
+    process.env.NO_COLOR='1'
+    const palette = terminalPalette({text:{base:'#ffffff'}})
+    const snapshot = structuredClone(SNAPSHOT)
+    snapshot.counts.agents = 1
+    snapshot.timeline = []
+    snapshot.phases = []
+    snapshot.context = {...snapshot.context, window:100, window_note:'Additional context note'}
+    const steps = Array.from({length:200}, (_,i) => i)
+    const fill = value => steps.map(() => value)
+    snapshot.series = {
+      tokens:{steps, fresh:fill(200), cache_read:fill(180000), cache_write:fill(1000), output:fill(45000)},
+      durations:{steps, seconds:fill(352.4), outliers:[]},
+      context:{turns:steps, occupancy:fill(12), compactions:[]},
+    }
+    snapshot.swimlane = {total_steps:steps.length, lanes:[]}
+    const results = []
+    for (const width of [23,24,32,56,72]) for (const mode of ['overview','context']) {
+      snapshot.series.durations.outliers = width === 56 ? [20] : []
+      snapshot.series.context.compactions = width === 56 ? [150] : []
+      const view = await testRender(() => <TerminalCharts snapshot={snapshot} width={width} palette={palette} mode={mode} compact/>, {width, height:40, screenMode:'alternate-screen', consoleMode:'disabled'})
+      try {
+        await view.renderOnce(); await view.flush()
+        results.push({width, mode, frame:view.captureCharFrame().trimEnd()})
+      } finally { await view.dispose() }
+    }
+    console.log(JSON.stringify(results))
+  `
+  const output = execFileSync(process.execPath, ['--preload', '@opentui/solid/preload', '--eval', code], {
+    cwd:fileURLToPath(new URL('..', import.meta.url)), encoding:'utf8', timeout:10_000,
+  })
+  for (const {width, mode, frame} of JSON.parse(output) as {width:number; mode:string; frame:string}[]) {
+    const left = Math.min(12, Math.floor(width * 0.4))
+    const peaks = width >= 24 && mode === 'overview'
+    const cells = Math.min(48, width - left - (peaks ? 7 : 0))
+    if (!peaks) {
+      expect(frame).toContain('▁'.repeat(cells))
+      expect(frame.replace(/\s/g, '')).toContain('Additionalcontextnote')
+      continue
+    }
+    expect(frame).not.toContain('Additional context note')
+    expect(frame).toContain('peak')
+    if (width === 56) {
+      expect(frame).toMatch(/Outlier +!/)
+      expect(frame).toMatch(/Compaction +C/)
+      expect(frame).toContain('Outlier steps: 20')
+      expect(frame.split('\n')).toHaveLength(11)
+    } else expect(frame.split('\n').length).toBeLessThanOrEqual(width < 32 ? 10 : 8)
+    const rows = frame.split('\n').filter(line => /[▁-█]/.test(line))
+    expect(rows.map(line => line.slice(left).trimEnd())).toEqual([
+      '▁'.repeat(cells) + ' 200', '█'.repeat(cells) + ' 180k',
+      '▁'.repeat(cells) + ' 1k', '▂'.repeat(cells) + ' 45k',
+      '█'.repeat(cells) + ' 5m52s', '▁'.repeat(cells) + ' 12%',
+    ])
   }
 })
 

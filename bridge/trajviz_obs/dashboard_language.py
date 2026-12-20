@@ -111,6 +111,10 @@ _KPI_DETAILS = {
     r"([\d.]+)% success — (\d+) failures out of (\d+) calls": r"共调用 \3 次，失败 \2 次，成功率 \1%",
     r"No tool calls": "没有工具调用",
     r"Tool outcomes were not recorded for every call": "部分工具调用缺少结果记录",
+    r"Recorded outcomes (\d+)/(\d+) · (\d+) failed": r"已记录 \1/\2 次调用结果，其中 \3 次失败",
+    r"Recorded outcomes (\d+)/(\d+)": r"已记录 \1/\2 次调用结果",
+    r"Token totals recorded for (\d+)/(\d+) steps": r"\1/\2 个步骤记录了 Token 总数",
+    r"Cache reads recorded for (\d+)/(\d+) steps": r"\1/\2 个步骤记录了缓存读取量",
     r"(\d+) issues? — review Overview Issues": r"共 \1 个问题，点击查看详情",
     r"No major workflow issues detected": "未发现主要工作流问题",
     r"No timing/output-token data": "缺少计时或输出 Token 数据",
@@ -136,6 +140,7 @@ def localize_kpis(markup: str) -> str:
                 return match.expand(replacement)
         return None
 
+    markup = markup.replace("<div class='ov-kpi-value'>n/a</div>", "<div class='ov-kpi-value'>—</div>")
     for detail in re.findall(r" title='([^']+)' data-status=", markup):
         parts = [translate(part) for part in re.split(r"; |\. ", detail)]
         if not all(parts):

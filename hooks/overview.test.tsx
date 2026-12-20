@@ -5,7 +5,7 @@ import type { EmptySnapshot, RefreshState } from '../types'
 import { BridgeError } from './lib/bridge'
 import { BUSY_STALE_MS, captureSnapshot, mintId, parseSnapshotId, provenanceLine, storeSnapshot, takeSnapshot } from './lib/snapshot'
 import { claimRefresh, releaseRefresh } from './lib/state'
-import { rememberTranscript, selectSession } from './lib/session'
+import { rememberTranscript } from './lib/session'
 import { errorRow } from './commands/overview'
 import { SNAPSHOT } from './testdata/snapshot'
 import { sha256 } from './lib/identity'
@@ -185,14 +185,15 @@ test('--session resolves through the bridge and snapshots as kind other', async 
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const out = await obs($, '--session bbb')
   expect(out.text!.split('\n')[0]).toMatch(/^obs snapshot 1 · /)
-  expect(out.context![0]).toContain(importedArtifacts)
+  expect(out.context).toBeUndefined()
+  expect(out.text).toContain('Saved session · bbb333 · one-time view')
   expect(ran.map(r => r.slice(3))).toEqual([
     ['resolve', '--cwd', CWD, '--config-dir', `${HOME}/.claude`, '--session', 'bbb'],
     ['snapshot', '--transcript', '/p/bbb333.jsonl', '--artifacts', importedArtifacts, '--kind', 'other'],
   ])
 })
 
-for (const imported of [false, true]) test(`a fresh ${imported ? 'imported' : 'current'} snapshot advertises the artifacts directory used by later commands`, async ($, on) => {
+for (const imported of [false, true]) test(`a fresh ${imported ? 'imported' : 'current'} snapshot only directs the live tool to live artifacts`, async ($, on) => {
   const path = imported ? '/saved/trajectory.jsonl' : DERIVED
   const id = imported ? 'trajectory' : 'abc'
   const { ran } = host(on, { bridge: {
@@ -203,7 +204,8 @@ for (const imported of [false, true]) test(`a fresh ${imported ? 'imported' : 'c
   const out = await obs($, imported ? '--session /saved/trajectory.jsonl' : 'overview')
   const call = ran.find(argv => argv[3] === 'snapshot')!
   const artifacts = call[call.indexOf('--artifacts') + 1]!
-  expect(out.context![0]).toContain(`go under ${artifacts} (`)
+  if (imported) expect(out.context).toBeUndefined()
+  else expect(out.context![0]).toContain(`go under ${artifacts} (`)
 })
 
 test('ambiguous --session lists the candidates with their start times', async ($, on) => {
@@ -373,7 +375,7 @@ test('/clear while context usage is resolving cancels the old transcript before 
   expect(w.state.get('refresh')?.value).toMatchObject({ lastRunAt: 0, busy: false })
 })
 
-test('switching captured sessions in one file invalidates an older pending snapshot and isolates artifacts', async () => {
+test('switching live conversations during a saved capture invalidates an older pending snapshot and isolates artifacts', async () => {
   const path = '/source/capture.json'
   const w = fake({ state: { session: { transcriptPath: DERIVED, sessionId: 'abc', selected: { path, id: 'capture', label: 'A', captureSessionId: 'A' } } },
     bridge: { resolve: json({ path, session_id: 'capture' }) } })
@@ -392,11 +394,11 @@ test('switching captured sessions in one file invalidates an older pending snaps
   expect(call[call.indexOf('--session-id') + 1]).toBe('A')
   expect(call[call.indexOf('--artifacts') + 1]).toMatch(/\/sessions\/captures\/[a-f0-9]{64}$/)
   expect(call).not.toContain('--window')
-  await selectSession(w.$, { path, id: 'capture', label: 'B', captureSessionId: 'B' })
+  await rememberTranscript(w.$, { transcript_path: '/t/b.jsonl', session_id: 'b', source: 'resume' })
   release()
   await expect(pending).rejects.toMatchObject({ code: 'session_changed' })
   expect(w.state.get('latest')?.value).toBeNull()
-  expect(w.state.get('session')?.value).toMatchObject({ selected: { captureSessionId: 'B' } })
+  expect(w.state.get('session')?.value).toMatchObject({ selected: null, sessionId: 'b' })
 })
 
 test('provenance line and its id', () => {

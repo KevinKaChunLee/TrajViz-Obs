@@ -1,8 +1,15 @@
 /** Presentation-only facts shared by the terminal and Desktop renderers. */
 import type { Agent, EmptySnapshot, HealthRow, Snapshot } from './types.js'
 import { metricName, safeText } from './tui-model.js'
+import { autoFixId, issueNumber, statusIcon } from './shared/display.js'
 
 export type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'agent'
+export function fixPreviewRows(message: string): { text: string; tone: Tone }[] {
+  return safeText(message).split('\n').map(text => ({
+    text, tone: text.startsWith('+ ') ? 'success' : text.startsWith('⚠') ? 'warning' : 'neutral',
+  }))
+}
+
 export function comparisonTone(status: string | undefined): Tone {
   switch (status) {
     case 'improved': return 'success'
@@ -57,8 +64,8 @@ export function healthRowTone(snapshot: Snapshot, row: HealthRow): Tone {
 
 /** Some metrics carry a placeholder verdict even when there was no evidence. */
 export function healthRowLabel(snapshot: Snapshot, row: HealthRow): string {
-  return healthRowTone(snapshot, row) === 'neutral' && healthTone(row.status) !== 'neutral'
-    ? 'Unavailable' : healthStatusLabel(row.status)
+  const tone = healthRowTone(snapshot, row)
+  return tone === 'neutral' ? '— Unavailable' : statusIcon(tone) + ' ' + healthStatusLabel(row.status)
 }
 
 export function metricTone(snapshot: Snapshot, label: string): Tone {
@@ -98,6 +105,9 @@ export function resultFragments(input: string, snapshot?: Snapshot | EmptySnapsh
   const text = safeText(input)
   const facts = snapshot && !snapshot.empty && safeText(snapshot.text) === text ? snapshot : undefined
   const structured = record(data), view = record(structured.view), inline = record(structured.inline)
+  if (structured.dirty === true && typeof structured.instruction === 'string' && structured.text === input) {
+    return fixPreviewRows(text).map(({ text, tone }, i) => ({ text: i ? '\n' + text : text, tone }))
+  }
   const rows = typeof view.id === 'string' && typeof inline.table === 'string'
   if (!facts && !rows) return [{ text }]
   const result: Fragment[] = []
@@ -122,7 +132,11 @@ export function resultFragments(input: string, snapshot?: Snapshot | EmptySnapsh
       for (const key of ['Health:', 'Context:', 'Issues:', 'Bottlenecks:']) if (line.startsWith(key)) mark(key, 'info', 'key')
       if (line.startsWith('Health:')) for (const row of facts.health) {
         const label = metricName(row.metric)
-        mark(`${line.includes(label) ? label : safeText(row.metric)} ${row.status}`, healthRowTone(facts, row), 'value')
+        const title = line.includes(label) ? label : safeText(row.metric)
+        const tone = healthRowTone(facts, row)
+        // Older saved summaries used raw provider statuses.
+        const current = title + ' ' + safeText(row.label) + ' (' + healthRowLabel(facts, row) + ')'
+        mark(line.includes(current) ? current : title + ' ' + row.status, tone, 'value')
       }
       if (line.startsWith(`${facts.counts.assistant_steps.toLocaleString('en-US')} assistant step`)) mark(line, 'info', 'value')
       if (line.startsWith('Context:')) {
@@ -132,7 +146,9 @@ export function resultFragments(input: string, snapshot?: Snapshot | EmptySnapsh
       if (inIssues) facts.issues.forEach((issue, index) => {
         const title = Array.from(safeText(issue.title || issue.kind || 'issue').trim().replace(/\s+/g, ' '))
         const shown = title.length > 100 ? title.slice(0, 99).join('') + '…' : title.join('')
-        if (line.startsWith(`${index + 1}. ${shown}`)) mark(shown, issue.kind === 'error' ? 'danger' : 'warning', 'value', String(index + 1).length + 2)
+        const id = issueNumber(issue, index)
+        const prefix = (id ? `${id}. ` : '• ') + (autoFixId(issue) ? '[auto-fix] ' : '')
+        if (line.startsWith(prefix + shown)) mark(shown, issue.kind === 'error' ? 'danger' : 'warning', 'value', prefix.length)
       })
     } else if (rows) {
       // A row card's field name is syntax, not a severity inferred from its value.

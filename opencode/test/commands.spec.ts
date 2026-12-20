@@ -3,10 +3,11 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { Backend, SourceRef } from '../src/backend.js'
+import { commandUsageOutcome } from '../src/telemetry.js'
 import { runCommand } from '../src/commands.js'
 import { pageArguments, parseExtras, validateArguments } from '../src/command-args.js'
 import type { Options } from '../src/runtime.js'
-import { argvValue, parseArgs, quoteOption, valueArgv } from '../src/shared/args.js'
+import { HELP_TOPICS, argvValue, parseArgs, quoteOption, valueArgv } from '../src/shared/args.js'
 
 function fixture(responses: Record<string, unknown> = {}, options: Options = {}) {
   const calls: { argv: string[]; timeout?: number }[] = []
@@ -40,6 +41,31 @@ function fixture(responses: Record<string, unknown> = {}, options: Options = {})
 }
 
 describe('OpenCode obs command contract', () => {
+  test('only a requesting terminal widens a validated non-JSON view window', async () => {
+    const { backend, calls, execute } = fixture({ view: {view: {title:'Tools'}, path:'tools.json', rows_total:1, inline:{table:'row'}} })
+    const run = (args: string) => runCommand(backend, { args, sessionID:'sid', runID:'id', prefetchView:true }, new AbortController().signal)
+    await run('view tool_usage --limit 2 --offset 7')
+    expect(calls.at(-1)?.argv.slice(-5)).toEqual(['tool_usage', '--limit', '500', '--offset', '7'])
+    await run('issues --limit 2 --json')
+    expect(calls.at(-1)?.argv.slice(-4)).toEqual(['issues', '--limit', '2', '--json'])
+    await execute('timeline --limit 3')
+    expect(calls.at(-1)?.argv.slice(-3)).toEqual(['workflow', '--limit', '3'])
+    await run('timeline --limit 501')
+    expect(calls).toHaveLength(3)
+  })
+
+  test('step lookup honors selections and invalid action combinations never reach the bridge', async () => {
+    const { execute, calls, selections } = fixture({ step: { text: 'Full command' } })
+    expect((await execute('step 0 --session other')).text).toBe('Full command')
+    expect(selections).toEqual(['other'])
+    expect(calls[0]?.argv.slice(-2)).toEqual(['--step', '0'])
+    for (const args of ['step', 'step -1', 'step 1.2', 'step 1 2', 'analyze --new --once', 'auto_fix --retry --issue 1',
+      'auto_fix --finish --retry', 'auto_fix --finish --session other', 'auto_fix --retry=no']) {
+      expect(validateArguments(args)).toBeDefined()
+    }
+    expect(calls).toHaveLength(1)
+  })
+
   test('only the 1.x sidebar receives the capture path for a pinned file', async () => {
     const { backend, execute } = fixture()
     Object.assign(backend, { resolve: async () => ({ sessionID: 'file-hash', path: '/tmp/session.json' }) })
@@ -59,19 +85,25 @@ describe('OpenCode obs command contract', () => {
     const v2 = fixture({ doctor })
     const result = await v2.execute('doctor')
     expect(result.data).toEqual(doctor)
-    expect(v2.calls).toEqual([{ argv: ['doctor', '--cwd', '/tmp/controlled project'], timeout: 120_000 }])
+    expect(v2.calls).toEqual([{ argv: ['doctor', '--cwd', '/tmp/controlled project', '--skip-llm-env'], timeout: 120_000 }])
     expect(result.text.split('\n')).toEqual([
-      'obs doctor', '  python        3.14.0', '  trajviz       0.7.1 at /runtime/trajviz',
-      '  plugins       native', '  extras        llm, charts installed; app not installed (/obs setup --extras app)',
-      '  attribution   available', '  llm env       not ready: ANALYZE_MODEL unset (names only)',
-      '  reference     TRAJVIZ_REFERENCE_ROOT unset', '  llm mode      session', '  host          OpenCode 2.5.1',
+      'obs doctor', '', 'Core · ✓ Ready', '  host          OpenCode 2.5.1',
+      '  python        3.14.0', '  trajviz       0.7.1 at /runtime/trajviz', '  plugins       native',
+      '', 'Optional', '  llm mode      session', '  dashboard     On demand · /obs dashboard',
+      '  extras        llm, charts', '  attribution   available',
     ])
     const v1 = fixture({ doctor })
     Object.assign(v1.backend, { isV1: true })
     Object.assign(v1.backend.ctx.app, { version: '' })
-    expect((await v1.execute('doctor')).text).toEndWith('  llm mode      off\n  host          OpenCode terminal')
+    const off = await v1.execute('doctor')
+    expect(off.text).toContain('  llm mode      off')
+    expect(off.text).toContain('  host          OpenCode terminal')
+    expect(off.text).not.toContain('llm env')
     v1.backend.options.llm = 'env'
-    expect((await v1.execute('doctor')).text).toContain('  llm mode      env')
+    const env = await v1.execute('doctor')
+    expect(env.text).toContain('Core · ✓ Ready')
+    expect(env.text).toContain('  llm mode      env\n  llm env       Set ANALYZE_MODEL')
+    expect(v1.calls[1]!.argv).toEqual(['doctor', '--cwd', '/tmp/controlled project'])
   })
 
   test('only native live dashboards receive trusted Prompt Explorer arguments, excluding imports, exports and comparisons', async () => {
@@ -144,8 +176,14 @@ describe('OpenCode obs command contract', () => {
     const { execute, calls } = fixture()
     const { text } = await execute('help')
     expect(text).toContain('OpenCode 2')
-    expect(text).toContain('telemetry_destination')
-    expect(text).toContain('enable_telemetry\n  disable_telemetry')
+    expect(text.split('\n').length).toBeLessThanOrEqual(22)
+    const all = (await execute('help all')).text
+    expect(all).toContain('telemetry_destination')
+    expect(all).toContain('enable_telemetry\n  disable_telemetry')
+    for (const topic of [...HELP_TOPICS, 'last', 'brief', 'cancel']) {
+      const page = await execute('help ' + topic)
+      expect(page.text).toContain('/obs ' + (topic === 'all' ? '<command>' : topic))
+    }
     expect(text).toContain('Start here:')
     expect(text).not.toContain('--taxonomy')
     const details = (await execute('help label')).text
@@ -167,6 +205,7 @@ describe('OpenCode obs command contract', () => {
     ]
     const result = await execute('sessions')
     expect(result.text).toContain('3 shown')
+    expect(result.text).toEndWith('Next: /obs pane --session <id>')
     expect(result.text).toContain('one · 2026-06-01 00:02:03 · 15 tokens · A B')
     expect(result.text).toContain('two · 2026-02-01 17:00:00 · 0 tokens · 1 file')
     expect(result.text).toContain('three · — · — tokens')
@@ -352,7 +391,8 @@ describe('OpenCode obs command contract', () => {
     const f = fixture(), selector = '/server/capture folder', id = '-A\nB'
     const result = await f.execute(`dashboard ${quoteOption('session', selector)} ${quoteOption('session-id', id)}`)
     const start = result.text.indexOf('/obs dashboard stop')
-    const stop = result.text.slice(start + 5, result.text.indexOf(' closes it.', start))
+    expect(result.text.slice(0, start)).toEndWith('Next: ')
+    const stop = result.text.slice(start + 5)
     expect(parseArgs(stop)).toMatchObject({ sub: 'dashboard', positional: ['stop'], flags: { session: selector, 'session-id': id } })
     await f.execute(stop)
     expect(f.stopped).toEqual([['dashboard', selector]])
@@ -365,7 +405,19 @@ describe('OpenCode obs command contract', () => {
     expect(selections).toEqual(['ses_current', 'ses_other'])
     expect(calls[0]!.argv.slice(-6)).toEqual(['--other', '/tmp/controlled project/ses_other.json', '--anchor-patch', '/tmp/patch file.diff', '--fuzzy-commands', '--reverse'])
     await execute('scorecard a b --labels first,second --no-self')
+    expect(selections.slice(2)).toEqual(['a', 'b'])
     expect(calls[1]!.argv.slice(-6)).toEqual(['--others', '/tmp/controlled project/a.json', '/tmp/controlled project/b.json', '--labels', 'first,second', '--no-self'])
+  })
+
+  test('scorecard can reverse the baseline but cannot reverse a missing current run', async () => {
+    const { execute, calls, selections } = fixture()
+    for (const command of ['scorecard a --no-self', 'scorecard a b --reverse --no-self']) {
+      expect(validateArguments(command)).toBeDefined()
+      expect(commandUsageOutcome(await execute(command))).toBe('rejected')
+    }
+    expect(selections).toHaveLength(0)
+    await execute('scorecard b --reverse')
+    expect(calls[0]!.argv.slice(-3)).toEqual(['--others', '/tmp/controlled project/b.json', '--reverse'])
   })
 
   test('passthrough commands retain arguments and labels use the OpenCode artifact namespace', async () => {
@@ -392,6 +444,27 @@ test('issue commands export saved sessions but only fork the current native sess
   Object.assign(backend, { isV1: true })
   expect((await execute('auto_fix --issue 2 --apply 0123456789abcdef01234567')).text).toContain('OpenCode 1')
   expect(calls).toHaveLength(2)
+})
+
+test('auto-fix forwards only explicit cleanup IDs and typed approvals from the current session', async () => {
+  const id = 'a'.repeat(24), token = 'b'.repeat(24)
+  const { execute, calls, selections, backend } = fixture({ auto_fix: { text: 'Review cleanup' } })
+  for (const bad of ['cleanup --confirm ' + token, 'cleanup bad', 'cleanup ' + id + ' --confirm invalid',
+    'cleanup ' + id + ' --apply ' + token, 'cleanup ' + id + ' --confirm ' + token + ' --session other',
+    '--cleanup ' + id, '--confirm ' + token, 'cleanup ' + id + ' --confirm ' + token + ' --retry']) {
+    expect(validateArguments('auto_fix ' + bad)).toBeTruthy()
+  }
+  await execute('auto_fix --finish')
+  await execute('auto_fix cleanup')
+  await execute('auto_fix cleanup ' + id)
+  await execute(`auto_fix cleanup ${id} --confirm ${token}`)
+  expect(selections).toEqual(Array(4).fill('ses_current'))
+  expect(calls.map(({ argv }) => argv.slice(argv.indexOf('--current-id') + 2))).toEqual([
+    ['--finish'], ['--cleanup', 'current'], ['--cleanup', id], ['--cleanup', id, '--confirm', token],
+  ])
+  Object.assign(backend, { isV1: true })
+  expect((await execute(`auto_fix cleanup ${id} --confirm ${token}`)).text).toContain('OpenCode 1')
+  expect(calls).toHaveLength(4)
 })
 
 test('a failed native fork releases an unused copy but keeps any possibly attached copy', async () => {

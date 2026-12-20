@@ -2,7 +2,7 @@
 
 ``compare`` runs ``tv.compare(reference=<other>, compared=<current>)``, the Insight dashboard's orientation
 (``--reverse`` flips it), and writes every ``comparison_views()`` view to ``<artifacts>/compare/<other-stem>.json``.
-``scorecard`` runs ``compare_runs()`` with the current session first (the baseline) unless ``--no-self`` and
+``scorecard`` runs ``compare_runs()`` with the same baseline (``--no-self`` omits the current session) and
 writes every ``run_group_views()`` view to ``<artifacts>/compare/scorecard.json``. ``labels`` reads a labels
 sidecar's views and, given a second sidecar, the phase comparison of the two. Each answers with a markdown
 ``text`` the mod prints.
@@ -15,6 +15,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -69,7 +70,7 @@ def _outcome_table(outcome: dict) -> str:
         return [render(outcome.get(f"{side}_{key}") if outcome.get(f"{side}_{key}_observed") is not False else None)
                 for side in ("reference", "compared")]
 
-    return _md_table(["", "reference", "compared"], [
+    return _md_table(["Metric", "reference", "compared"], [
         ["finished", *pair("success", _yes_no)], ["steps", *pair("steps", _num)], ["tokens", *pair("tokens", _num)],
         ["Elapsed", *pair("duration_s", _duration)], ["tool calls", *pair("tool_calls", _num)],
     ])
@@ -108,11 +109,27 @@ def _divergence(points: list | None) -> str:
     return f"Divergence points ({len(points)}): " + (" · ".join(parts) if parts else "none")
 
 
-def _compare_text(views: dict[str, tv.View]) -> str:
+def _capture_name(run: Trajectory | str) -> str:
+    """Show the native session ID in place of an immutable cache filename."""
+    if isinstance(run, str) or run.format not in {"opencode", "pi", "deveco"}:
+        return ""
+    match = re.fullmatch(r"source-([a-f0-9]{64})\.json", Path(run.source or "").name)
+    if not match:
+        return ""
+    metadata = run.raw.get("metadata")
+    sid = metadata.get("session_id") if isinstance(metadata, dict) else None
+    if not isinstance(sid, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", sid):
+        return f"Run {match[1][:10]}"
+    return sid if len(sid) <= 20 else f"{sid[:12]}…{sid[-5:]}"
+
+
+def _compare_text(views: dict[str, tv.View], reference: Trajectory, compared: Trajectory) -> str:
     summary = views["comparison_summary"].data
     outcome = summary.get("outcome") or {}
-    head = (f"Comparison: reference `{outcome.get('reference_filename')}` → compared "
-            f"`{outcome.get('compared_filename')}` (anchor: {summary.get('anchor_mode')}, "
+    ref_name = _capture_name(reference) or outcome.get("reference_filename")
+    cmp_name = _capture_name(compared) or outcome.get("compared_filename")
+    head = (f"Comparison: reference `{ref_name}` → compared "
+            f"`{cmp_name}` (anchor: {summary.get('anchor_mode')}, "
             f"evidence: {summary.get('evidence_level')})")
     lines = [_alignment(summary), _milestones(views["milestone_timeline"].data),
              _divergence(views["divergence"].data)]
@@ -202,7 +219,7 @@ def compare_sessions(current: Trajectory, other_path: str, *, anchor_patch: str 
     orientation = {"reference": ref_path, "compared": cmp_path}
     path = _views_file(destination, views, orientation=orientation)
     return {"path": path, "orientation": orientation, "summary": views["comparison_summary"].data,
-            "text": _compare_text(views)}
+            "text": _compare_text(views, reference, compared)}
 
 
 # -- scorecard -------------------------------------------------------------------
@@ -230,7 +247,8 @@ def _scorecard_text(views: dict[str, tv.View]) -> str:
     observed = (behavior.get("similarity_observed") or {}).get(baseline) or {}
     lines = [table, ""]
     if baseline is not None:
-        name = labels.get(baseline, baseline)
+        name = _cell(labels.get(baseline, baseline))
+        lines[:0] = [f"Baseline · {name}", ""]
         pairs = [f"{labels.get(rid, rid)} {_num(score if observed.get(rid) is not False else None)}"
                  for rid, score in similar.items() if rid != baseline]
         lines.append(f"Similarity to baseline {name}: " + (" · ".join(pairs) if pairs else "none"))
@@ -242,17 +260,23 @@ def _scorecard_text(views: dict[str, tv.View]) -> str:
 
 
 def scorecard(current: Trajectory | None, others: list[str], *, fuzzy: bool, labels: list[str] | None, no_self: bool,
-              out_dir: Path) -> dict:
-    """``compare_runs()`` over *current* (first, the baseline; left out with *no_self*, when *current* may be
-    ``None``) and *others*: ``{"path", "rows", "text"}``.
+              out_dir: Path, reverse: bool = False) -> dict:
+    """Use the first named run as baseline, or *current* with *reverse*.
+
+    Labels retain the command's original order (current, then named runs). The
+    engine uses the first source as its baseline for all pairwise patterns.
 
     Every ``run_group_views()`` view goes to ``out_dir/compare/scorecard.json``. A file TrajViz cannot read
     is a row with its ``error``; fewer than two runs raise ``BridgeError("compare_failed")``.
     """
     load_plugins()  # TrajViz loads the others itself (and with --no-self nothing went through load_run)
+    if no_self and reverse:
+        raise BridgeError("compare_failed", "--reverse needs the current session. Remove --no-self.")
+    if not others or (no_self and len(others) < 2) or (not no_self and current is None):
+        raise BridgeError("compare_failed", "A scorecard needs at least two runs. With --no-self, name two saved runs.")
     if current is not None and not no_self:
         _require_scorecard_transcript(current)
-    sources: list[Trajectory | str] = [] if no_self else [current]
+    sources: list[Trajectory | str] = []
     destination = out_dir / "compare" / "scorecard.json"
     if current is not None:
         protect_run_outputs(current, [destination])
@@ -266,15 +290,29 @@ def scorecard(current: Trajectory | None, others: list[str], *, fuzzy: bool, lab
         else:
             protect_run_outputs(loaded, [destination])
             sources.append(loaded)
+    if current is not None and not no_self:
+        sources.insert(0 if reverse else 1, current)
+        if labels and not reverse:
+            # Move the label with its source, even when only the current run was named.
+            labels = [labels[1] if len(labels) > 1 else "", labels[0], *labels[2:]]
     operation_runs = [run for run in sources if isinstance(run, Trajectory)
                       and run.raw.get("_otel", {}).get("mapping") == "operation"]
     usable = sum(isinstance(run, Trajectory) for run in sources) - len(operation_runs)
     if operation_runs and usable < 2:
         _require_scorecard_transcript(operation_runs[0])
+    names = list(labels or [])
+    names.extend([""] * (len(sources) - len(names)))
+    for index, source in enumerate(sources):
+        if not names[index]:
+            names[index] = _capture_name(source)
     try:
-        result = tv.compare_runs(sources, labels=labels, fuzzy_commands=fuzzy)
+        result = tv.compare_runs(sources, labels=names, fuzzy_commands=fuzzy)
     except ValueError as exc:
         raise BridgeError("compare_failed", str(exc)) from exc
+    # TrajViz falls back to the first readable run. That would silently change
+    # the question being answered if the requested baseline could not load.
+    if error := result["rows"][0].get("error"):
+        raise BridgeError("compare_failed", f"Cannot use the requested baseline: {error}")
     views = tv.run_group_views(project_scorecard(result, sources))
     path = _views_file(destination, views)
     return {"path": path, "rows": views["run_scorecard"].data, "text": _scorecard_text(views)}
@@ -379,12 +417,14 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--fuzzy-commands", action="store_true", help="Match shell commands loosely.")
     p.add_argument("--reverse", action="store_true", help="The current session as the reference instead.")
 
-    p = sub.add_parser("scorecard", help="A scorecard of the current session (the baseline) and other runs.")
+    p = sub.add_parser("scorecard", help="Compare runs against the first named run.")
     _session_args(p)
     p.add_argument("--others", required=True, nargs="+", metavar="P", help="The other runs.")
     p.add_argument("--fuzzy-commands", action="store_true", help="Match shell commands loosely.")
-    p.add_argument("--labels", type=_labels, default=None, metavar="A,B", help="Run names, in order.")
-    p.add_argument("--no-self", action="store_true", help="Leave the current session out (the first other leads).")
+    p.add_argument("--labels", type=_labels, default=None, metavar="A,B", help="Current run first, then named runs. With --no-self, named runs only.")
+    orientation = p.add_mutually_exclusive_group()
+    orientation.add_argument("--no-self", action="store_true", help="Compare only the named runs.")
+    orientation.add_argument("--reverse", action="store_true", help="Use the current session as the baseline.")
 
     p = sub.add_parser("labels", help="The label views of a step-labels sidecar, or two compared.")
     p.add_argument("--sidecar", required=True, help="The labels sidecar.")
@@ -410,7 +450,7 @@ def _scorecard(args: argparse.Namespace) -> dict:
             run = _load(args)
         except EmptySession as exc:
             return {"empty": True, "reason": exc.reason}
-    return scorecard(run, args.others, fuzzy=args.fuzzy_commands, labels=args.labels, no_self=args.no_self,
+    return scorecard(run, args.others, fuzzy=args.fuzzy_commands, labels=args.labels, no_self=args.no_self, reverse=args.reverse,
                      out_dir=_artifacts(args))
 
 
@@ -426,5 +466,5 @@ def _labels_cmd(args: argparse.Namespace) -> dict:
     folder.mkdir(parents=True, exist_ok=True)
     _write_json(destination, {"views": result.pop("views")})
     result["path"] = str(destination)
-    result["text"] += f"\nLabel views written to {destination}."
+    result["text"] += f"\n\nLabel views written to {destination}."
     return result

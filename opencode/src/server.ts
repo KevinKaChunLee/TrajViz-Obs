@@ -2,6 +2,7 @@ import { Plugin } from '@opencode/plugin'
 import { z } from 'zod'
 import { Backend } from './backend.js'
 import { Obs, type RunInput } from './rpc.js'
+import { parseArgs } from './shared/args.js'
 import { runCommand } from './commands.js'
 import { cancelModel } from './llm.js'
 import { errorMessage, type Page } from './tui-model.js'
@@ -48,6 +49,12 @@ export default Plugin.define({
     const lifetime = new AbortController()
     const tasks = new Set<Promise<unknown>>()
     const readers = new Map<AbortController, Promise<unknown>>()
+    const snapshots = new Map<string, AbortController>()
+    function withProgress<T>(runID: string, signal: AbortSignal, work: () => Promise<T>) {
+      return backend.runtime.withSetupProgress(text => {
+        if (!signal.aborted) void backend.progress(runID, text).catch(() => {})
+      }, work)
+    }
     const track = <T>(task: Promise<T>): Promise<T> => { tasks.add(task); void task.then(() => tasks.delete(task), () => tasks.delete(task)); return task }
     function read<T>(requested: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
       if (localUpdates.busy) return Promise.reject(new Error('Obs is updating its checkout. Let the update finish before refreshing diagnostics.'))
@@ -84,7 +91,7 @@ export default Plugin.define({
     })
     async function run(input: RunInput, surface: UsageSurface, requestSignal?: AbortSignal) {
       if (localUpdates.busy) return { text: 'Obs is updating its local checkout. Let it finish, then reload the plugin before running diagnostics.' }
-      if (jobs.has(input.runID)) throw new Error('This obs command is already running.')
+      if (jobs.has(input.runID) || snapshots.has(input.runID)) throw new Error('This obs command is already running.')
       const requested = report.enabled() ? usageFeature(input.args) : undefined
       // The client already reports the pane gesture. An overview here only seeds its saved session.
       const feature = input.paneSnapshot && requested === 'overview' ? undefined : requested
@@ -98,7 +105,8 @@ export default Plugin.define({
       jobs.set(input.runID, controller)
       const signal = AbortSignal.any([controller.signal, lifetime.signal, ...(requestSignal ? [requestSignal] : [])])
       try {
-        const result = await backend.withSources(input.useSynced, () => runCommand(backend, input, signal))
+        const result = await withProgress(input.runID, signal, () =>
+          backend.withSources(input.useSynced, () => runCommand(backend, input, signal)))
         // RPC's JSON codec rejects present-but-undefined optional properties.
         const response = JSON.parse(JSON.stringify(result)) as typeof result
         outcome = commandUsageOutcome(result)
@@ -146,15 +154,32 @@ export default Plugin.define({
       localUpdateStart: async (input, call) => { await localSource(input.sourcePath); call.signal.throwIfAborted(); return localUpdates.start(input) },
       localUpdatePoll: async input => { await localSource(input.sourcePath); return localUpdates.poll(input) },
       run: (input, call) => track(run(input, 'terminal', call.signal)),
-      start: async (input, call) => { call.signal.throwIfAborted(); return asyncJobs.start(input, fixed => track(run(fixed, 'desktop'))) },
+      start: async (input, call) => {
+        call.signal.throwIfAborted()
+        const {sub, flags} = parseArgs(input.args)
+        if (sub === 'auto_fix' && flags.retry) throw new Error('Use the interactive command to view the original prompt.')
+        return asyncJobs.start(input, fixed => track(run(fixed, 'desktop')))
+      },
       poll: async input => asyncJobs.poll(input),
       sync: input => track(backend.sync(input.source, input.requestID)),
       forked: async input => { backend.acceptFork(input.requestID, input.forkID); return {} },
       resolve: input => track(backend.resolve(input.sessionID, input.selector, input.captureSessionID)),
-      snapshot: (input, call) => read(call.signal, signal => backend.withSources(input.useSynced, () => backend.snapshot(input.sessionID, signal, input.selector, input.captureSessionID))),
+      snapshot: (input, call) => read(call.signal, async requested => {
+        const snapshot = (signal: AbortSignal) => backend.withSources(input.useSynced, () =>
+          backend.snapshot(input.sessionID, signal, input.selector, input.captureSessionID))
+        const id = input.progressID
+        if (!id) return snapshot(requested)
+        if (jobs.has(id) || snapshots.has(id)) throw new Error('This obs command is already running.')
+        const controller = new AbortController(), signal = AbortSignal.any([requested, controller.signal])
+        snapshots.set(id, controller)
+        try { return await withProgress(id, signal, () => snapshot(signal)) }
+        finally { snapshots.delete(id) }
+      }),
       usageStatus: async () => ({ enabled: report.enabled() }),
       usageInteraction: async input => { report(input); return {} },
       cancel: async input => {
+        const snapshot = snapshots.get(input.runID)
+        if (snapshot) { snapshot.abort(); return { cancelled: true } }
         const job = jobs.get(input.runID)
         job?.abort()
         const plan = cancelModel(backend, input.runID)

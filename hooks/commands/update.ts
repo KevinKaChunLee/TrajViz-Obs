@@ -4,6 +4,7 @@ import { displayText } from '../lib/format'
 import { publicationGeneration } from '../lib/publication'
 import { markOutcome } from '../lib/telemetry'
 import { restoreStatusLine } from '../lib/watch'
+import { confirmUpdate } from '../render/confirmation'
 import type { CommandContext } from './index'
 
 const NAME = 'trajviz-obs'
@@ -75,7 +76,7 @@ function installedRows(value: unknown): Installation[] {
   for (const row of value) {
     if (!object(row) || typeof row.id !== 'string' || !row.id.startsWith(`${NAME}@`)) continue
     if (typeof row.installPath !== 'string' || !row.installPath || typeof row.version !== 'string' || !row.version.trim()
-      || row.version.length > 128 || clean(row.version) !== row.version
+      || row.version.length > 128 || clean(row.version) !== row.version || /[\r\n\t\u2028-\u202e\u2066-\u2069]/.test(row.version)
       || !['user', 'project', 'local', 'managed'].includes(String(row.scope))
       || ((row.scope === 'project' || row.scope === 'local') && (typeof row.projectPath !== 'string' || !row.projectPath))
       || (row.projectPath !== undefined && (typeof row.projectPath !== 'string' || !row.projectPath))
@@ -143,13 +144,15 @@ async function targetIdentity($: EngineInterface, found: Target, configuration: 
   return JSON.stringify([row.id, row.scope, row.version, installed, project, folder, market, cacheStore, marketStore, sourceIdentity(source)])
 }
 
-async function revalidateTarget($: EngineInterface, configuration: string, expected: string): Promise<void> {
+async function revalidateTarget($: EngineInterface, configuration: string, expected: string, phase: 'review' | 'refresh'): Promise<void> {
   let identity: string | undefined
   try {
-    const current = await target($, await inventory($, configuration), configuration)
-    if (current) identity = await targetIdentity($, current, configuration)
+    if (await nativeConfiguration($) === configuration) {
+      const current = await target($, await inventory($, configuration), configuration)
+      if (current) identity = await targetIdentity($, current, configuration)
+    }
   } catch { /* A missing or changed registration is no longer the authorized update target. */ }
-  if (identity !== expected) throw new Error('The installation or marketplace source changed during refresh or could not be verified afterward. No plugin update was started; inspect /plugin and retry.')
+  if (identity !== expected) throw new Error(`The installation or marketplace source changed during ${phase} or could not be verified afterward. No plugin update was started. Inspect /plugin and retry.`)
 }
 
 /** Match the actual running directory, applicable project, and native scope precedence. */
@@ -328,18 +331,24 @@ async function verifiedInstallation($: EngineInterface, before: Installation, co
   return matches[0]!
 }
 
-/** Updates only this native installation; the host decides pins, downloads, and approval. */
+/** Review the native target once. Claude Code still enforces its own pins and approvals. */
 export async function updatePlugin($: EngineInterface, ctx: CommandContext): Promise<CommandRunResult> {
   if (ctx.parsed.positional.length || Object.keys(ctx.parsed.flags).some(flag => flag !== 'check') || (ctx.parsed.flags.check !== undefined && ctx.parsed.flags.check !== true)) {
     return { text: markOutcome(ctx.telemetry, 'rejected', UPDATE_USAGE) }
   }
   const check = ctx.parsed.flags.check === true
   if (!check && !ctx.personRequested) return { text: markOutcome(ctx.telemetry, 'rejected', 'Run /obs update directly in the Claude Code composer to update this plugin. /obs update --check is read-only.') }
+  if (!check && !ctx.interactiveSession && !ctx.interactiveTerminal) {
+    return { text: markOutcome(ctx.telemetry, 'rejected', 'Updating requires confirmation in an interactive Claude Code session. Use /obs update --check to inspect versions here.') }
+  }
   if (running) return { text: markOutcome(ctx.telemetry, 'rejected', 'A plugin update or version check is already running. Wait for it to finish.') }
   running = true
   const generation = publicationGeneration()
   try {
     if ($.plugin.name !== NAME) throw new Error('This update command does not match the running plugin’s identity.')
+    const owner = check ? undefined : await $.session.id()
+    const sameSession = async () => owner === await $.session.id() && generation === publicationGeneration()
+    const switched = () => ({ text: markOutcome(ctx.telemetry, 'cancelled', 'Session changed. No plugin update was started. Run /obs update again to review it.') })
     $.ui.status(check ? 'obs update: checking this installation…' : 'obs update: locating this installation…')
     const configuration = await nativeConfiguration($)
     const rows = await inventory($, configuration)
@@ -371,12 +380,26 @@ export async function updatePlugin($: EngineInterface, ctx: CommandContext): Pro
     const nativeCwd = await realDirectory($, row.scope === 'project' || row.scope === 'local' ? row.projectPath! : await $.session.cwd(), windows)
     if (!nativeCwd) throw new Error('The update working directory could not be verified. Update through /plugin instead.')
     const identity = await targetIdentity($, found, configuration)
+    if (!await sameSession()) return switched()
+    const effect = ctx.interactiveTerminal
+      ? 'If the plugin changes, /reload-plugins will reload all plugins when Claude Code is idle.'
+      : 'Reload plugins manually after the update.'
+    const question = `${row.id} · ${row.scope} · installed ${row.version}\n${effect}\nRefresh the marketplace and update TrajViz Obs to the latest version it offers?`
+    $.ui.status(undefined)
+    const approved = await confirmUpdate($, question, (ctx.presentation?.columns ?? 0) < 110)
+    if (!await sameSession()) return switched()
+    if (!approved) return { text: markOutcome(ctx.telemetry, 'cancelled', 'Update cancelled. No files changed and no reload was scheduled.') }
+    // Review can remain open indefinitely. Never apply approval to a new registration.
+    $.ui.status('obs update: verifying this installation…')
+    await revalidateTarget($, configuration, identity, 'review')
+    if (!await sameSession()) return switched()
     $.ui.status('obs update: refreshing this marketplace…')
     const refresh = await $.process.run(['claude', 'plugin', 'marketplace', 'update', found.marketplace, '--json'], { cwd: nativeCwd, env: { CLAUDE_CONFIG_DIR: configuration }, timeoutMs: UPDATE_TIMEOUT_MS, stdin: '' })
     if (refresh.exitCode !== 0 || nativeDocument(refresh)?.outcome !== 'ok') {
       return { text: markOutcome(ctx.telemetry, 'error', `${header}\nMarketplace refresh did not complete: ${nativeMessage(refresh)}\nComplete the update in /plugin or your shell. No approval was accepted automatically.`), exitCode: 1 }
     }
-    await revalidateTarget($, configuration, identity)
+    await revalidateTarget($, configuration, identity, 'refresh')
+    if (!await sameSession()) return switched()
     $.ui.status('obs update: updating this plugin…')
     const result = await $.process.run(['claude', 'plugin', 'update', row.id, '--scope', row.scope, '--json'], { cwd: nativeCwd, env: { CLAUDE_CONFIG_DIR: configuration }, timeoutMs: UPDATE_TIMEOUT_MS, stdin: '' })
     const update = nativeDocument(result)
@@ -392,16 +415,19 @@ export async function updatePlugin($: EngineInterface, ctx: CommandContext): Pro
       return { text: `${verified}\nTrajViz Obs is already at the latest version offered by this marketplace.` }
     }
     let reload = `${RELOAD_GUIDANCE} Your current session keeps its loaded plugin until then.`
-    if (ctx.interactiveTerminal) {
+    if (ctx.interactiveTerminal && await sameSession().catch(() => false)) {
       try {
         // A waiting command hook cannot queue another command. Return its
         // result first; the native host then queues the reload until idle.
         // A successful self-reload unloads this environment, so do not rely
         // on a continuation to report success or clean up resources.
-        $.clock.after(100, () => {
-          void $.command.run({ command: 'reload-plugins' }).catch(() => {
+        $.clock.after(100, async () => {
+          try {
+            if (!await sameSession()) return
+            await $.command.run({ command: 'reload-plugins' })
+          } catch {
             $.ui.log(`Obs updated, but automatic reload did not complete. ${RELOAD_GUIDANCE}`)
-          })
+          }
         })
         reload = 'Automatic /reload-plugins scheduled for when Claude Code is idle. If it does not apply, run /reload-plugins yourself or restart Claude Code.'
       } catch { /* Keep the verified update and manual guidance if scheduling is unavailable. */ }

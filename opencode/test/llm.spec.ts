@@ -17,6 +17,7 @@ async function fixture(count: number, mode: 'session' | 'env' = 'session') {
   const calls: string[][] = [], generations: { model: unknown; prompt: string }[] = [], progress: string[] = []
   const prompts = Array.from({ length: count }, (_, index) => ({ index, system: 'Controlled system', prompt: `Controlled request ${index}`, max_tokens: 256, timeout_s: 5 }))
   const plan = { feature: 'analyze', hash: 'controlled-plan-hash', path: path.join(folder, 'plan.json'), plan: { calls: count, approx_input_tokens: count * 100 }, prompts }
+  const result: Record<string, unknown> = { reply: 'Controlled analysis', path: path.join(folder, 'analysis.json') }
   const replies: unknown[] = []
   const backend = {
     options: { llm: mode },
@@ -26,7 +27,7 @@ async function fixture(count: number, mode: 'session' | 'env' = 'session') {
       calls.push(argv)
       if (argv[0] === 'llm-prompt') return plan as T
       if (argv[0] === 'llm-apply') replies.push(JSON.parse(await readFile(argv[argv.indexOf('--replies') + 1]!, 'utf8')))
-      return { reply: 'Controlled analysis', path: path.join(folder, 'analysis.json') } as T
+      return result as T
     } },
     ctx: { session: { async get() { return { model: { providerID: 'test', id: 'native' } } } },
       experimental: { generate: { async text(input: {model:unknown;prompt:string}, _options: {signal:AbortSignal}) {
@@ -35,7 +36,7 @@ async function fixture(count: number, mode: 'session' | 'env' = 'session') {
     },
   } as unknown as Backend & { ctx: import('@opencode/plugin').Plugin.Context }
   const input: RunInput = { sessionID: 'ses_test', args: 'analyze Explain the failure', runID: 'run_test', model: { providerID: 'test', id: 'selected' } }
-  return { backend, input, folder, transcript, original, plan, calls, generations, progress, replies }
+  return { backend, input, folder, transcript, original, plan, calls, generations, progress, replies, result }
 }
 
 test('a large model plan previews and cancels with zero model calls', async () => {
@@ -43,11 +44,85 @@ test('a large model plan previews and cancels with zero model calls', async () =
   const preview = await runModel(f.backend, f.input, new AbortController().signal)
   expect(preview.text).toContain('5 model calls')
   expect(preview.confirmation).toBeDefined()
+  expect(preview.confirmation?.message).toContain('500 input tokens · test/selected')
   expect(f.generations).toEqual([])
   expect(f.calls.map(c => c[0])).toEqual(['llm-prompt'])
   expect(cancelModel(f.backend, f.input.runID)).toBe(true)
   await expect(runModel(f.backend, { ...f.input, confirmationID: preview.confirmation!.id }, new AbortController().signal)).rejects.toThrow('expired')
   expect(f.generations).toEqual([])
+})
+
+test('the analysis turn is visible during and after generation and an unmeasured call is never presented as zero', async () => {
+  const f = await fixture(1)
+  const thread_text = 'Analysis · Turn 4 · /obs analyze --new to start over'
+  Object.assign(f.plan, { thread_text })
+  Object.assign(f.result, { thread_text })
+  const result = await runModel(f.backend, f.input, new AbortController().signal)
+  expect(f.progress[0]).toContain(thread_text)
+  expect(result.text.split(thread_text)).toHaveLength(2)
+  expect(result.text).toContain('Actual token usage unavailable')
+  expect(result.text).toContain('approximately 100 input tokens')
+})
+
+test('all-zero counters are unknown and measured usage survives a failure saving model results', async () => {
+  const f = await fixture(1)
+  const usage = {input: 0, output: 0, reasoning: 0, cache: {read: 0, write: 0}}
+  f.backend.ctx.experimental.generate.text = (async () => ({text:'ok', usage})) as typeof f.backend.ctx.experimental.generate.text
+  const signal = new AbortController().signal
+  expect((await runModel(f.backend, f.input, signal)).text).toContain('Actual token usage unavailable')
+  usage.cache.read = 240
+  const run = f.backend.runtime.run.bind(f.backend.runtime)
+  f.backend.runtime.run = async (...args) => {
+    if (args[0][0] === 'llm-apply') throw Error('Thread changed.')
+    return run(...args)
+  }
+  await expect(runModel(f.backend, f.input, signal)).rejects.toThrow('240 cache read · 0 cache write\nThread changed.')
+})
+
+test('completed calls report observed tokens only, with partial coverage and per-call progress for fixes', async () => {
+  const f = await fixture(4)
+  Object.assign(f.result, { reply: undefined, text: 'Try a bounded read.', errors: ['failed'] })
+  let i = 0
+  f.backend.ctx.experimental.generate.text = (async () => {
+    if (++i === 1) throw new Error('failed')
+    if (i === 2) return { text:'ok', usage:{input: -1, output: 0} }
+    if (i === 3) return { text:'ok', tokens:{input: 600, output: 0, cache:{read: 10}} }
+    return { text:'ok', usage:{input: 620, output: 5, cache:{read: 20,write: 10}} }
+  }) as typeof f.backend.ctx.experimental.generate.text
+  const result = await runModel(f.backend, {...f.input,args:'fixes'}, new AbortController().signal)
+  expect(result.text).toContain('Tokens (2/4 calls reported) · 1,220 input · 5 output · 30 cache read')
+  expect(result.text).not.toContain('cache write')
+  expect(result.text).toContain('failed')
+  expect(f.progress.filter(line => line.includes('Running call'))).toHaveLength(4)
+  expect(f.progress.at(-1)).toContain('Running call 4 of 4')
+})
+
+test('reviewed env model, plan hash, label guidance and token counts survive confirmation', async () => {
+  const f = await fixture(6, 'env')
+  Object.assign(f.plan, {env_model: 'actual-model'})
+  Object.assign(f.result, {reply:undefined, path:'/server/labels.json', text:'Preloaded for /obs dashboard\n/obs labels "/server/labels.json"', usage_text:'Tokens · 321 input · 26 output'})
+  const input = {...f.input,args:'label --model requested-model'}
+  const signal = new AbortController().signal
+  const plan = await runModel(f.backend, input, signal)
+  expect(f.calls[0]?.slice(-3)).toEqual(['--env-plan', '--model', 'requested-model'])
+  expect(plan.confirmation?.message).toContain('6 model calls · approximately 600 input tokens · actual-model')
+  expect(f.calls).toHaveLength(1)
+  const result = await runModel(f.backend, {...input,confirmationID:plan.confirmation!.id}, signal)
+  expect(f.calls[1]?.slice(-2)).toEqual(['--plan-hash',f.plan.hash])
+  expect(result.text).toContain('Preloaded for /obs dashboard')
+  expect(result.text).toEndWith('Next: /obs dashboard')
+  expect(result.text).toContain('Tokens · 321 input · 26 output')
+  expect(result.text.match(/\/server\/labels.json/g)).toHaveLength(1)
+})
+
+for (const flag of ['--new', '--reset', '--once']) test(`analysis ${flag} applies the same thread selection in planning and replay`, async () => {
+  const f = await fixture(1)
+  const result = await runModel(f.backend, {...f.input,args:`analyze ${flag} why?`}, new AbortController().signal)
+  expect(result.text.endsWith('Next: /obs analyze --new <question>')).toBe(flag !== '--once')
+  for (const argv of f.calls) {
+    expect(argv).toContain(flag === '--once' ? '--once' : '--new')
+    expect(argv[argv.indexOf('--question') + 1]).toBe('why?')
+  }
 })
 
 test('confirmed replay uses frozen input and the reviewed model even after the live source changes', async () => {

@@ -11,6 +11,66 @@ import { realpath } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { LocalCheckoutUpdater } from '../src/shared/local-update.js'
 
+test('cold pane and Desktop installs stream only setup phases and accept independent cancellation', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'obs-setup-progress-'))
+  const sessionID = 'test', progressID = crypto.randomUUID()
+  type Call = { signal: AbortSignal }
+  let handlers!: {
+    snapshot(input: { sessionID: string; progressID: string }, call: Call): Promise<unknown>
+    start(input: RunInput, call: Call): Promise<unknown>
+    poll(input: RunInput): Promise<JobPoll>
+    cancel(input: { runID: string }): Promise<{ cancelled: boolean }>
+  }
+  const phases: { runID: string; text: string }[] = []
+  const ctx = {
+    options: { cacheRoot: directory }, location: { directory },
+    rpc: { register: async (_contract: unknown, methods: typeof handlers) => {
+      handlers = methods
+      return { dispose: async () => {}, events: { emit: async (name: string, data: typeof phases[number]) => {
+        if (name === 'progress') phases.push(data)
+      } } }
+    } },
+    tool: { transform: async () => ({ dispose: async () => {} }) },
+    event: { subscribe: async function* () {} },
+  } as unknown as Parameters<typeof plugin.setup>[0]
+  const usage = spyOn(telemetry, 'createUsageReporter').mockReturnValue(Object.assign(() => {}, { enabled: () => false, flush: async () => {} }))
+  const session = spyOn(Backend.prototype, 'session').mockResolvedValue({ sessionID, transcript: 'test', artifacts: directory, argv: [] })
+  // Exercise the real stream reader and process cancellation without installing packages.
+  const spawn = Runtime.prototype.spawn
+  const child = spyOn(Runtime.prototype, 'spawn').mockImplementation(function (this: Runtime, argv) {
+    const script = argv.at(-2) === '--request'
+      ? 'console.error("obs-phase: create"); console.error("private installation output"); console.error("obs-phase: install"); setTimeout(() => {}, 10000)'
+      : 'console.log("uv")'
+    return spawn.call(this, [process.execPath, '-e', script])
+  })
+  const started = async (id: string) => {
+    for (let i = 0; i < 200 && !phases.some(row => row.runID === id && row.text.includes('(2/3)')); i++) await Bun.sleep(5)
+    expect(phases.filter(row => row.runID === id).map(row => row.text)).toEqual([
+      'Checking Python for TrajViz setup…', 'One-time setup (1/3) · Creating Python environment…',
+      'One-time setup (2/3) · Installing agent-trajviz…',
+    ])
+  }
+  const call = { signal: new AbortController().signal }
+  let cleanup: Awaited<ReturnType<typeof plugin.setup>>
+  try {
+    cleanup = await plugin.setup(ctx)
+    const pending = handlers.snapshot({ sessionID, progressID }, call).catch(error => error)
+    await started(progressID)
+    expect(await handlers.cancel({ runID: progressID })).toEqual({ cancelled: true })
+    expect((await pending as Error).message).toContain('Cancelled')
+    const request = { sessionID, runID: crypto.randomUUID(), args: 'setup' }
+    await handlers.start(request, call)
+    await started(request.runID)
+    expect(await handlers.poll(request)).toEqual({ state: 'pending', progress: 'One-time setup (2/3) · Installing agent-trajviz…' })
+    expect(await handlers.cancel(request)).toEqual({ cancelled: true })
+    expect(call.signal.aborted).toBe(false)
+  } finally {
+    await cleanup!?.()
+    usage.mockRestore(); session.mockRestore(); child.mockRestore()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 test('a confirmed local update binds the loaded source and drains diagnostics before mutation', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'trajviz-local-update-server-'))
   const sourcePath = await realpath(fileURLToPath(new URL('..', import.meta.url)))

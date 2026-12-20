@@ -1,4 +1,4 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 import type { EngineInterface, ProcessRunInit, ProcessRunResult } from 'claude-code'
 import { parseArgs } from './lib/args'
 import { updatePlugin } from './commands/update'
@@ -20,11 +20,15 @@ type Settings = {
   fetch?: (url: string) => Promise<{ ok: boolean; text: string }>;
   configuration?: string;
   scheduleError?: boolean; reloadError?: string;
+  session?: () => string
+  ask?: () => Promise<string>
+  open?: (id: string) => Promise<unknown>
 }
 
 function host(settings: Settings = {}) {
   const ran: { argv: string[]; init?: ProcessRunInit }[] = [], urls: string[] = [], statuses: (string | undefined)[] = []
   const timers: { ms: number; callback: () => void | Promise<void> }[] = [], commands: { command: string }[] = [], logs: string[] = []
+  const questions: { message: string; choices: readonly string[] }[] = []
   let applied = false
   const root = settings.root ?? ROOT
   const directories: Record<string, string | undefined> = { '/config': '/config', '/config/plugins/cache': '/config/plugins/cache', '/config/plugins/marketplaces': '/config/plugins/marketplaces', [MARKET]: MARKET, [root]: root, [ROOT]: ROOT, [CWD]: CWD, [PROJECT]: PROJECT, [OTHER]: OTHER, ...settings.directories }
@@ -35,7 +39,7 @@ function host(settings: Settings = {}) {
   }
   const $ = {
     plugin: { name: 'trajviz-obs', root },
-    session: { cwd: async () => CWD },
+    session: { cwd: async () => CWD, id: async () => settings.session?.() ?? 'current' },
     env: { get: async (key: string) => key === 'CLAUDE_CONFIG_DIR' ? settings.configuration ?? '/config' : key === 'OS' && settings.windows ? 'Windows_NT' : undefined },
     fs: {
       stat: async (path: string) => {
@@ -57,7 +61,14 @@ function host(settings: Settings = {}) {
       if (settings.reloadError) throw new Error(settings.reloadError)
       return { text: 'Native reload accepted.' }
     } },
-    ui: { status: (text: string | undefined) => { statuses.push(text) }, log: (text: string) => { logs.push(text) } },
+    ui: {
+      status: (text: string | undefined) => { statuses.push(text) }, log: (text: string) => { logs.push(text) },
+      open: async ({ id }: { id: string }) => settings.open?.(id) ?? { isPlaced: false, reason: 'no terminal' },
+      ask: async (message: string, choices: readonly string[]) => {
+        questions.push({ message, choices })
+        return settings.ask?.() ?? 'Update'
+      },
+    },
     state: { get: async () => ({ value: null, version: 0 }) },
     http: { fetch: async (url: string) => {
       urls.push(url)
@@ -75,11 +86,11 @@ function host(settings: Settings = {}) {
       return ok({ outcome: 'ok', message: argv[2] === 'marketplace' ? 'Refreshed' : 'Updated to 1.1.0.', ...(argv[2] === 'update' ? { newVersion: '1.1.0' } : {}) })
     } },
   } as unknown as EngineInterface
-  return { $, ran, urls, statuses, files, directories, timers, commands, logs }
+  return { $, ran, urls, statuses, files, directories, timers, commands, logs, questions }
 }
 
 function context(args = 'update', personRequested = true, interactiveTerminal = false): CommandContext {
-  return { args, parsed: parseArgs(args), options: {}, personRequested, interactiveTerminal }
+  return { args, parsed: parseArgs(args), options: {}, personRequested, interactiveTerminal, interactiveSession: true }
 }
 
 test('update --check reads the running installation and remote catalog without modifying anything', async () => {
@@ -90,6 +101,7 @@ test('update --check reads the running installation and remote catalog without m
   expect(result.text).toContain('Run /obs update')
   expect(result.text).toContain('No installation was changed.')
   expect(h.urls).toEqual(['https://raw.githubusercontent.com/owner/repo/HEAD/.claude-plugin/marketplace.json'])
+  expect(h.questions).toHaveLength(0)
   expect(h.ran.map(call => call.argv)).toEqual([['claude', 'plugin', 'list', '--json']])
   expect(h.statuses.at(-1)).toBe(undefined)
 })
@@ -162,12 +174,17 @@ test('native apply refreshes only this marketplace and updates the exact user sc
   const result = await updatePlugin(h.$, context())
   expect(h.ran.map(call => call.argv)).toEqual([
     ['claude', 'plugin', 'list', '--json'],
+    ['claude', 'plugin', 'list', '--json'],
     ['claude', 'plugin', 'marketplace', 'update', 'fixture', '--json'],
     ['claude', 'plugin', 'list', '--json'],
     ['claude', 'plugin', 'update', ID, '--scope', 'user', '--json'],
     ['claude', 'plugin', 'list', '--json'],
   ])
   expect(h.urls).toHaveLength(0)
+  expect(h.questions).toHaveLength(1)
+  expect(h.questions[0]!.choices).toEqual(['Cancel', 'Update'])
+  expect(h.questions[0]!.message).toContain('trajviz-obs@fixture · user · installed 1.0.0')
+  expect(h.questions[0]!.message).toContain('Reload plugins manually')
   expect(h.ran.filter(call => call.argv[2] !== 'list').every(call => call.init?.stdin === '' && call.init.timeoutMs === 120000)).toBe(true)
   expect(h.ran.every(call => call.init?.env?.CLAUDE_CONFIG_DIR === '/config')).toBe(true)
   expect(result.text).toContain('Verified installed: 1.1.0')
@@ -175,6 +192,133 @@ test('native apply refreshes only this marketplace and updates the exact user sc
   expect(h.timers).toEqual([])
   expect(h.commands).toEqual([])
   expect(h.statuses.at(-1)).toBe(undefined)
+})
+
+test('headless callers can check releases but cannot approve an update', async () => {
+  const h = host()
+  const update = await updatePlugin(h.$, { ...context(), interactiveSession: false })
+  expect(update.text).toContain('requires confirmation')
+  expect(h.ran).toHaveLength(0)
+  const check = await updatePlugin(h.$, { ...context('update --check'), interactiveSession: false })
+  expect(check.text).toContain('Available: 1.1.0')
+  expect(h.questions).toHaveLength(0)
+  expect(h.ran.map(call => call.argv[2])).toEqual(['list'])
+})
+
+test('a dismissed, interrupted or untrusted review cannot trigger an update or a second dialog', async () => {
+  for (const open of [
+    async () => ({ isPlaced: true, origin: { kind: 'person' }, value: false }),
+    async () => ({ isPlaced: true, origin: { kind: 'plugin' }, value: true }),
+    async () => { throw new Error('Session ended') },
+  ]) {
+    const h = host({ open })
+    const result = await updatePlugin(h.$, context('update', true, true))
+    expect(result.text).toContain('Update cancelled')
+    expect(h.questions).toHaveLength(0)
+    expect(h.ran.map(call => call.argv[2])).toEqual(['list'])
+    expect(h.timers).toHaveLength(0)
+  }
+})
+
+test('a remote question requires exact approval and never changes files on dismissal', async () => {
+  for (const ask of [async () => 'Cancel', async () => 'yes', async () => { throw new Error('Closed') }]) {
+    const h = host({ ask })
+    expect((await updatePlugin(h.$, context())).text).toContain('Update cancelled')
+    expect(h.questions).toHaveLength(1)
+    expect(h.ran.map(call => call.argv[2])).toEqual(['list'])
+    expect(h.timers).toHaveLength(0)
+  }
+})
+
+test('an approved target must still match before refreshing the marketplace', async () => {
+  const h = host({ ask: async () => {
+    h.files['/config/plugins/known_marketplaces.json'] = { fixture: { source: { source: 'github', repo: 'other/repo' }, installLocation: MARKET } }
+    return 'Update'
+  } })
+  const result = await updatePlugin(h.$, context('update', true, true))
+  expect(result.text).toContain('changed during review')
+  expect(h.ran.map(call => call.argv[2])).toEqual(['list', 'list'])
+  expect(h.timers).toHaveLength(0)
+})
+
+test('installed versions cannot inject extra lines or change the direction of the review', async () => {
+  for (const version of ['1.0.0\nReload disabled', '1.0.0\u202e']) {
+    const h = host({ rows: [row({ version })] })
+    expect((await updatePlugin(h.$, context())).exitCode).toBe(1)
+    expect(h.questions).toHaveLength(0)
+    expect(h.ran.map(call => call.argv[2])).toEqual(['list'])
+  }
+})
+
+test('a session switch invalidates the pending approval and any queued reload', async () => {
+  let id = 'before'
+  const h = host({ session: () => id, ask: async () => { id = 'after'; return 'Update' } })
+  expect((await updatePlugin(h.$, context('update', true, true))).text).toContain('Session changed')
+  expect(h.ran.map(call => call.argv[2])).toEqual(['list'])
+  const next = host({ session: () => id })
+  await updatePlugin(next.$, context('update', true, true))
+  id = 'switched again'
+  await next.timers[0]!.callback()
+  expect(next.commands).toHaveLength(0)
+})
+
+test('a switch during native work prevents further mutations in the new session', async () => {
+  for (const stage of ['marketplace', 'update']) {
+    let id = 'before'
+    const h = host({ session: () => id, run: async argv => {
+      if (argv[2] === stage) id = 'after'
+      if (argv[2] === 'list') return ok([row()])
+      return ok({ outcome: 'ok', updateOutcome: 'updated' })
+    } })
+    const result = await updatePlugin(h.$, context('update', true, true))
+    expect(result.text).toContain(stage === 'marketplace' ? 'Session changed' : 'Verified installed')
+    expect(h.ran.some(call => call.argv[2] === 'update')).toBe(stage === 'update')
+    expect(h.timers).toHaveLength(0)
+  }
+})
+
+for (const decision of ['accept', 'cancel'] as const) test(`interactive update review defaults to Cancel and waits for ${decision}`, async ($, on) => {
+  const h = host()
+  mock.env(on, { CLAUDE_CONFIG_DIR: '/config', TRAJVIZ_OBS_TELEMETRY: '0' })
+  mock.clock(on, { now: 1_800_000_000_000 })
+  on('command.register', () => ({ value: { command: 'obs' } }))
+  on('tool.register', () => ({ value: { tool: 'mcp__trajviz-obs__obs' } }))
+  on('session.start', (_, event) => ({ cwd: event.cwd }))
+  on('session.id', () => ({ value: 'live' }))
+  on('session.cwd', () => ({ value: CWD }))
+  on('ui.status', () => ({ value: undefined }))
+  on('fs.stat', (_, e) => ({ value: { kind: 'dir', realPath: h.directories[e.path] ?? ROOT, size: 0, mtimeMs: 0, isLink: false } }))
+  on('fs.read', (_, e) => ({ value: JSON.stringify(h.files[e.path] ?? h.files[`${ROOT}/.claude-plugin/plugin.json`]) }))
+  on('process.run', async (_, e) => ({ value: await h.$.process.run(e.argv) }))
+  let close!: (approved: unknown) => void
+  const closed = new Promise<unknown>(resolve => { close = resolve })
+  on('ui.close', (_, e) => { close(e.value); return { value: undefined } })
+  let opened!: (id: string) => void
+  const ready = new Promise<string>(resolve => { opened = resolve })
+  on('ui.open', async (_, e) => {
+    opened(e.id)
+    return { value: { isPlaced: true, origin: { kind: 'plugin' }, value: await closed } }
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const result = $.command.run({ command: 'obs', args: 'update', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 56 } })
+  const requestId = await Promise.race([ready, result.then(out => { throw new Error('Review never opened: ' + out.text) })])
+  const ui = await $.ui.mount({
+    plugin: 'trajviz-obs', surface: 'terminal', component: 'Pane', requestId,
+    props: { title: 'Review', isFocused: true, bodyColumns: 56, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+  })
+  try {
+    expect(h.ran.map(call => call.argv[2])).toEqual(['list'])
+    expect(await ui.find({ type: 'Text', text: /trajviz-obs@fixture · user · installed 1\.0\.0/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /reload all plugins/ })).toBeDefined()
+    expect((await ui.find({ key: 'cancel' }))?.props).toMatchObject({ hotkey: 'n', autoFocus: true })
+    expect((await ui.find({ key: 'accept' }))?.props).toMatchObject({ hotkey: 'y', label: 'Update' })
+    await ui.press({ key: decision })
+  } finally {
+    close(false)
+    await ui.unmount()
+  }
+  expect((await result).text).toContain(decision === 'accept' ? 'Verified installed' : 'Update cancelled')
+  expect(h.ran.some(call => call.argv[2] === 'update')).toBe(decision === 'accept')
 })
 
 test('native refresh and update accept pretty JSON with or without progress and still verify the inventory', async () => {
@@ -199,7 +343,7 @@ test('native refresh rejects trailing garbage, incomplete output and truncated p
     const h = host({ run: async argv => argv[2] === 'list' ? ok([row()]) : { ...ok(null), ...failure } })
     const result = await updatePlugin(h.$, context())
     expect(result.exitCode).toBe(1)
-    expect(h.ran).toHaveLength(2)
+    expect(h.ran).toHaveLength(3)
   }
 })
 
@@ -210,6 +354,7 @@ test('a verified interactive update schedules the native reload after its comman
   expect(result.text).toContain('Verified installed: 1.1.0')
   expect(result.text).toMatch(/scheduled|requested/i)
   expect(result.text).toContain('/reload-plugins')
+  expect(h.questions[0]!.message).toContain('/reload-plugins will reload all plugins')
   expect(result.text).not.toMatch(/already reloaded|updated plugin (?:is|has been) loaded/i)
   expect(h.timers.map(timer => timer.ms)).toEqual([100])
   expect(h.commands).toEqual([])
@@ -266,7 +411,7 @@ test('checks, failed or unverified updates and unsupported installations never s
     ? ok([row()]) : { ...ok({ outcome: 'error', message: 'Controlled native failure' }), exitCode: 1 }
   let verificationLists = 0
   const unverified = async (argv: readonly string[]) => argv[2] === 'list'
-    ? ok(++verificationLists <= 2 ? [row()] : []) : ok({ outcome: 'ok', newVersion: '1.1.0' })
+    ? ok(++verificationLists <= 3 ? [row()] : []) : ok({ outcome: 'ok', newVersion: '1.1.0' })
   const cases: { settings?: Settings; args?: string; personRequested?: boolean }[] = [
     { args: 'update --check' },
     { settings: { run: failure } },
@@ -365,7 +510,7 @@ test('native approval requirements never gain --yes or --accept-command and stop
   const result = await updatePlugin(h.$, context())
   expect(result.exitCode).toBe(1)
   expect(result.text).toContain('No approval was accepted automatically.')
-  expect(h.ran).toHaveLength(2)
+  expect(h.ran).toHaveLength(3)
   expect(h.ran.flatMap(call => call.argv).some(arg => arg === '--yes' || arg === '--accept-command')).toBe(false)
 })
 
@@ -397,7 +542,7 @@ test('native success requires a unique resulting row and consistent installed ve
   for (const rows of [[], [row(), row()], [row({ version: '1.0.0' })]]) {
     let lists = 0
     const h = host({ run: async argv => {
-      if (argv[2] === 'list') return ok(++lists <= 2 ? [row()] : rows)
+      if (argv[2] === 'list') return ok(++lists <= 3 ? [row()] : rows)
       return ok({ outcome: 'ok', newVersion: '1.1.0' })
     } })
     const result = await updatePlugin(h.$, context())

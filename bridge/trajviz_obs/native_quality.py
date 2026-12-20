@@ -382,9 +382,17 @@ class _Projection:
                             "Tool Success": ("tool_outcomes",), "Errors": ("tool_outcomes",)}[row["metric"]]
             missing = [key for key in dependencies if not _complete(self.data_quality, key)]
             if missing:
-                row.update(status="unavailable", label="N/A", detail="Insufficient native source evidence: " + ", ".join(
-                    f"{key} ({self.data_quality['fields'][key]['observed']}/{self.data_quality['fields'][key]['total']})"
-                    for key in missing))
+                fields = self.data_quality["fields"]
+                if "tool_outcomes" in missing:
+                    outcomes = fields["tool_outcomes"]
+                    detail = f"Recorded outcomes {outcomes['observed']}/{outcomes['total']}"
+                    if outcomes["observed"]:
+                        detail += f" · {self.metrics['tool_observed_failures']} failed"
+                else:
+                    names = {"tokens.total": "Token totals", "tokens.cache_read": "Cache reads"}
+                    detail = "; ".join(f"{names[key]} recorded for {fields[key]['observed']}/{fields[key]['total']} steps"
+                                       for key in missing)
+                row.update(status="unavailable", label="N/A", detail=detail)
         return rows
 
     @cached_property

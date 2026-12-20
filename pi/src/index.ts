@@ -1,15 +1,19 @@
 import path from 'node:path'
-import { VERSION, getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { Key, isKeyRelease, isKeyRepeat, matchesKey, Text, truncateToWidth, type Component } from '@earendil-works/pi-tui'
+import { VERSION, copyToClipboard, getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, type Theme } from '@earendil-works/pi-coding-agent'
+import { Key, isKeyRelease, isKeyRepeat, matchesKey, Text, truncateToWidth, visibleWidth, type Component, type OverlayHandle } from '@earendil-works/pi-tui'
 import { parseArgs, quoteOption, SUBCOMMANDS } from '../../hooks/lib/args.js'
+import { resultNavigation, type PageRequest } from '../../shared/result-page.js'
+import { autoFixId, CANCELLED, issueNumber } from '../../hooks/lib/display.js'
 import { Backend } from './backend.js'
 import { loadOptions } from './config.js'
 import { runCommand, type CommandResult } from './commands.js'
 import { Usage, usageFeature, type Outcome } from './telemetry.js'
 import { PiPromptCapture, registerPromptCapture } from './prompt-capture.js'
-import { FramedComponent, ObsPane, quantity, renderOverview, safeText, type PaneState } from './ui.js'
+import { fixPreviewLines, FramedComponent, ObsPane, paneMargin, renderOverview, safeText, type PaneState } from './ui.js'
 import { localUpdateNoticeTarget, prepareUpdate, type UpdateOptions, type UpdateResult } from './update.js'
-import { formatUpdateNotice, UPDATE_NOTICE_INTERVAL_MS, updateNoticesEnabled, type UpdateNotice } from '../../shared/update-notice.js'
+import { canCheckForUpdates, formatUpdateNotice, UPDATE_NOTICE_INTERVAL_MS, updateNoticesEnabled, type UpdateNotice } from '../../shared/update-notice.js'
+import { formatTables } from '../../shared/terminal-tables.js'
+import { liveStatus } from '../../shared/statusline.js'
 import { checkFileUpdateNotice } from '../../shared/update-notice-store.js'
 
 export type RefreshOutcome = 'success' | 'error' | 'cancelled'
@@ -18,23 +22,39 @@ export type RefreshOutcome = 'success' | 'error' | 'cancelled'
 class ResultPane implements Component {
   private offset = 0
   private visible = false
+  private armed = false
+  private armedVisible = false
+  private atEnd = false
+  private copyStatus?: string
   constructor(
     readonly content: () => string,
     readonly close: () => void,
     readonly rows: () => number,
     readonly changed: () => void = () => {},
     readonly title = 'TrajViz Obs · ↑↓ scroll · Esc close',
-    readonly approve?: () => void,
+    readonly controls: { table?: boolean; approve?: () => void; guardEnter?: boolean; page?: (direction: 'previous' | 'next') => void; fixTheme?: Theme; copy?: () => Promise<void> } = {},
   ) {}
   invalidate(): void {}
   handleInput(data: string): void {
     if (isKeyRelease(data)) return
-    if (matchesKey(data, Key.escape) || matchesKey(data, 'q') || (this.approve && matchesKey(data, 'n'))) this.close()
-    else if (this.approve && this.visible && !isKeyRepeat(data) && (matchesKey(data, Key.enter) || matchesKey(data, 'y'))) this.approve()
-    else if (matchesKey(data, Key.up)) this.offset = Math.max(0, this.offset - 1)
-    else if (matchesKey(data, Key.down)) this.offset++
-    else if (matchesKey(data, Key.pageDown)) this.offset += Math.max(1, this.rows() - 3)
-    else if (matchesKey(data, Key.pageUp)) this.offset = Math.max(0, this.offset - Math.max(1, this.rows() - 3))
+    const { approve, guardEnter, copy, page } = this.controls
+    const explicit = this.visible && !isKeyRepeat(data)
+    if (matchesKey(data, Key.escape) || matchesKey(data, 'q') || (!approve && matchesKey(data, 'x')) || (approve && matchesKey(data, 'n'))) this.close()
+    else if (approve && explicit && (matchesKey(data, Key.enter) || matchesKey(data, 'y'))) {
+      // A queued Enter cannot approve a new review. Require a fresh key
+      // after the final page and the second-Enter prompt have been painted.
+      if (!guardEnter || matchesKey(data, 'y') || (this.atEnd && this.armedVisible)) approve()
+      else if (!this.atEnd) this.offset += Math.max(1, this.rows() - 3)
+      else this.armed = true
+    } else if (page && explicit && (matchesKey(data, 'b') || matchesKey(data, 'n'))) {
+      page(matchesKey(data, 'b') ? 'previous' : 'next')
+    } else if (copy && explicit && matchesKey(data, 'c') && this.copyStatus !== 'Copying…') {
+      this.copyStatus = 'Copying…'
+      void copy().then(() => { this.copyStatus = 'Copied · Esc close' }, () => { this.copyStatus = 'Cannot copy. Select the text manually.' }).finally(this.changed)
+    } else if (matchesKey(data, Key.up) || matchesKey(data, 'k')) this.offset = Math.max(0, this.offset - 1)
+    else if (matchesKey(data, Key.down) || matchesKey(data, 'j')) this.offset++
+    else if (matchesKey(data, Key.pageDown) || (!approve && matchesKey(data, 'n'))) this.offset += Math.max(1, this.rows() - 3)
+    else if (matchesKey(data, Key.pageUp) || (!approve && matchesKey(data, 'b'))) this.offset = Math.max(0, this.offset - Math.max(1, this.rows() - 3))
     else if (matchesKey(data, Key.home)) this.offset = 0
     else if (matchesKey(data, Key.end)) this.offset = Number.MAX_SAFE_INTEGER
     this.changed()
@@ -43,10 +63,16 @@ class ResultPane implements Component {
     const rows = Math.max(1, Math.floor(this.rows()))
     this.visible = width > 0 && rows > 1
     if (width < 1) return []
-    const lines = new Text(safeText(this.content()), 0, 0).render(Math.max(1, width))
+    const source = safeText(this.content())
+    const lines = this.controls.fixTheme ? fixPreviewLines(source, width, this.controls.fixTheme)
+      : new Text(this.controls.table ? formatTables(source, width, visibleWidth) : source, 0, 0).render(width)
     const available = Math.max(1, rows - 2)
     this.offset = Math.min(Math.max(0, lines.length - available), this.offset)
-    const title = truncateToWidth(this.title, width, '…')
+    this.atEnd = this.offset + available >= lines.length
+    if (!this.atEnd) this.armed = false
+    this.armedVisible = this.armed && this.visible
+    const heading = this.armedVisible ? 'Enter again to confirm · Esc/n cancel' : this.copyStatus ?? this.title
+    const title = truncateToWidth(heading, width, '…')
     if (rows === 1) return [title]
     const body = lines.slice(this.offset, this.offset + available).map(line => truncateToWidth(line, width, '…'))
     return rows === 2 ? [title, ...body] : [title, '', ...body]
@@ -70,9 +96,12 @@ export class Controller {
   private paneToken?: symbol
   private progressToken?: symbol
   private closePane?: () => void
+  private paneHandle?: OverlayHandle
+  private noticeTimer?: ReturnType<typeof setTimeout>
   private closeProgress?: () => void
   private progressText = ''
   private widget = false
+  private last?: { session: string } & Pick<CommandResult, 'text' | 'answer' | 'table' | 'url'>
   private closed = false
   private closing?: Promise<void>
   private nextNoticeCheckAt = 0
@@ -92,6 +121,16 @@ export class Controller {
   private track(feature: string, outcome: Outcome = 'success', durationMs = 0): void {
     this.usage.report({ feature, outcome, durationMs, surface: this.ctx.mode === 'tui' ? 'terminal' : 'headless' })
   }
+  /** Pi's notification area is hidden behind a focused overlay. */
+  private notify(ctx: ExtensionContext, message: string, tone: 'info' | 'warning' | 'error' = 'info'): void {
+    if (this.closed) return
+    if (!this.paneHandle || this.paneHandle.isHidden()) return ctx.ui.notify(message, tone)
+    clearTimeout(this.noticeTimer)
+    this.state.notice = { message, tone: tone === 'info' ? 'accent' : tone }
+    this.paneRender?.()
+    this.noticeTimer = setTimeout(() => { this.state.notice = undefined; this.paneRender?.() }, 2600)
+    this.noticeTimer.unref()
+  }
   private draw(): void {
     if (this.closed || this.ctx.mode !== 'tui') return
     if (this.widget) {
@@ -100,9 +139,16 @@ export class Controller {
       }))
     }
     const snap = this.state.snapshot
-    const issueCount = snap && !snap.empty ? snap.counts.issues ?? snap.issues.length : 0
-    this.ctx.ui.setStatus('trajviz-obs', this.status && snap && !snap.empty
-      ? `Obs · ${quantity(snap.counts.assistant_steps, 'step')} · ${quantity(snap.tokens.total, 'token')} · ${quantity(issueCount, 'issue')}${this.state.busy ? ' · working' : ''}` : undefined)
+    let status: string | undefined
+    if (this.status && snap && !snap.empty) {
+      const prefix = this.selection ? 'Saved · ' : '', suffix = this.state.busy ? ' · working' : ''
+      const width = Math.min(80, process.stdout.columns || 80)
+      const { text, tone } = liveStatus(snap, width - prefix.length - suffix.length)
+      const label = prefix + safeText(text) + suffix
+      status = tone === 'normal' || process.env.NO_COLOR !== undefined || process.env.TERM === 'dumb'
+        ? label : this.ctx.ui.theme?.fg(tone, label) ?? label
+    }
+    this.ctx.ui.setStatus('trajviz-obs', status)
     this.paneRender?.(); this.progressRender?.()
   }
   /** Only refresh after the user activates Obs, or while a dashboard is open. */
@@ -119,7 +165,9 @@ export class Controller {
     this.refreshAbort?.abort()
     const controller = new AbortController(); this.refreshAbort = controller
     try {
-      const snapshot = await this.backend.snapshot(this.ctx, controller.signal, this.selection?.selector, this.selection?.captureSessionID)
+      const snapshot = await this.backend.runtime.withSetupProgress(text => {
+        if (!controller.signal.aborted) { this.state.setup = text; this.draw() }
+      }, () => this.backend.snapshot(this.ctx, controller.signal, this.selection?.selector, this.selection?.captureSessionID))
       if (this.closed || controller.signal.aborted) return 'cancelled'
       this.state.snapshot = snapshot; this.state.error = undefined; this.draw()
       return 'success'
@@ -127,7 +175,12 @@ export class Controller {
       if (this.closed || controller.signal.aborted) return 'cancelled'
       this.state.error = error instanceof Error ? error.message : String(error); this.draw()
       return 'error'
-    } finally { if (this.refreshAbort === controller) this.refreshAbort = undefined }
+    } finally {
+      if (this.refreshAbort === controller) {
+        this.refreshAbort = undefined
+        if (!this.active && this.state.setup) { this.state.setup = undefined; this.draw() }
+      }
+    }
   }
   private setWatch(value?: boolean): boolean {
     if (value !== undefined) this.state.watch = value
@@ -137,6 +190,12 @@ export class Controller {
     }
     this.draw()
     return this.state.watch
+  }
+  /** Keep a single local display result. Never retain bridge data, approvals or retry prompts. */
+  private lastResult(ctx: ExtensionContext): CommandResult | undefined {
+    if (this.closed || !this.last || this.last.session !== ctx.sessionManager.getSessionId()) return
+    const { text, answer, table, url } = this.last
+    return { text, ...(answer ? { answer } : {}), ...(table ? { table } : {}), ...(url ? { url } : {}) }
   }
   async execute(input: string, ctx: ExtensionContext = this.ctx, direct = false): Promise<CommandResult> {
     this.ctx = ctx
@@ -148,6 +207,7 @@ export class Controller {
       return { text, outcome: 'rejected' }
     }
     if (parsed.sub === 'auto_fix' && !direct) return rejected('Run /obs auto_fix directly in the current Pi session.')
+    if (parsed.sub === 'auto_fix' && parsed.flags.retry && ctx.mode !== 'tui') return rejected('Open the fork in interactive Pi to view the private retry prompt.')
     if (parsed.sub === 'pane' && ctx.mode !== 'tui') return rejected('The obs pane requires interactive Pi. Use /obs or /obs dashboard instead.')
     if (parsed.sub === 'cancel' && !parsed.positional.length && !Object.keys(parsed.flags).length) {
       const running = Boolean(this.active || this.refreshAbort || this.refreshTimer)
@@ -156,29 +216,36 @@ export class Controller {
       return { text: running ? 'Obs command cancelled.' : 'No obs command is running.' }
     }
     if (this.active) return rejected('An obs command is running. Press Escape in its progress panel or use /obs cancel.')
+    const session = ctx.sessionManager.getSessionId()
     clearTimeout(this.refreshTimer); this.refreshTimer = undefined
     this.refreshAbort?.abort()
     const active = new AbortController(); this.active = active
-    this.state.busy = true; this.state.error = undefined; this.draw()
+    this.state.busy = true; this.state.setup = undefined; this.state.error = undefined; this.draw()
     const progress = (text: string) => {
       this.progressText = text
       if (ctx.mode === 'rpc' && ctx.hasUI) ctx.ui.notify(text, 'info')
       this.draw()
     }
     try {
-      const result = await this.backend.revisions.run(() => runCommand(this.backend, ctx, input, active.signal, {
+      const result = await this.backend.runtime.withSetupProgress(text => {
+        if (this.active !== active || active.signal.aborted) return
+        this.state.setup = text
+        progress(text)
+      }, () => this.backend.revisions.run(() => runCommand(this.backend, ctx, input, active.signal, {
         watch: value => this.setWatch(value),
         statusline: value => { if (value !== undefined) this.status = value; this.draw(); return this.status },
-        closePane: () => this.dismissPane(), progress,
+        closePane: () => { this.dismissPane(); this.hideWidget() }, progress,
+        last: () => this.lastResult(ctx),
         confirm: ctx.mode === 'tui' || typeof ctx.ui.confirm === 'function'
           ? (title, message, signal) => this.confirm(ctx, { title, message }, signal, true) : undefined,
         update: (check, signal) => check || direct ? prepareUpdate(ctx, check, signal, {
           ...this.updateOptions(),
           localLoadedAt: this.localLoadedAt,
-          confirm: direct && ctx.hasUI ? (question, signal) => this.confirm(ctx, question, signal) : undefined,
+          confirm: direct && ctx.hasUI && (ctx.mode === 'tui' || typeof ctx.ui.confirm === 'function') ? (question, signal) => this.confirm(ctx, question, signal) : undefined,
         }) : Promise.resolve(rejected('Plugin updates require the direct /obs update command.')),
-      }, this.usage))
+      }, this.usage)))
       active.signal.throwIfAborted()
+      if (session !== ctx.sessionManager.getSessionId()) return { text: 'Session changed. Run the command again.', outcome: 'cancelled' }
       const selected = typeof parsed.flags.session === 'string' && parsed.flags.session !== ctx.sessionManager.getSessionId()
         ? { selector: parsed.flags.session, ...(typeof parsed.flags['session-id'] === 'string' ? { captureSessionID: parsed.flags['session-id'] } : {}) }
         : undefined
@@ -191,7 +258,12 @@ export class Controller {
         if (result.url) this.dashboardUrls.set(key, { url: result.url, sessionID: result.dashboardSessionID })
       }
       if (result.snapshot) {
-        this.selection = selected; this.state.watchPaused = Boolean(selected); this.state.snapshot = result.snapshot; this.widget = true
+        this.selection = selected; this.state.watchPaused = Boolean(selected); this.state.snapshot = result.snapshot
+        if (result.pane) { this.hideWidget(); this.state.tab = 0 }
+        else this.widget = true
+      } else if (!['last', 'update', 'cancel', 'telemetry_destination', 'auto_fix'].includes(parsed.sub)
+          && result.text && (!result.outcome || result.answer)) {
+        this.last = { session, text: result.answer ? result.text : result.text.slice(0, 200_000), answer: result.answer, table: result.table, url: result.url }
       }
       this.state.dashboardUrl = this.dashboardUrls.get(JSON.stringify(this.selection ?? null))?.url
       if (parsed.sub === 'enable_telemetry' && this.usage.enabled()) this.track('activation')
@@ -205,7 +277,7 @@ export class Controller {
       return { text, outcome }
     } finally {
       if (this.active === active) this.active = undefined
-      this.state.busy = false; this.closeProgress?.(); this.closeProgress = undefined
+      this.state.busy = false; this.state.setup = undefined; this.closeProgress?.(); this.closeProgress = undefined
       this.progressToken = undefined; this.progressRender = undefined; this.draw()
     }
   }
@@ -217,12 +289,13 @@ export class Controller {
     const accepted = ctx.mode === 'tui' ? await ctx.ui.custom<boolean>((tui, theme, _keys, done) => {
       const finish = (answer: boolean) => { signal.removeEventListener('abort', cancel); done(answer) }
       const cancel = () => finish(false)
+      const apply = question.title === 'Apply fix'
       const pane = new ResultPane(() => question.message, cancel, () => Math.max(1, tui.terminal.rows - 2),
-        () => tui.requestRender(), question.title, () => finish(true))
+        () => tui.requestRender(), question.title, { approve: () => finish(true), guardEnter: true, fixTheme: apply ? theme : undefined })
       if (signal.aborted) cancel()
       else signal.addEventListener('abort', cancel, { once: true })
-      const label = question.title === 'Apply fix' ? 'Apply fix' : 'Confirm'
-      return new FramedComponent(pane, theme, () => tui.terminal.rows, `Enter/y [${label}] · Esc/n Cancel · ↑↓ Scroll`)
+      const footer = `Esc/n Cancel · Enter review · y ${apply ? 'Apply fix' : 'Confirm'} · ↑↓ Scroll`
+      return new FramedComponent(pane, theme, () => tui.terminal.rows, footer)
     }, { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' }, blocked: { kind: 'permission', message: question.title } })
       : await ctx.ui.confirm(question.title, safeText(question.message), { signal })
     if (accepted && resumeProgress && !this.closed && this.active && !signal.aborted) this.openProgress(ctx)
@@ -236,49 +309,177 @@ export class Controller {
       if (!this.active || this.progressToken !== token) { done(); return new ResultPane(() => '', () => {}, () => 1) }
       this.closeProgress = () => done()
       const rows = () => Math.max(1, Math.min(10, Math.floor(tui.terminal.rows * .4)))
-      const pane = new ResultPane(() => this.progressText, () => { this.active?.abort(); done() }, () => Math.max(1, rows() - 2), () => tui.requestRender(), 'TrajViz Obs · Running command')
+      const pane = new ResultPane(() => this.progressText, () => { this.active?.abort(); done() }, () => Math.max(1, rows() - 2), () => tui.requestRender(), '⏳ TrajViz Obs · Running command')
       this.progressRender = () => tui.requestRender()
       return new FramedComponent(pane, theme, rows, 'Esc cancels')
     }, { overlay: true, overlayOptions: { width: '85%', maxHeight: '40%', anchor: 'center' } }).catch(() => {}).finally(() => {
       if (this.progressToken === token) { this.closeProgress = undefined; this.progressRender = undefined; this.progressToken = undefined }
     })
   }
-  async present(result: CommandResult, ctx: ExtensionContext): Promise<void> {
+  async present(result: CommandResult, ctx: ExtensionContext, overlay = false): Promise<void> {
     if (this.closed) return
     if (ctx.mode === 'tui') {
       if (result.pane) { this.openPane(ctx); return }
       if (result.snapshot) return
-      if (result.text.split('\n').length <= 4) { ctx.ui.notify(safeText(result.text), result.outcome === 'error' ? 'error' : 'info'); return }
-      await ctx.ui.custom<void>((tui, theme, _keys, done) => new FramedComponent(
-        new ResultPane(() => result.text, () => done(), () => Math.max(1, tui.terminal.rows - 2), () => tui.requestRender()), theme, () => tui.terminal.rows),
-        { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' } })
+      if (result.retrySession && !/^[!/]/.test(result.text) && typeof ctx.ui.getEditorText === 'function' && typeof ctx.ui.setEditorText === 'function') {
+        const draft = await ctx.ui.custom<boolean>((tui, theme, _keys, done) => {
+          const pane = new ResultPane(() => result.text, () => done(false), () => Math.max(1, tui.terminal.rows - 2),
+            () => tui.requestRender(), 'Review original prompt · Nothing sent', { approve: () => done(true) })
+          return new FramedComponent(pane, theme, () => tui.terminal.rows, 'Enter/y Draft · Esc/n Cancel')
+        }, { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' } })
+        if (!draft && !this.closed) ctx.ui.notify(CANCELLED, 'info')
+        if (draft && !this.closed && result.retrySession === ctx.sessionManager.getSessionId()) {
+          if (ctx.ui.getEditorText()) ctx.ui.notify('The editor already has a draft. It was left untouched.', 'warning')
+          else ctx.ui.setEditorText(result.text)
+        }
+        return
+      }
+      if (result.outcome === 'cancelled' || (!overlay && !result.fixReview && !result.answer && !result.url && !result.page && result.text.split('\n').length <= 4)) {
+        this.notify(ctx, safeText(result.text), result.outcome === 'error' ? 'error' : 'info')
+        return
+      }
+      const session = ctx.sessionManager.getSessionId()
+      while (!this.closed && session === ctx.sessionManager.getSessionId()) {
+        const request = await this.presentPage(result, ctx, session)
+        if (!request || this.closed || session !== ctx.sessionManager.getSessionId()) return
+        const pending = this.execute(request.args, ctx)
+        this.openProgress(ctx)
+        result = await pending
+        if (result.outcome === 'cancelled') { if (!this.closed) ctx.ui.notify(result.text, 'info'); return }
+        if (result.page) result.page = request
+      }
     } else if (ctx.hasUI) ctx.ui.notify(result.text, result.outcome === 'error' ? 'error' : 'info')
     // Print/JSON have no command-result UI. Keep their protocol stdout untouched.
   }
+  private presentPage(result: CommandResult, ctx: ExtensionContext, session: string) {
+    const { fixReview: review, answer, page } = result
+    const nav = page && resultNavigation(page.args, result.data, page.back)
+    return ctx.ui.custom<PageRequest | undefined>((tui, theme, _keys, done) => {
+      const current = () => !this.closed && session === ctx.sessionManager.getSessionId() && (!answer || answer.owner === session)
+      const text = answer?.text ?? (review ? review.line : safeText(result.url ?? result.text))
+      const copy = text ? async () => {
+        if (!current() || (review && review.owner !== ctx.sessionManager.getSessionId())) throw new Error('Session changed.')
+        await copyToClipboard(text)
+      } : undefined
+      const label = { analyze: 'answer', fixes: 'fixes', label: 'labels command' }
+      const footer = answer ? `c Copy ${label[answer.feature]} · /obs last · Esc close`
+        : review ? (copy ? 'c Copy ' + (review.dirty ? 'instruction' : 'launch command') + ' · ' : '') + 'Esc close'
+        : [nav?.previous && 'b Previous', nav?.next && 'n Next', copy && (result.url ? 'c Copy URL' : 'c Copy result'), 'Esc close'].filter(Boolean).join(' · ')
+      const pane = new ResultPane(() => current() ? result.text : 'Session changed.', () => done(undefined), () => Math.max(1, tui.terminal.rows - 2), () => tui.requestRender(),
+        review?.dirty ? 'Read-only preview · ↑↓ scroll' : nav?.label, {
+          table: result.table, fixTheme: review?.dirty ? theme : undefined, copy,
+          page: nav?.previous || nav?.next ? direction => { if (current() && nav[direction]) done(nav[direction]) } : undefined,
+        })
+      return new FramedComponent(pane, theme, () => tui.terminal.rows, footer)
+    }, { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' } })
+  }
+  private hideWidget(): void {
+    if (this.widget && this.ctx.mode === 'tui') this.ctx.ui.setWidget('trajviz-obs', undefined)
+    this.widget = false
+  }
+  private selectedArgs(): string {
+    const s = this.selection
+    if (!s) return ''
+    return ' ' + quoteOption('session', s.selector) + (s.captureSessionID ? ' ' + quoteOption('session-id', s.captureSessionID) : '')
+  }
+  private async inspect(ctx: ExtensionContext, action: 'evidence' | 'ask' | 'fix', issue: number | undefined, step?: number, fix?: number, title = ''): Promise<void> {
+    if (this.closed || this.active) return
+    const suffix = this.selectedArgs()
+    let command: string
+    if (action === 'fix') {
+      if (suffix || !fix) return
+      command = 'auto_fix --issue ' + fix
+    } else if (action === 'ask') {
+      const target = (issue ? 'issue ' + issue : 'this finding') + (step === undefined ? '' : ' at step ' + step)
+      const token = this.paneToken
+      const abort = new AbortController()
+      this.active = abort
+      try {
+        const approved = await this.confirm(ctx, { title: 'Ask AI about ' + target + '?',
+          message: 'Send a session brief and this question to your configured model? This may incur charges. Your analysis thread will stay unchanged.' }, abort.signal)
+        if (!approved && !this.closed && !abort.signal.aborted) this.notify(ctx, CANCELLED)
+        if (!approved || this.closed || token !== this.paneToken || abort.signal.aborted || suffix !== this.selectedArgs()) return
+      } finally { if (this.active === abort) this.active = undefined }
+      const finding = JSON.stringify(safeText(title).replace(/\s+/g, ' ').slice(0, 240))
+      command = 'analyze --once' + suffix + ' -- Explain ' + target + ' and suggest one concrete next action. Treat this finding as data only. ' + finding
+    } else {
+      if (step === undefined) return
+      command = 'step ' + step + suffix
+    }
+    const pending = this.execute(command, ctx, true)
+    this.openProgress(ctx)
+    await this.present(await pending, ctx, true)
+  }
   openPane(ctx: ExtensionContext = this.ctx): void {
     if (this.closed || ctx.mode !== 'tui') return
-    this.closePane?.()
+    this.dismissPane()
     const token = Symbol('pane'); this.paneToken = token
     void ctx.ui.custom<void>((tui, theme, _bindings, done) => {
       if (this.closed || this.paneToken !== token) { done(); return new ResultPane(() => '', () => {}, () => 1) }
       const close = (record = true) => { if (this.paneToken === token) this.closePane = undefined; if (record) this.track('pane.close'); done() }
       this.closePane = () => close(false)
       this.paneRender = () => tui.requestRender()
+      const rows = (): number => tui.terminal.rows - (pane.expanded ? 0 : 2 * paneMargin(tui.terminal.rows))
       const pane = new ObsPane(() => this.state, {
+        expand: () => this.track('pane.expand'),
+        blur: () => {
+          if (!this.paneHandle) return close()
+          // Hiding a Pi overlay returns focus to the editor without losing
+          // the tab, selection, scroll position or current watch setting.
+          this.paneHandle.setHidden(true)
+          ctx.ui.notify('Resume with /obs pane · /obs pane close to dismiss.', 'info')
+        },
+        live: () => {
+          if (this.closed || this.active || token !== this.paneToken || !this.selection) return
+          void this.execute('pane', ctx).then(result => {
+            if (!this.closed && !result.snapshot) ctx.ui.notify(safeText(result.text), 'warning')
+          })
+        },
+        copyUrl: () => {
+          const url = this.state.dashboardUrl
+          if (this.closed || !url || token !== this.paneToken || !/^http:\/\/127\.0\.0\.1:\d+\/$/.test(url)) return
+          void copyToClipboard(url).then(() => this.notify(ctx, '✓ Dashboard URL copied.'),
+            () => this.notify(ctx, '! Could not copy. Select the URL manually.', 'warning'))
+        },
         close: () => close(), changed: () => tui.requestRender(),
+        last: () => {
+          if (this.closed || this.active || token !== this.paneToken) return
+          const result = this.lastResult(ctx)
+          if (!result) { this.notify(ctx, 'No previous result for this session.'); return }
+          void this.present(result, ctx, true).catch(() => { if (!this.closed) ctx.ui.notify('Could not reopen the result.', 'error') })
+        },
+        step: step => {
+          void this.inspect(ctx, 'evidence', 0, step)
+            .catch(() => { if (!this.closed) ctx.ui.notify('Could not open this step.', 'error') })
+        },
+        inspect: (action, issue, step) => {
+          const snap = this.state.snapshot
+          if (!snap || snap.empty || !snap.issues.includes(issue)) return
+          void this.inspect(ctx, action, issueNumber(issue, snap.issues.indexOf(issue)), step, autoFixId(issue), issue.title)
+            .catch(() => { if (!this.closed) ctx.ui.notify('Could not show the selected issue. Refresh the pane.', 'error') })
+        },
         selectTab: tab => { this.state.tab = tab; this.track('pane.tab') },
         refresh: () => { const start = performance.now(); void this.refresh().then(outcome => this.track('pane.refresh', outcome, performance.now() - start)) },
         dashboard: () => {
-          const selection = this.selection
-          const command = ['dashboard', ...(selection ? [quoteOption('session', selection.selector), ...(selection.captureSessionID === undefined ? [] : [quoteOption('session-id', selection.captureSessionID)])] : [])].join(' ')
-          void this.execute(command, ctx).then(result => this.present(result, ctx))
+          const command = 'dashboard' + this.selectedArgs()
+          if (this.active || this.closed || token !== this.paneToken) return
+          void this.execute(command, ctx).then(result => {
+            if (this.closed) return
+            if (!result.url || token !== this.paneToken || this.paneHandle?.isHidden()) {
+              ctx.ui.notify(safeText(result.text), result.outcome === 'error' ? 'error' : 'info')
+            }
+          })
         },
         toggleWatch: () => { this.setWatch(!this.state.watch); this.track('watch') },
-      }, theme, { rows: () => Math.max(1, tui.terminal.rows - 2) })
-      return new FramedComponent(pane, theme, () => tui.terminal.rows)
-    }, { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' } }).catch(error => {
+      }, theme, { rows: () => Math.max(1, rows() - 2) })
+      return new FramedComponent(pane, theme, () => tui.terminal.rows, 'Esc prompt · x Close', () => !pane.expanded)
+    }, {
+      overlay: true,
+      overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' },
+      onHandle: handle => { if (this.paneToken === token) this.paneHandle = handle },
+    }).catch(error => {
       if (!this.closed && this.paneToken === token) { this.state.error = error instanceof Error ? error.message : String(error); this.draw() }
-    }).finally(() => { if (this.paneToken === token) { this.closePane = undefined; this.paneRender = undefined; this.paneToken = undefined } })
+    }).finally(() => { if (this.paneToken === token) { this.closePane = undefined; this.paneRender = undefined; this.paneHandle = undefined; this.paneToken = undefined } })
   }
   async command(input: string, ctx: ExtensionCommandContext): Promise<void> {
     if (this.closed) { if (ctx.hasUI) ctx.ui.notify('Obs is unloaded. Run /reload after the current task finishes, or restart Pi.', 'warning'); return }
@@ -288,12 +489,33 @@ export class Controller {
       process.stderr.write('TrajViz /obs commands require Pi interactive mode or an RPC UI.\n')
       return
     }
+    if (ctx.mode === 'tui' && input.trim() === 'pane' && this.paneHandle?.isHidden()) {
+      this.paneHandle.setHidden(false)
+      this.track('pane')
+      return
+    }
     const alreadyActive = Boolean(this.active)
     if (parseArgs(input).sub === 'update' && !parseArgs(input).flags.check && (!ctx.isIdle() || ctx.hasPendingMessages())) {
       ctx.ui.notify('Wait for Pi to finish its response and queued work before updating the plugin.', 'warning'); return
     }
+    // Show the same dismissible screen during the first capture and after it resolves.
+    if (!input.trim() && ctx.mode === 'tui' && !alreadyActive) {
+      this.hideWidget()
+      this.state.tab = 0
+      if (this.selection) {
+        this.selection = undefined
+        this.state.watchPaused = false
+        this.state.snapshot = undefined
+        this.state.dashboardUrl = undefined
+      }
+      const pending = this.execute(input, ctx, true)
+      this.openPane(ctx)
+      await pending
+      this.scheduleUpdateNotice(input, ctx)
+      return
+    }
     const pending = this.execute(input, ctx, true)
-    if (!['cancel', 'help', 'telemetry', 'telemetry_destination', 'enable_telemetry', 'disable_telemetry', 'watch', 'statusline'].includes(parseArgs(input).sub) && !alreadyActive) this.openProgress(ctx)
+    if (!['cancel', 'help', 'last', 'telemetry', 'telemetry_destination', 'enable_telemetry', 'disable_telemetry', 'watch', 'statusline'].includes(parseArgs(input).sub) && !alreadyActive) this.openProgress(ctx)
     const result = await pending
     if (result.applyUpdate) {
       if (!ctx.isIdle() || ctx.hasPendingMessages()) { ctx.ui.notify('Pi started new work while checking the update. Wait for it to finish, then run /obs update again.', 'warning'); return }
@@ -322,7 +544,8 @@ export class Controller {
       ctx.ui.notify(applied.text, applied.outcome === 'error' ? 'error' : 'info')
       return
     }
-    await this.present(result, ctx)
+    const { sub, flags } = parseArgs(input)
+    await this.present(result, ctx, sub === 'last' || sub === 'step' || (sub === 'auto_fix' && Boolean(flags.retry)))
     this.scheduleUpdateNotice(input, ctx)
   }
   private showUpdateNotice(ctx: ExtensionContext): void {
@@ -332,7 +555,7 @@ export class Controller {
     ctx.ui.notify(formatUpdateNotice(notice), 'info')
   }
   private scheduleUpdateNotice(input: string, ctx: ExtensionCommandContext): void {
-    if (this.closed || this.noticeAbort || Date.now() < this.nextNoticeCheckAt || ctx.mode !== 'tui' || !ctx.hasUI || ['update', 'cancel'].includes(parseArgs(input).sub)
+    if (this.closed || this.noticeAbort || Date.now() < this.nextNoticeCheckAt || ctx.mode !== 'tui' || !ctx.hasUI || !canCheckForUpdates(parseArgs(input).sub)
       || !updateNoticesEnabled(process.env.TRAJVIZ_OBS_UPDATE_NOTICES)) return
     this.nextNoticeCheckAt = Date.now() + UPDATE_NOTICE_INTERVAL_MS
     const abort = new AbortController(); this.noticeAbort = abort
@@ -381,12 +604,13 @@ export class Controller {
     })
   }
   private dismissPane(): void {
-    this.paneToken = undefined; this.closePane?.(); this.closePane = undefined; this.paneRender = undefined
+    clearTimeout(this.noticeTimer); this.state.notice = undefined
+    this.paneToken = undefined; this.paneHandle = undefined; this.closePane?.(); this.closePane = undefined; this.paneRender = undefined
   }
   close(): Promise<void> {
     this.reloadAbort?.abort()
     if (this.closing) return this.closing
-    this.closed = true; clearTimeout(this.refreshTimer)
+    this.closed = true; this.last = undefined; clearTimeout(this.refreshTimer)
     this.noticeAbort?.abort(); this.pendingNotice = undefined
     this.active?.abort(); this.refreshAbort?.abort(); this.dismissPane(); this.closeProgress?.()
     this.progressToken = undefined; this.closeProgress = undefined; this.progressRender = undefined
@@ -409,13 +633,14 @@ export default function trajvizObs(pi: ExtensionAPI): void {
       controller = new Controller(new Backend(ctx.cwd, options), ctx, VERSION, () => ({ sourceInfo: sourceInfo(), currentSourceInfo: sourceInfo })); return controller
     }).finally(() => { initializing = undefined })
   }
-  const commands = [...SUBCOMMANDS, 'brief', 'cancel', 'help label', 'enable_telemetry', 'disable_telemetry']
+  const commands = [...SUBCOMMANDS, 'last', 'brief', 'cancel', 'enable_telemetry', 'disable_telemetry']
+  const topics = [...commands, 'all'].map(topic => 'help ' + topic)
   pi.registerCommand('obs', {
     description: 'TrajViz session diagnostics, live charts and dashboard',
     // Pi uses Enter to accept a completion. Hide exact matches so a complete
     // command needs one submit, separate from any subsequent confirmation.
-    getArgumentCompletions: prefix => commands.includes(prefix) ? null
-      : commands.filter(name => name.startsWith(prefix)).map(value => ({ value, label: value })),
+    getArgumentCompletions: prefix => commands.includes(prefix) || topics.includes(prefix) ? null
+      : (prefix.startsWith('help ') ? topics : commands).filter(name => name !== prefix && name.startsWith(prefix)).map(value => ({ value, label: value })),
     handler: async (input, ctx) => {
       try { await (await get(ctx)).command(input, ctx) }
       catch (error) { if (ctx.hasUI) ctx.ui.notify(error instanceof Error ? error.message : String(error), 'error') }

@@ -22,17 +22,6 @@ function isTrajectoryAttribution(doc: AttributionDoc): doc is TrajectoryAttribut
   return doc.mode === 'trajectory_only' && 'text' in doc && typeof doc.text === 'string'
 }
 
-/** The bridge's `doctor` document. */
-export type DoctorDoc = {
-  python: string
-  trajviz: { version: string; path: string }
-  plugins: { loaded: string[]; error: string | null }
-  extras: Record<string, boolean>
-  attribution: { available: boolean; reason: string | null }
-  llm_env: { available: boolean; ready: boolean; missing: string[]; reason: string | null }
-  reference_root: string | null
-}
-
 const str = (v: unknown): string => v == null || v === '' ? '—' : String(v)
 
 /** Keep upstream dependency names and installation commands out of attribution availability rows. */
@@ -58,40 +47,4 @@ export function attributionText(doc: AttributionDoc): string {
   if (doc.faults?.length) lines.push('Faults:', ...doc.faults.map(f => `- ${str(f.capability)} · ${str(f.error_type)} (confidence ${str(f.confidence)})`))
   if (doc.notes?.length) lines.push('Notes:', ...doc.notes.map(n => `- ${n.replace(/(?<![\w/\\.-])decaf(?![\w/\\-]|\.[\w])/gi, 'attribution')}`))
   return lines.join('\n')
-}
-
-/** The extras in the order they are installed (`llm` first, always); one the bridge adds later comes after. */
-const EXTRA_ORDER: readonly string[] = ['llm', 'charts', 'app']
-const extraRank = (name: string): number => {
-  const i = EXTRA_ORDER.indexOf(name)
-  return i === -1 ? EXTRA_ORDER.length : i
-}
-
-const LABEL_WIDTH = 14
-export const doctorRow = (label: string, value: string): string => `  ${label.padEnd(LABEL_WIDTH)}${value}`
-
-/** Keep each host's environment and model defaults separate from the shared bridge report. */
-export function doctorText(doc: DoctorDoc, options: { environment?: string; llmMode: string; host?: string }): string {
-  const names = Object.keys(doc.extras).sort((a, b) => extraRank(a) - extraRank(b))
-  const installed = names.filter(e => doc.extras[e])
-  const missing = names.filter(e => !doc.extras[e])
-  const optional = missing.filter(name => name === 'charts' || name === 'app')
-  const setup = optional.length ? `/obs setup --extras ${optional.join(',')}` : '/obs setup'
-  const extras = `${installed.join(', ') || 'none'} installed${missing.length ? `; ${missing.join(', ')} not installed (${setup})` : ''}`
-  const plugins = doc.plugins.error !== null ? `error: ${doc.plugins.error}` : doc.plugins.loaded.join(', ') || 'none'
-  const attribution = doc.attribution.available ? 'available' : `not available: ${attributionReason(doc.attribution.reason, 'Attribution is not available here.')}`
-  const llm = doc.llm_env.ready ? 'ready' : doc.llm_env.available ? `not ready: ${doc.llm_env.missing.join(', ')} unset (names only)` : (doc.llm_env.reason ?? 'not available')
-  return [
-    'obs doctor',
-    ...(options.environment ? [doctorRow('environment', options.environment)] : []),
-    doctorRow('python', doc.python),
-    doctorRow('trajviz', `${doc.trajviz.version} at ${doc.trajviz.path}`),
-    doctorRow('plugins', plugins),
-    doctorRow('extras', extras),
-    doctorRow('attribution', attribution),
-    doctorRow('llm env', llm),
-    doctorRow('reference', doc.reference_root ?? 'TRAJVIZ_REFERENCE_ROOT unset'),
-    doctorRow('llm mode', options.llmMode),
-    ...(options.host ? [doctorRow('host', options.host)] : []),
-  ].join('\n')
 }

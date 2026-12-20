@@ -90,14 +90,72 @@ test('commands use bounded structured bridge arguments and reject unsupported wr
   const h = await fixture(), calls: unknown[][] = []
   h.backend.inspect = async (...args) => { calls.push(args); return { text: 'Fixture diagnostics' } }
   expect(await runCommand(h.backend, 'ses_main', 'issues')).toBe('Fixture diagnostics')
-  expect(calls[0]!.slice(0, 3)).toEqual(['ses_main', 'view', ['issues', '--limit', '25', '--offset', '0', '--json']])
+  expect(calls[0]!.slice(0, 3)).toEqual(['ses_main', 'view', ['issues', '--limit', '25', '--offset', '0', '--json-rows']])
   expect(await runCommand(h.backend, '', 'update')).toContain('bun deveco/scripts/update.mjs --check')
   expect(calls).toHaveLength(1)
   for (const input of ['json --out /some/file', 'dashboard --html /some/file', 'view anything --limit 999999', 'view --offset -1', 'analyze explain', 'update --yes', 'view ../../secret']) {
     await expect(runCommand(h.backend, 'ses_main', input)).rejects.toThrow()
   }
   expect(calls).toHaveLength(1)
-  expect(JSON.parse(await runCommand(h.backend, '', 'sessions 20'))).toHaveLength(1)
+  const sessions = await runCommand(h.backend, '', 'sessions 20')
+  expect(sessions).toContain('1 shown')
+  expect(sessions).toContain('  ses_main · — · — tokens · Untitled')
+  expect(sessions).not.toContain('other')
+})
+
+test('the obs tool lists project metadata, marks the open session and never fetches a prompt', async () => {
+  const h = await fixture()
+  const hooks = await plugin({ client: h.client, directory: h.root }, { cacheRoot: path.join(h.root, 'plugin') })
+  cleanup.push(() => hooks.dispose!())
+  const created = new Date(2026, 1, 1, 17, 0, 0).getTime()
+  h.client.session.get = async () => { throw new Error('Unexpected transcript lookup') }
+  h.client.session.list = async options => {
+    expect(options?.query).toEqual({ directory: h.root, limit: 2 })
+    return { data: [
+      { id: 'foreign', directory: '/unrelated', title: 'Secret title' },
+      { id: '', title: 'invalid session', directory: h.root },
+      { id: 'ses_main', directory: h.root, title: '修复\n\x1b[31m嵌套\x1b[0m\u202e错误', time: { created, updated: created + 3000 },
+        tokens: { input: 10000, output: 1000, reasoning: 1000, cache: { read: 4000, write: 0 } }, summary: { files: 1, diffs: ['Secret file'] } },
+      { id: 'ses_main', title: 'Duplicate', directory: h.root },
+      { id: 'ses_old', directory: h.root, tokens: { total: 0 }, time: { updated: -1, created }, title: 'Earlier task\ud83c', prompt: 'Secret prompt' },
+      { id: 'not-requested', title: 'ignored', directory: h.root },
+    ] }
+  }
+  const sessions = await hooks.tool!.obs!.execute({ command: 'sessions 2' }, { sessionID: 'ses_main' })
+  expect(sessions.split('\n')).toEqual([
+    'DevEco sessions · 2 shown · * current',
+    '* ses_main · 2026-02-01 17:00:03 · 16k tokens · 1 file · 修复 嵌套错误',
+    '  ses_old · 2026-02-01 17:00:00 · 0 tokens · Earlier task�',
+    'Next: deveco --session <id>',
+  ])
+  expect(h.reads()).toBe(0)
+})
+
+test('empty, failed and cancelled project listings do not leak session metadata', async () => {
+  const h = await fixture()
+  h.client.session.list = async () => ({ data: [] })
+  expect(await runCommand(h.backend, 'ses_main', 'sessions')).toBe('No saved DevEco sessions for this project.')
+  const data = [{ id: 'ses_main', directory: h.root, title: 'private' }]
+  h.client.session.list = async () => ({ data, error: 'private' })
+  await expect(runCommand(h.backend, 'ses_main', 'sessions')).rejects.toThrow('session list failed')
+  const controller = new AbortController()
+  h.client.session.list = async () => { controller.abort(new Error('cancelled')); return { data } }
+  await expect(runCommand(h.backend, 'ses_main', 'sessions', controller.signal)).rejects.toThrow('cancelled')
+  expect(h.reads()).toBe(0)
+})
+
+test('large session listings fit the tool budget without cutting through a title', async () => {
+  const h = await fixture()
+  h.client.session.list = async () => ({ data: Array.from({ length: 500 }, (_, i) => ({
+    id: 'ses_' + i, directory: h.root, title: '🌏'.repeat(250), tokens: { input: 100 },
+  })) })
+  const sessions = await runCommand(h.backend, 'ses_0', 'sessions 500')
+  expect(Buffer.byteLength(sessions)).toBeLessThanOrEqual(65536)
+  const [header, ...rows] = sessions.split('\n')
+  expect(rows.pop()).toBe('Next: deveco --session <id>')
+  expect(header).toContain(`${rows.length} shown of 500`)
+  expect(rows.length).toBeGreaterThan(100)
+  expect(rows.at(-1)).toEndWith('— tokens · ' + '🌏'.repeat(95) + '…')
 })
 
 test('dashboard launch uses host-owned live input and shutdown terminates its owned process', async () => {

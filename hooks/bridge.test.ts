@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import { runtimeState } from './testdata/runtime'
 import type { EngineInterface, ProcessSpawnChunk, StateAddress } from 'claude-code'
 import { BridgeError, MAX_BRIDGE_BYTES, runBridge, spawnBridge } from './lib/bridge'
-import { resolveTranscript, selectSession } from './lib/session'
+import { clearLegacyPin, resolveTranscript } from './lib/session'
 import { flags, latest, paneTab, refresh, session, snapshotIds, snapshotRef } from './lib/state'
 
 type RunAnswer = { exitCode: number; stdout: string; stderr?: string; isStdoutTruncated?: boolean }
@@ -48,6 +48,7 @@ function fake(world: FakeWorld): Fake {
   const state = new Map<string, { value: unknown; version: number }>()
   for (const [k, v] of Object.entries(world.state ?? {})) state.set(k, { value: v, version: 1 })
   const $ = {
+    ui: { status: () => {} },
     plugin: { name: 'trajviz-obs', root: '/plugin' },
     env: { get: async (name: string) => ({ HOME, ...(world.env ?? {}) })[name] },
     fs: {
@@ -242,7 +243,7 @@ test('classic hooks store the transcript and pass the event on', async ($, on) =
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 
   // Flags: the manifest's defaults seed watch and statusline; isInteractive is the session's.
-  expect(writes.filter(w => w.key === 'flags').map(w => w.value)).toEqual([{ watch: true, statusline: false, isInteractive: true, envReady: false }])
+  expect(writes.filter(w => w.key === 'flags').map(w => w.value)).toEqual([{ watch: true, statusline: true, isInteractive: true, envReady: false }])
 
   await $.classic.SessionStart({ source: 'startup', transcript_path: '/t/x.jsonl', session_id: 'x' })
   const sessionWrites = () => writes.filter(w => w.key === 'session').map(w => w.value)
@@ -333,20 +334,16 @@ test('--session spec goes to the bridge resolve', async () => {
   expect((e.extra['candidates'] as { id: string }[]).map(c => c.id)).toEqual(['aaa111', 'aaa222'])
 })
 
-test('selectSession records the selected session beside the current transcript', async () => {
-  const w = fake({ state: { session: { transcriptPath: '/t/x.jsonl', sessionId: 'x', selected: null } } })
-  await selectSession(w.$, { path: '/p/bbb333.jsonl', id: 'bbb333', label: 'bbb333 · 2026-10-22 10:00' })
-  expect(w.state.get('session')?.value).toEqual({
-    transcriptPath: '/t/x.jsonl',
-    sessionId: 'x',
-    selected: { path: '/p/bbb333.jsonl', id: 'bbb333', label: 'bbb333 · 2026-10-22 10:00' },
-  })
-  await selectSession(w.$, null)
-  expect(w.state.get('session')?.value).toEqual({ transcriptPath: '/t/x.jsonl', sessionId: 'x', selected: null })
-  // Nothing written yet: the atom's initial is the base.
-  const fresh = fake({})
-  await selectSession(fresh.$, { path: '/q.jsonl', id: 'q', label: 'q' })
-  expect(fresh.state.get('session')?.value).toEqual({ transcriptPath: null, sessionId: null, selected: { path: '/q.jsonl', id: 'q', label: 'q' } })
+test('a plugin reload clears a legacy global pin and its cached import, preserving the live transcript', async () => {
+  const current = { transcriptPath: '/t/x.jsonl', sessionId: 'x', selected: null }
+  const w = fake({ state: { session: { ...current, selected: { path: '/p/bbb333.jsonl', id: 'bbb333', label: 'bbb333' } },
+    latest: { transcript: { path: '/p/bbb333.jsonl' } }, flags: { statusline: false } } })
+  await clearLegacyPin(w.$)
+  expect(w.state.get('session')?.value).toEqual(current)
+  expect(w.state.get('latest')?.value).toBeNull()
+  const fresh = fake({ state: { session: current, latest: { transcript: { path: '/t/x.jsonl' } } } })
+  await clearLegacyPin(fresh.$)
+  expect(fresh.state.get('latest')?.value).toEqual({ transcript: { path: '/t/x.jsonl' } })
 })
 
 test('state atoms name the contract keys and snapshotRef adds the id', () => {
@@ -356,7 +353,7 @@ test('state atoms name the contract keys and snapshotRef adds the id', () => {
   expect(snapshotIds.ref).toEqual({ plugin: 'trajviz-obs', key: 'snapshotIds' })
   expect(snapshotIds.initial).toEqual([])
   expect(session.initial).toEqual({ transcriptPath: null, sessionId: null, selected: null })
-  expect(flags.initial).toEqual({ watch: true, statusline: false, isInteractive: false, envReady: false })
+  expect(flags.initial).toEqual({ watch: true, statusline: true, isInteractive: false, envReady: false })
   expect(paneTab.initial).toBe(1)
   expect(refresh.initial).toEqual({ lastRunAt: 0, lastDurationMs: 0, lastSize: 0, lastMtimeMs: 0, busy: false, busySince: 0 })
 })

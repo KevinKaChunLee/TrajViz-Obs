@@ -183,7 +183,7 @@ def exercise_comparisons(turn, output: Path) -> dict:
                  expected=r'Scorecard views written to ')
     rows = written_document(group, 'Scorecard views')['views']['run_scorecard']['data']
     require([(r['label'], r['steps'], r['tool_calls']) for r in rows]
-            == [('after', 5, 3), ('before', 6, 4), ('reference', 5, 3)], 'Native scorecard lost labels or input order')
+            == [('before', 6, 4), ('after', 5, 3), ('reference', 5, 3)], 'Native scorecard lost labels or baseline order')
     group = turn(f'/obs scorecard "{before}" "{after}" --no-self --labels before,after',
                  'native scorecard excluding current run', expected=r'Scorecard views written to ')
     rows = written_document(group, 'Scorecard views')['views']['run_scorecard']['data']
@@ -356,7 +356,10 @@ def exercise_command_matrix(turn, output: Path, session_id: str) -> dict:
         turn(f'/obs view {vid} --limit 2 --offset 1 --json', f'native view {vid}',
              expected=rf'^obs view {re.escape(vid)} · ')
     commands = [
-        ('/obs help', r'^/obs \[subcommand\]'),
+        ('/obs help', r'^TrajViz for Claude Code'),
+        ('/obs help view', r'^/obs view '),
+        ('/obs help auto_fix', r'^/obs auto_fix '),
+        ('/obs help all', r'^TrajViz for Claude Code · /obs <command>'),
         ('/obs overview', OVERVIEW_PROVENANCE),
         ('/obs view', r'\d+ TrajViz views'),
         ('/obs issues --limit 1', r'^obs view issues'),
@@ -371,7 +374,7 @@ def exercise_command_matrix(turn, output: Path, session_id: str) -> dict:
         ('/obs', OVERVIEW_PROVENANCE),
         ('/obs pane', r'obs pane (?:opened|is open but not drawn)'),
         ('/obs watch off', r'Watch: Off'), ('/obs watch on', r'Watch: On'),
-        ('/obs statusline on', r'statusline on'), ('/obs statusline off', r'statusline off'),
+        ('/obs statusline on', r'Status line: On'), ('/obs statusline off', r'Status line: Off'),
         ('/obs pane close', r'obs pane closed'),
         (f'/obs schemas "{output / "schemas"}"', r'JSON Schemas of \d+ views'),
         (f'/obs bundle -o "{output / "session.zip"}"', r'Bundle of \d+ files?'),

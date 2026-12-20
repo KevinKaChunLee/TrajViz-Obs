@@ -1,5 +1,6 @@
 import type { CommandRunResult, EngineInterface } from 'claude-code'
 import { BridgeError } from '../lib/bridge'
+import { clip, displayText } from '../lib/format'
 import { artifactsDir } from '../lib/paths'
 import { isProcessWithheld } from '../lib/python'
 import { captureSnapshot, isEmpty, provenanceLine } from '../lib/snapshot'
@@ -81,9 +82,12 @@ export async function overview($: EngineInterface, ctx: CommandContext): Promise
   } catch (e) {
     return { text: observedError(ctx.telemetry, e, spec) }
   }
-  void syncStatusLine($, snap, generation)
-  if (isEmpty(snap)) return { text: markOutcome(ctx.telemetry, 'empty', EMPTY_TEXT) }
+  if (!spec) void syncStatusLine($, snap, generation)
+  const marker = spec ? `Saved session · ${clip(displayText(snap.transcript.capture_session_id ?? snap.transcript.session_id ?? spec).replace(/\s+/g, ' '), 48)} · one-time view` : ''
+  if (isEmpty(snap)) return { text: markOutcome(ctx.telemetry, 'empty', marker ? `${marker}\nNo assistant steps in this snapshot.` : EMPTY_TEXT) }
   const at = new Date(snap.generated_at)
-  const text = `${provenanceLine(id, snap, Number.isNaN(at.getTime()) ? new Date() : at)}\n${snap.text}`
-  return { text, context: [contextNote(snap.artifacts.dir ?? await artifactsDir($, snap.transcript.session_id, snap.transcript.capture_session_id, spec ? snap.transcript.path : undefined))] }
+  const header = provenanceLine(id, snap, Number.isNaN(at.getTime()) ? new Date() : at)
+  const text = `${header}${marker ? `\n${marker}` : ''}\n${snap.text}`
+  if (spec) return { text, isTextDisplayOnly: true }
+  return { text, context: [contextNote(snap.artifacts.dir ?? await artifactsDir($, snap.transcript.session_id, snap.transcript.capture_session_id))] }
 }

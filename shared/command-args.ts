@@ -1,19 +1,19 @@
-import { autoFixError, BOOLEAN_FLAGS, DASHBOARD_PORT_USAGE, TELEMETRY_DESTINATION_USAGE, dashboardPortValue, parseArgs, selectionError, suggest, type Parsed } from '../hooks/lib/args.js'
+import { autoFixError, BOOLEAN_FLAGS, HELP_TOPICS, DASHBOARD_PORT_USAGE, TELEMETRY_DESTINATION_USAGE, dashboardPortValue, parseArgs, scorecardError, selectionError, suggest, type Parsed } from '../hooks/lib/args.js'
 
 const VIEW = ['limit', 'offset', 'json']
 const OUTPUT = ['o', 'out']
 const FLAGS: Record<string, readonly string[]> = {
-  overview: [], pane: [], view: VIEW, brief: [],
+  overview: [], pane: [], step: [], last: [], view: VIEW, brief: [],
   issues: VIEW, health: VIEW, patterns: VIEW, agents: VIEW, context: VIEW, timeline: VIEW,
-  json: [...OUTPUT, 'view', 'with-trajectory', 'views-only'], auto_fix: ['issue', 'apply'], issue_export: OUTPUT, bundle: OUTPUT, schemas: OUTPUT,
+  json: [...OUTPUT, 'view', 'with-trajectory', 'views-only'], auto_fix: ['issue', 'apply', 'retry', 'finish', 'cleanup', 'confirm'], issue_export: OUTPUT, bundle: OUTPUT, schemas: OUTPUT,
   dashboard: ['port', 'html', 'dark', 'inline-plotly'], converge: ['data-root', 'port'],
-  compare: ['anchor-patch', 'fuzzy-commands', 'reverse'], scorecard: ['fuzzy-commands', 'labels', 'no-self'], labels: [],
+  compare: ['anchor-patch', 'fuzzy-commands', 'reverse'], scorecard: ['fuzzy-commands', 'labels', 'no-self', 'reverse'], labels: [],
   fixes: ['limit'], label: [...OUTPUT, 'assistant-only', 'model', 'max-steps', 'taxonomy', 'max-content-chars', 'delay', 'user-phase', 'user-action', 'max-tokens', 'temperature'],
   attribution: ['reference-root', 'agent', 'instance'], sessions: [], watch: [], statusline: [],
   setup: ['extras', 'source'], doctor: [], update: ['check'], telemetry: [], telemetry_destination: ['use-launch-token'], enable_telemetry: [], disable_telemetry: [], help: [], cancel: [], report: [],
 }
-const SESSION = ['overview', 'pane', 'brief', 'view', ...Object.keys(FLAGS).filter(k => FLAGS[k] === VIEW), 'json', 'issue_export', 'bundle', 'dashboard', 'compare', 'scorecard', 'analyze', 'fixes', 'label', 'attribution', 'sessions']
-const NO_POSITIONALS = ['overview', 'brief', 'help', 'doctor', 'update', 'telemetry', 'enable_telemetry', 'disable_telemetry', 'setup', 'json', 'issue_export', 'auto_fix', 'bundle', 'fixes', 'label', 'attribution', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'cancel', 'report']
+const SESSION = ['overview', 'pane', 'step', 'brief', 'view', ...Object.keys(FLAGS).filter(k => FLAGS[k] === VIEW), 'json', 'issue_export', 'bundle', 'dashboard', 'compare', 'scorecard', 'analyze', 'fixes', 'label', 'attribution', 'sessions']
+const NO_POSITIONALS = ['last', 'overview', 'brief', 'help', 'doctor', 'update', 'telemetry', 'enable_telemetry', 'disable_telemetry', 'setup', 'json', 'issue_export', 'auto_fix', 'bundle', 'fixes', 'label', 'attribution', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'cancel', 'report']
 const SESSIONLESS = new Set(['help', 'setup', 'doctor', 'update', 'telemetry', 'telemetry_destination', 'enable_telemetry', 'disable_telemetry', 'sessions', 'schemas', 'converge', 'labels', 'collect', 'converge-cli'])
 
 export function isDashboardPortCommand({ sub, positional }: Pick<Parsed, 'sub' | 'positional'>): boolean {
@@ -22,6 +22,7 @@ export function isDashboardPortCommand({ sub, positional }: Pick<Parsed, 'sub' |
 
 export function isSessionlessCommand(parsed: Parsed): boolean {
   return SESSIONLESS.has(parsed.sub) || isDashboardPortCommand(parsed)
+    || (parsed.sub === 'scorecard' && parsed.flags['no-self'] === true && parsed.flags.session === undefined)
 }
 
 /** Pure validation shared by local TUI commands and the server. */
@@ -40,22 +41,32 @@ export function validateArguments(args: string, parsed: Parsed = parseArgs(args)
   const allowed = FLAGS[sub]
   if (!allowed) {
     const near = suggest(sub)
-    return `Unknown subcommand '${sub}'.${near ? ` Did you mean '${near}'?` : ''} /obs help lists everything.`
+    return `Unknown subcommand '${sub}'.${near ? ` Did you mean '${near}'?` : ''} /obs help all lists everything.`
   }
   if (flags.session === true || (typeof flags.session === 'string' && !flags.session.trim())) return '--session needs a session id, prefix, or transcript path.'
   if (flags.session !== undefined && !SESSION.includes(sub)) return `--session is not supported by /obs ${sub}.`
   if (flags['session-id'] !== undefined && (!SESSION.includes(sub) || sub === 'sessions')) return `--session-id is not supported by /obs ${sub}.`
   for (const [flag, value] of Object.entries(flags)) {
-    if (flag !== 'session' && flag !== 'session-id' && !allowed.includes(flag)) return `Unknown option '--${flag}' for /obs ${sub}. /obs help lists the supported options.`
+    if (flag !== 'session' && flag !== 'session-id' && !allowed.includes(flag)) return `Unknown option '--${flag}' for /obs ${sub}. /obs help ${sub} lists the supported options.`
     if (BOOLEAN_FLAGS.includes(flag) && value !== true) return `--${flag} does not take a value.`
     if (OUTPUT.includes(flag) && (value === true || !value.trim())) return '-o/--out needs an output path.'
     if (!BOOLEAN_FLAGS.includes(flag) && value === true) return `--${flag} needs a value.`
+  }
+  if (sub === 'scorecard') {
+    const invalidScorecard = scorecardError(parsed)
+    if (invalidScorecard) return invalidScorecard
   }
   if (sub === 'auto_fix') {
     const invalidFix = autoFixError(args, flags)
     if (invalidFix) return invalidFix
   }
-  if (sub === 'help' && !passthrough.length && positional.length === 1 && positional[0] === 'label') return
+  if (sub === 'help') {
+    if (passthrough.length || positional.length > 1 || (positional.length && !HELP_TOPICS.includes(positional[0]!)
+      && !['last', 'brief', 'cancel'].includes(positional[0]!))) {
+      return 'Unexpected arguments for /obs help. Use /obs help <command> or /obs help all.'
+    }
+    return
+  }
   let invalid = passthrough.length > 0 || (NO_POSITIONALS.includes(sub) && positional.length > 0)
   if (sub === 'telemetry_destination') {
     const value = positional[0]
@@ -65,12 +76,13 @@ export function validateArguments(args: string, parsed: Parsed = parseArgs(args)
   if (sub === 'json' && flags['with-trajectory'] && flags['views-only']) return 'Choose either --with-trajectory or --views-only.'
   if (sub === 'dashboard' && typeof flags.html === 'string' && !flags.html.trim()) return '--html needs an output path.'
   if (sub === 'dashboard' && flags.html !== undefined && flags.port !== undefined) return '--html exports a file and cannot be combined with --port.'
+  if (sub === 'step' && (positional.length !== 1 || !/^\d{1,9}$/.test(positional[0]!) || passthrough.length)) return 'Usage: /obs step N (workflow steps start at 0).'
   if (sub === 'pane') invalid ||= positional.length > 1 || (positional.length === 1 && positional[0] !== 'close')
   if (sub === 'watch' || sub === 'statusline') invalid ||= positional.length > 1 || (positional.length === 1 && !['on', 'off'].includes(positional[0]!))
   if (sub === 'schemas') invalid ||= positional.length > 1
   if (sub === 'view') invalid ||= positional.slice(1).some(p => !/^[^=]+=/.test(p))
   if ((sub === 'dashboard' || sub === 'converge') && positional[0] === 'stop') invalid ||= Object.keys(flags).some(name => name !== 'session' && name !== 'session-id')
-  if (invalid) return `Unexpected arguments for /obs ${sub}. /obs help lists the supported form.`
+  if (invalid) return `Unexpected arguments for /obs ${sub}. /obs help ${sub} lists the supported form.`
   return undefined
 }
 

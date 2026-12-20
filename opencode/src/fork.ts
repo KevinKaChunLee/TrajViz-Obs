@@ -7,7 +7,7 @@ import { Obs, type CommandResult, type RunInput } from './rpc.js'
  * Use a distinct RPC phase so polling can never mistake the preview for the apply result. */
 export function fixReview(input: RunInput, result: CommandResult) {
   const { sub, flags } = parseArgs(input.args)
-  if (sub !== 'auto_fix' || flags.apply || result.sessionID !== input.sessionID ||
+  if (sub !== 'auto_fix' || Object.keys(flags).some(key => key !== 'issue') || result.sessionID !== input.sessionID ||
       !result.data || typeof result.data !== 'object') return
   const approval = autoFixApproval(result.data as Record<string, unknown>, flags.issue)
   if (!approval) return

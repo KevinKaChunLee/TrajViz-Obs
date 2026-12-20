@@ -15,13 +15,23 @@ function terminalPrompt() {
   const calls: string[] = []
   const prompt = { owner: 'opencode', role: 'prompt' }
   let submit!: (input: { focused: unknown }) => boolean, palette!: () => void
-  const clear = mock((_name: string) => ({ ok: true })), release = mock(() => {})
-  const dialog = { open: false }, route = { current: { name: 'session' } }
+  const field = { traits: prompt, plainText: '', cursorOffset: 0, setText(value: string) { this.plainText = value } }
+  const keys: Record<string, typeof submit> = {}
+  let dispatch!: (event: { phase: string; command: string }) => void
+  const clear = mock((name: string) => {
+    if (name === 'prompt.clear') field.setText('')
+    return { ok: true }
+  }), release = mock(() => {})
+  const dialog = { open: false }, route = { current: { name: 'session', params: { sessionID: 'ses_first' } } }
   const toast = mock((_notice: { message: string }) => {})
   const api = {
-    route, ui: { dialog, toast },
-    tuiConfig: { keybinds: { get(name: string) { expect(name).toBe('input.submit'); return [{ key: 'f9', cmd: name }] } } },
+    route, ui: { dialog, toast }, renderer: { currentFocusedEditor: field },
+    tuiConfig: { keybinds: { get(name: string) {
+      const key = new Map([['input.submit', 'f9'], ['prompt.history.previous', 'f7'], ['prompt.history.next', 'f8']]).get(name)
+      return key ? [{ key, cmd: name }] : []
+    } } },
     keymap: {
+      on(name: string, listener: typeof dispatch) { expect(name).toBe('dispatch'); dispatch = listener; return () => {} },
       dispatchCommand: clear,
       registerLayer(layer: { commands?: { run(): void; slashName: string }[]; bindings?: { cmd: typeof submit; key: string }[]; mode?: string }) {
         if (layer.commands) {
@@ -32,6 +42,7 @@ function terminalPrompt() {
           expect(layer.mode).toBe('base')
           expect(layer.bindings[0]!.key).toBe('f9')
           submit = layer.bindings[0]!.cmd
+          for (const binding of layer.bindings) keys[binding.key] = binding.cmd
         }
         return release
       },
@@ -39,8 +50,9 @@ function terminalPrompt() {
   } as unknown as TuiPluginApi
   const dispose = registerCommands(api, args => calls.push(args))
   const enter = (plainText: string, traits: object = prompt, getClipboardText?: (text: string) => string) =>
-    submit({ focused: { traits, plainText, getClipboardText } })
-  return { enter, prompt, palette, route, dialog, calls, clear, toast, dispose, release }
+    submit({ focused: Object.assign(field, { traits, plainText, getClipboardText }) })
+  const previous = () => keys.f7!({ focused: field }), next = () => keys.f8!({ focused: field })
+  return { enter, prompt, palette, route, dialog, calls, clear, toast, dispose, release, previous, next, field, dispatch }
 }
 
 test('the palette and remapped submit key run only Obs commands in a normal prompt', () => {
@@ -89,12 +101,69 @@ test('folded and multiline Obs commands cannot run unseen or fall through to a p
   dispose()
 })
 
-test('mixed-case commands keep the draft and explain how to correct the spelling', () => {
+test('mixed-case Obs prefixes are accepted without lowercasing the arguments', () => {
   const { enter, calls, toast, clear, dispose } = terminalPrompt()
-  for (const command of ['/OBS update', '/Obs', '  /oBS help']) expect(enter(command)).toBe(true)
-  expect(calls).toEqual([])
-  expect(clear).not.toHaveBeenCalled()
-  expect(toast.mock.calls.map(([notice]) => notice.message)).toEqual(Array(3).fill('Draft kept. Use lowercase /obs to run this command.'))
+  for (const command of ['/OBS update', '/Obs', '  /oBS help', '/OBS json -o KeepCase.json']) expect(enter(command)).toBe(true)
+  expect(calls).toEqual(['update', '', 'help', 'json -o KeepCase.json'])
+  expect(clear).toHaveBeenCalledTimes(4)
+  expect(toast).not.toHaveBeenCalled()
+  dispose()
+})
+
+test('short Obs commands are recalled by the configured keys and then yield to native prompt history', () => {
+  const { palette, enter, field, previous, next, clear, calls, dispose } = terminalPrompt()
+  expect(previous()).toBe(false)
+  palette() // Bare slash completion bypasses input.submit in the OpenCode TUI.
+  enter('/obs help')
+  enter('/obs help')
+  expect(next()).toBe(false)
+  expect(previous()).toBe(true)
+  expect(field.plainText).toBe('/obs help')
+  expect(previous()).toBe(true)
+  expect(field.plainText).toBe('/obs')
+  expect(next()).toBe(true)
+  expect(field.plainText).toBe('/obs help')
+  expect(next()).toBe(true)
+  expect(field.plainText).toBe('')
+  previous(); previous()
+  clear.mockImplementationOnce(() => ({ ok: false }))
+  expect(previous()).toBe(true)
+  expect(field.plainText).toBe('/obs')
+  clear.mockImplementationOnce(name => {
+    expect(name).toBe('prompt.history.previous')
+    expect(field.plainText).toBe('')
+    field.setText('Earlier native prompt')
+    return { ok: true }
+  })
+  expect(previous()).toBe(true)
+  expect(field.plainText).toBe('Earlier native prompt')
+  expect(previous()).toBe(false)
+  expect(next()).toBe(false)
+  expect(calls).toEqual(['', 'help', 'help'])
+  dispose()
+})
+
+test('Obs recall cannot replace unrelated drafts, newer native entries, or sensitive arguments', () => {
+  const { enter, field, previous, dispatch, dialog, route, dispose } = terminalPrompt()
+  enter('/obs issues')
+  field.setText('new draft')
+  expect(previous()).toBe(false)
+  expect(field.plainText).toBe('new draft')
+  field.setText('')
+  dialog.open = true
+  expect(previous()).toBe(false)
+  dialog.open = false
+  route.current.name = 'home'
+  expect(previous()).toBe(false)
+  route.current.name = 'session'
+  dispatch({ phase: 'binding-execute', command: 'prompt.clear' })
+  expect(previous()).toBe(false)
+  for (const command of ['dialogue', '/obs analyze secret', '/obs json -o mine', '/obs help issue_export']) {
+    enter('/obs pane')
+    enter(command)
+    field.setText('')
+    expect(previous()).toBe(false)
+  }
   dispose()
 })
 
@@ -140,7 +209,7 @@ const run = (args: string) => controller.run('ses_first', args)
 
 test('terminal command handling shares the session resolver, bridge and local preferences', async () => {
   expect((await run('help')).text).toContain('OpenCode 1 terminal')
-  expect((await run('help')).text).toContain('live session sidebar')
+  expect((await run('help all')).text).toContain('Pin live metrics in the sidebar')
   expect((await run('sessions')).text).toContain('* ses_first')
   expect((await run('overview --session ses_f')).text).toContain('Ambiguous')
   const runtime = spyOn(backend.runtime, 'run').mockResolvedValue({ empty: true, reason: 'No steps' })
@@ -151,9 +220,9 @@ test('terminal command handling shares the session resolver, bridge and local pr
   expect((await run('watch off')).text).toBe('Watch: Off')
   expect((await run('watch')).text).toBe('Watch: On')
   expect((await run('watch')).text).toBe('Watch: Off')
-  expect((await run('statusline on')).text).toBe('statusline on')
-  expect((await run('statusline')).text).toBe('statusline off')
-  expect((await run('statusline')).text).toBe('statusline on')
+  expect((await run('statusline on')).text).toBe('Status line: On')
+  expect((await run('statusline')).text).toBe('Status line: Off')
+  expect((await run('statusline')).text).toBe('Status line: On')
   expect(commandUsageOutcome(await run('pane close more'))).toBe('rejected')
   expect((await controller.run('home', 'pane --session ses_first')).text).toContain('Open a session')
   expect(closePane).not.toHaveBeenCalled()
@@ -188,7 +257,7 @@ test('a paused status line loads on session switches and stays paused on idle', 
     let slot, dispose
     Backend.prototype.snapshot = async session => {
       calls.push(session)
-      return { ...SNAPSHOT, counts: { ...SNAPSHOT.counts, assistant_steps: session === 'ses_first' ? 11 : 22 } }
+      return { ...SNAPSHOT, context: { ...SNAPSHOT.context, current_pct: session === 'ses_first' ? 11 : 22 } }
     }
     await plugin.tui({
       app: { version: '1.19.6' }, state: { path: { directory: process.cwd() } },
@@ -220,8 +289,8 @@ test('a paused status line loads on session switches and stays paused on idle', 
   })
   const { calls, frames } = JSON.parse(rendered)
   expect(calls).toEqual(['ses_first', 'ses_next'])
-  expect(frames[0]).toContain('obs: 11 steps')
-  expect(frames[1]).toContain('obs: 22 steps')
+  expect(frames[0]).toContain('ctx 11%')
+  expect(frames[1]).toContain('ctx 22%')
 }, 15_000)
 
 function availableUpdate() {
@@ -248,7 +317,7 @@ test('update checks and declined plans never apply changes, confirmation uses on
   const apply = spyOn(LocalCheckoutUpdater.prototype, 'apply').mockResolvedValue({ state: 'updated', text: 'Updated to 0.6.1. Restart the OpenCode 1 terminal.' })
   expect((await run('update --check')).text).toContain('Available')
   expect(confirm).not.toHaveBeenCalled()
-  expect((await run('update')).text).toContain('cancelled')
+  expect((await run('update')).text).toBe('Cancelled — no changes made')
   const detail = confirm.mock.calls[0]![1]
   for (const item of [directory, plan.effectiveRemote, plan.available.slice(0, 12), '0.6.0 → 0.6.1', 'dashboards', 'rebuild', 'Restart']) {
     expect(detail).toContain(item)

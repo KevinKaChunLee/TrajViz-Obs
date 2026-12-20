@@ -15,16 +15,23 @@ await cp(path.join(root, 'LICENSE'), path.join(root, 'opencode/LICENSE'))
 const types = await readFile(path.join(root, 'types/index.d.ts'), 'utf8')
 await writeFile(path.join(root, 'opencode/src/types.ts'), '// Shared bridge snapshot contract. Generated from types/index.d.ts by the package build.\n' + types.slice(types.indexOf('export type TranscriptInfo'), types.indexOf("export type SessionState")))
 
-await mkdir(path.join(root, 'opencode/src/shared'), { recursive: true })
+// This ignored directory ships in the npm package. Drop stale copies when a
+// shared module is renamed, just as we do for the generated bridge above.
+const shared = path.join(root, 'opencode/src/shared')
+await rm(shared, { recursive: true, force: true })
+await mkdir(shared, { recursive: true })
 for (const name of ['args.ts', 'display.ts', 'delivery-status.ts', 'telemetry-version.ts', 'identity.ts']) {
-  await cp(path.join(root, 'hooks/lib', name), path.join(root, 'opencode/src/shared', name))
+  await cp(path.join(root, 'hooks/lib', name), path.join(shared, name))
 }
 
-await cp(path.join(root, 'shared/command-args.ts'), path.join(root, 'opencode/src/shared/command-args.ts'))
-await cp(path.join(root, 'shared/local-update.ts'), path.join(root, 'opencode/src/shared/local-update.ts'))
-for (const name of ['auto-fix.ts', 'diagnostics.ts', 'tool-page.ts', 'update-notice.ts', 'update-notice-store.ts']) {
-  await cp(path.join(root, 'shared', name), path.join(root, 'opencode/src/shared', name))
+// Keep the published adapter self-contained, including the shared pane formatters.
+for (const name of [
+  'auto-fix.ts', 'command-args.ts', 'comparison-summary.ts', 'diagnostics.ts', 'doctor.ts', 'help.ts', 'result-page.ts', 'local-update.ts', 'patterns.ts',
+  'prompt-capture.ts', 'quality.ts', 'session-list.ts', 'statusline.ts', 'terminal-tables.ts', 'timeline.ts', 'tool-page.ts', 'update-notice.ts', 'update-notice-store.ts',
+]) {
+  const source = await readFile(path.join(root, 'shared', name), 'utf8')
+  await writeFile(path.join(shared, name), source
+    .replace(/'\.\.\/hooks\/lib\/(args|display)(?:\.js)?'/g, "'./$1.js'")
+    .replace("'./statusline'", "'./statusline.js'")
+    .replace(/'\.\.\/types(?:\/index\.js)?'/g, "'../types.js'"))
 }
-await cp(path.join(root, 'shared/prompt-capture.ts'), path.join(root, 'opencode/src/shared/prompt-capture.ts'))
-const grammar = path.join(root, 'opencode/src/shared/command-args.ts')
-await writeFile(grammar, (await readFile(grammar, 'utf8')).replace("'../hooks/lib/args.js'", "'./args.js'"))

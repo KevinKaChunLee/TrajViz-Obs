@@ -33,9 +33,9 @@ export function argvValue(argv: readonly string[], flag: string): string | undef
 
 /** Free questions keep apostrophes; quoted text and text after -- are literal. */
 function analyzeParts(args: string) {
-  const raw = args.trimStart().replace(/^analyze(?=\s|$)/, '')
+  const raw = args.trimStart().replace(/^(?:analyze|"analyze"|'analyze')(?=\s|$)/, '')
   let question = '', session: string | undefined, captureSessionId: string | undefined
-  let hasSession = false, hasCapture = false, quote: string | undefined
+  let fresh = false, once = false, hasSession = false, hasCapture = false, quote: string | undefined
   for (let i = 0; i < raw.length;) {
     const ch = raw[i]!
     const boundary = i === 0 || /\s/.test(raw[i - 1]!)
@@ -47,6 +47,9 @@ function analyzeParts(args: string) {
     }
     if (boundary && /^--(?=\s|$)/.test(raw.slice(i))) { question += raw.slice(i + 2); break }
     if (boundary) {
+      if (/^--once(?=\s|$)/.test(raw.slice(i))) { once = true; i += 6; continue }
+      const restart = /^--(?:new|reset)(?=\s|$)/.exec(raw.slice(i))
+      if (restart) { fresh = true; i += restart[0].length; continue }
       const flag = /^--?(session-id|session)(?=\s|=|$)/.exec(raw.slice(i))
       if (flag) {
         if (flag[1] === 'session') hasSession = true
@@ -63,16 +66,17 @@ function analyzeParts(args: string) {
     }
     question += ch; i++
   }
-  return { question: question.trim() || undefined, session, captureSessionId, hasSession, hasCapture }
+  return { question: question.trim() || undefined, session, captureSessionId, hasSession, hasCapture, fresh, once }
 }
 
-export function analyzeSelection(args: string): { question: string | undefined; session: string | undefined; captureSessionId?: string } {
+export function analyzeSelection(args: string): { question: string | undefined; session: string | undefined; captureSessionId?: string; fresh?: boolean; once?: boolean } {
   const parsed = analyzeParts(args)
-  return { question: parsed.question, session: parsed.session, ...(parsed.captureSessionId === undefined ? {} : { captureSessionId: parsed.captureSessionId }) }
+  return { ...(parsed.once ? { once: true } : {}), ...(parsed.fresh ? { fresh: true } : {}), question: parsed.question, session: parsed.session, ...(parsed.captureSessionId === undefined ? {} : { captureSessionId: parsed.captureSessionId }) }
 }
 
 export function selectionError(flags: Parsed['flags'], rawAnalyze?: string): string | undefined {
   const selected = rawAnalyze ? analyzeParts(rawAnalyze) : undefined
+  if (selected?.fresh && selected.once) return 'Choose --new to reset the thread or --once to leave it unchanged.'
   const session = selected ? selected.session : flags.session
   const capture = selected ? selected.captureSessionId : flags['session-id']
   const hasSession = selected ? selected.hasSession : flags.session !== undefined
@@ -86,7 +90,7 @@ export function selectionError(flags: Parsed['flags'], rawAnalyze?: string): str
 
 /** Every subcommand the grammar names, in the help table's order. */
 export const SUBCOMMANDS: readonly string[] = [
-  'overview', 'pane', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'view',
+  'overview', 'pane', 'issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'step', 'view',
   'json', 'issue_export', 'auto_fix', 'bundle', 'schemas',
   'dashboard', 'converge',
   'compare', 'scorecard', 'converge-cli', 'labels',
@@ -94,8 +98,37 @@ export const SUBCOMMANDS: readonly string[] = [
   'attribution', 'collect', 'sessions', 'watch', 'statusline', 'setup', 'doctor', 'update', 'telemetry', 'telemetry_destination', 'help',
 ]
 
+export const HELP_TOPICS = [...SUBCOMMANDS, 'enable_telemetry', 'disable_telemetry', 'all']
+
+/** Complete only a command or help topic at the very end of an Obs draft. */
+export function obsCompletions(text: string, start: number, cursor: number): string[] {
+  if (cursor !== text.length || !/^\/obs[ \t]+(?:help[ \t]+)?$/.test(text.slice(0, start))) return []
+  const token = text.slice(start)
+  if (!/^[a-z_]+$/.test(token) || HELP_TOPICS.includes(token)) return []
+  return HELP_TOPICS.filter(name => name.startsWith(token) && (name !== 'all' || text.slice(0, start).includes('help')))
+}
+
+export function scorecardError({ flags, positional }: Parsed): string | undefined {
+  if (!flags['no-self']) return
+  if (flags.reverse) return 'Choose either --reverse or --no-self. Reversing uses the current session as baseline.'
+  if (positional.length < 2) return 'With --no-self, name at least two saved sessions.'
+}
+
 /** Require a preview-specific approval. Internal fork and path arguments never come from slash commands. */
 export function autoFixError(args: string, flags: Parsed['flags']): string | undefined {
+  if (flags.cleanup !== undefined || flags.confirm !== undefined) {
+    const [, action, id, confirm, approval, ...rest] = tokenize(args)
+    if (action !== 'cleanup' || rest.length || (id !== undefined && !/^[a-f0-9]{24}$/.test(id))
+      || (confirm !== undefined && (confirm !== '--confirm' || !approval || !/^[a-f0-9]{24}$/.test(approval)))) {
+      return 'Run /obs auto_fix cleanup in the fork, then follow the review steps from the original checkout.'
+    }
+    return
+  }
+  if (flags.retry || flags.finish) {
+    if (Object.keys(flags).length !== 1 || flagValues(args, flags.retry ? 'retry' : 'finish').length !== 1)
+      return 'Use /obs auto_fix --retry or /obs auto_fix --finish on its own.'
+    return
+  }
   const { issue, apply } = flags
   if (flagValues(args, 'issue').length > 1 || flagValues(args, 'apply').length > 1
     || (issue !== undefined && (typeof issue !== 'string' || !/^[1-9][0-9]{0,6}$/.test(issue)))
@@ -106,6 +139,11 @@ export function autoFixError(args: string, flags: Parsed['flags']): string | und
 
 export function autoFixArgs(flags: Parsed['flags']): string[] {
   const args: string[] = []
+  if (typeof flags.cleanup === 'string') {
+    return ['--cleanup', flags.cleanup, ...(typeof flags.confirm === 'string' ? ['--confirm', flags.confirm] : [])]
+  }
+  if (flags.retry) return ['--retry']
+  if (flags.finish) return ['--finish']
   if (typeof flags.issue === 'string') args.push('--issue', flags.issue)
   if (typeof flags.apply === 'string') args.push('--apply', flags.apply)
   return args
@@ -113,7 +151,7 @@ export function autoFixArgs(flags: Parsed['flags']): string[] {
 
 const DEFAULT_SUB = 'overview'
 /** Flags that never consume the next positional, regardless of their order. */
-export const BOOLEAN_FLAGS: readonly string[] = ['with-trajectory', 'views-only', 'dark', 'inline-plotly', 'json', 'fuzzy-commands', 'reverse', 'no-self', 'assistant-only', 'use-launch-token', 'check']
+export const BOOLEAN_FLAGS: readonly string[] = ['with-trajectory', 'views-only', 'dark', 'inline-plotly', 'json', 'fuzzy-commands', 'reverse', 'no-self', 'assistant-only', 'use-launch-token', 'check', 'retry', 'finish']
 
 export const DASHBOARD_PORT_USAGE = 'Usage: /obs dashboard port [auto|default|1–65535]'
 export const TELEMETRY_DESTINATION_USAGE = 'Usage: /obs telemetry_destination [URL [--use-launch-token] | default]'
@@ -222,6 +260,10 @@ export function parseArgs(input: string): Parsed {
     if ('flag' in a) parsed.flags[a.flag] = a.value
     else parsed.positional.push(a.positional)
   }
+  if (sub === 'auto_fix' && parsed.positional[0] === 'cleanup') {
+    parsed.positional.shift()
+    parsed.flags.cleanup = parsed.positional.shift() ?? 'current'
+  }
   return parsed
 }
 
@@ -260,11 +302,11 @@ function editDistance(a: string, b: string): number {
   return prev[b.length] as number
 }
 
-/** The closest subcommand within an edit distance of 2 (ties: the earlier in SUBCOMMANDS), else undefined. */
-export function suggest(name: string): string | undefined {
+/** The closest subcommand within an edit distance of 2 (ties: the earlier candidate), else undefined. */
+export function suggest(name: string, candidates: readonly string[] = SUBCOMMANDS): string | undefined {
   let best: string | undefined
   let bestDistance = 3
-  for (const sub of SUBCOMMANDS) {
+  for (const sub of candidates) {
     const d = editDistance(name.toLowerCase(), sub)
     if (d < bestDistance) {
       best = sub

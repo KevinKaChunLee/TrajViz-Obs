@@ -24,7 +24,7 @@ The examples below use that environment's `python`. In a new terminal, activate 
 
 2. Open [the local report](http://127.0.0.1:8765/) in a browser. It shows the most recent 30 UTC days. The server writes `usage.sqlite3.report.json` next to the database at startup and refreshes it when you reload the report.
 
-3. In Claude Code, OpenCode, or Pi, run `/obs help` and `/obs telemetry` to check delivery. If you previously disabled telemetry, run `/obs enable_telemetry` first. With no endpoint configured, events go to the local collector on port 8765. On OpenCode 1 Desktop, `/obs telemetry` shows the setting. Set a custom collector using `TRAJVIZ_OBS_TELEMETRY_URL` at launch. On other interfaces, for a custom port, run `/obs telemetry_destination http://127.0.0.1:PORT`.
+3. In Claude Code, OpenCode, or Pi, run `/obs help` and `/obs telemetry` to check delivery. If you previously disabled telemetry, run `/obs enable_telemetry` first. With no endpoint configured, events go to the local collector on port 8765. On OpenCode 1 Desktop, `/obs telemetry` also shows the queue and delivery status. Set a custom collector using `TRAJVIZ_OBS_TELEMETRY_URL` at launch. On other interfaces, for a custom port, run `/obs telemetry_destination http://127.0.0.1:PORT`.
 
 ## Plugin configuration
 
@@ -39,7 +39,7 @@ Set these in the launch environment of Claude Code, Pi, the OpenCode 1 terminal 
 
 `/obs enable_telemetry` and `/obs disable_telemetry` save the choice per adapter in the local state directory. Changes apply without a restart. Client upgrades preserve that choice. An explicit disable stops recording and pauses queued uploads until telemetry is enabled again. Reopen existing dashboards after enabling telemetry to track browser actions.
 
-`/obs telemetry` reads local status, including the queue, last upload, and retry deadline, without sending an event. The queue holds up to 512 events per adapter and endpoint and retries on later activity for up to seven days. Temporary failures back off and respect `Retry-After` within the retry limit. Authentication failures preserve the queue for a replacement token. Upload failures do not block plugin commands.
+`/obs telemetry` reads the destination type, recorded fields, queue, last upload and retry deadline without sending an event. Custom URLs stay out of chat. If the default collector is offline, events stay on the host until delivery or expiry. The queue holds up to 512 events per adapter and endpoint and retries on later activity for up to seven days. Temporary failures back off and respect `Retry-After` within the retry limit. Authentication failures preserve the queue for a replacement token. Upload failures do not block plugin commands.
 
 Use `/obs telemetry_destination` to see the current collector or `/obs telemetry_destination https://telemetry.example.com` to change it during a session. Base URLs gain `/v1/events`; `default` restores the launch URL or loopback default. In Claude Code and Pi, append `--use-launch-token` to bind the launch token to a new destination. OpenCode sends its token only to the exact launch endpoint; update the server environment and restart it before changing an authenticated destination. Each endpoint has its own queue and installation ID, and changing it preserves consent.
 

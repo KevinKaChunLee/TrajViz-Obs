@@ -15,6 +15,8 @@ import { promptExplorerArgs } from '../lib/prompt-capture'
 
 const MAX_PORT = 65_535
 let unverifiedSidecar = 0
+// Dashboard requests are independent of the pane's pinned source.
+let latestDashboard = 0
 
 /** The subcommand of each dashboard kind, and the name its rows use. */
 const KINDS: Record<'dashboard' | 'converge', { kind: Kind; name: string }> = {
@@ -23,8 +25,9 @@ const KINDS: Record<'dashboard' | 'converge', { kind: Kind; name: string }> = {
 }
 
 /** A delayed dashboard request must not replace a newer session selection. */
-function checkGeneration(generation?: number): void {
-  if (generation !== undefined && generation !== publicationGeneration()) throw new BridgeError('session_changed', 'The selected session changed during analysis; run /obs again.')
+function checkGeneration(generation?: number, request?: number): void {
+  if ((generation !== undefined && generation !== publicationGeneration()) ||
+      (request !== undefined && request !== latestDashboard)) throw new BridgeError('session_changed', 'The selected session changed during analysis; run /obs again.')
 }
 
 /** The usage row of `dashboard` or `converge`. */
@@ -41,38 +44,38 @@ function portFlag(ctx: CommandContext): number | undefined | null {
 
 /** The rest of a dashboard's row after its URL: whether the browser has it, then how to stop it. */
 function openedTail(sub: 'dashboard' | 'converge', url: string, opened: OpenResult): string {
-  const stop = `/obs ${sub} stop ends it.`
+  const stop = `Next: /obs ${sub} stop`
   switch (opened) {
     case 'opened':
-      return `; opened in the browser. ${stop}`
+      return `; opened in the browser.\n${stop}`
     case 'skipped-ssh': {
       const port = portOf(url) || 'PORT'
-      return `; not opened over SSH: forward the port (ssh -L ${port}:127.0.0.1:${port} <host>) and open it on your machine. ${stop}`
+      return `; not opened over SSH: forward the port (ssh -L ${port}:127.0.0.1:${port} <host>) and open it on your machine.\n${stop}`
     }
     case 'disabled':
-      return `; not opened (openBrowser is off in /config). ${stop}`
+      return `; not opened (openBrowser is off in /config).\n${stop}`
     case 'failed':
-      return `; no browser could be opened here, so open it yourself. ${stop}`
+      return `; no browser could be opened here, so open it yourself.\n${stop}`
   }
 }
 
 /**
  * Starts the dashboard of `sub` as the bridge child `argv` (or names the one
  * already running), opens its URL, and answers the row: `<name> at <url>
- * <what(preloaded)>; <opened>. /obs <sub> stop ends it.`, or `obs <sub>:
+ * <what(preloaded)>; <opened>. Next: /obs <sub> stop`, or `obs <sub>:
  * <error>` when the child did not start (the bridge's envelope message, say
  * a busy port's, or its exit).
  */
-async function serve($: EngineInterface, ctx: CommandContext, sub: 'dashboard' | 'converge', argv: string[], what: (preloaded: boolean) => string, revision = '', generation?: number): Promise<string> {
-  checkGeneration(generation)
+async function serve($: EngineInterface, ctx: CommandContext, sub: 'dashboard' | 'converge', argv: string[], what: (preloaded: boolean) => string, revision = '', generation?: number, request?: number): Promise<string> {
+  checkGeneration(generation, request)
   const { kind, name } = KINDS[sub]
   const usageArgs = await dashboardUsageArgs($)
   const launch = await launcherArgv($, [...argv, ...usageArgs])
-  checkGeneration(generation)
+  checkGeneration(generation, request)
   const sourceRevision = generation === undefined ? revision : JSON.stringify([revision, generation])
   const live = running(kind, launch, sourceRevision)
   const started = await startServer($, kind, launch, sourceRevision, generation)
-  checkGeneration(generation)
+  checkGeneration(generation, request)
   if ('error' in started) return markOutcome(ctx.telemetry, 'error', `obs ${sub}: ${started.error}`)
   const labelNote = started.labels_preloaded === false ? '; cached labels could not load. Run /obs label again or upload a valid file in the Labels tab' : ''
   const title = live !== null ? `${name} already running at ${started.url}` : `${name} at ${started.url} ${what(started.preloaded)}`
@@ -85,7 +88,7 @@ async function serve($: EngineInterface, ctx: CommandContext, sub: 'dashboard' |
  * TrajViz release changed the upload row) the dashboard is up but empty,
  * and the row names the `bundle` ZIP to drop into it.
  */
-async function dashboard($: EngineInterface, ctx: CommandContext, port: number | undefined, html?: string): Promise<string> {
+async function dashboard($: EngineInterface, ctx: CommandContext, port: number | undefined, html?: string, request?: number): Promise<string> {
   const spec = sessionSpec(ctx)
   try {
     await ensureReady($, ctx.options, html === undefined ? 'app' : 'charts')
@@ -121,7 +124,7 @@ async function dashboard($: EngineInterface, ctx: CommandContext, port: number |
       preloaded
         ? `with session ${transcript.sessionId} loaded`
         : `without session ${transcript.sessionId} loaded (the preload could not be wired): drop the ZIP /obs bundle writes into it`
-    return await serve($, ctx, 'dashboard', argv, what, revision, generation)
+    return await serve($, ctx, 'dashboard', argv, what, revision, generation, request)
   } catch (e) {
     return observedError(ctx.telemetry, e, spec)
   }
@@ -170,6 +173,7 @@ export async function browser($: EngineInterface, ctx: CommandContext): Promise<
       || html === true || (typeof html === 'string' && !html.trim())) return { text: markOutcome(ctx.telemetry, 'rejected', usage(sub)) }
   if (html !== undefined && port !== undefined) return { text: markOutcome(ctx.telemetry, 'rejected', '--html exports a file and cannot be combined with --port.') }
   if (sub === 'converge') return { text: await converge($, ctx, port) }
+  const request = html === undefined ? ++latestDashboard : undefined
   const dashboardPort = html === undefined && port === undefined ? await preferredDashboardPort($, ctx.options) : port
-  return { text: await dashboard($, ctx, dashboardPort, html) }
+  return { text: await dashboard($, ctx, dashboardPort, html, request) }
 }

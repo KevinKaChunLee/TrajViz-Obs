@@ -55,8 +55,8 @@
     "statusline": {
       "type": "boolean",
       "title": "Status line",
-      "description": "The pinned summary line under the prompt",
-      "default": false
+      "description": "Show live usage and alerts after opening Obs",
+      "default": true
     },
     "openBrowser": {
       "type": "boolean",

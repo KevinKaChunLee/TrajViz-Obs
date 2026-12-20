@@ -1,8 +1,8 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import type { Theme, ThemeColor } from '@earendil-works/pi-coding-agent'
 import { compositeTuiLine, stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui'
 import { SNAPSHOT } from '../../hooks/testdata/snapshot.js'
-import { FramedComponent, ObsPane, TABS, renderOverview, sparkline, type PaneActions, type PaneState } from '../src/ui.js'
+import { fixPreviewLines, FramedComponent, ObsPane, TABS, renderOverview, sparkline, type PaneActions, type PaneState } from '../src/ui.js'
 import type { Snapshot } from '../src/types.js'
 
 const shades: Partial<Record<ThemeColor, string>> = { accent: '34', muted: '90', warning: '33', error: '31', success: '32', borderMuted: '90', text: '39' }
@@ -22,11 +22,100 @@ const harness = (initial: Partial<PaneState> = {}, rows = 60) => {
 }
 
 describe('Pi diagnostics presentation', () => {
-  test('the widget and live pane display a fork comparison', () => {
-    const summary = 'Auto-fix · unchanged · Oversized tool output · flagged steps 1 → 1'
+  const { TERM, NO_COLOR } = process.env
+  beforeAll(() => { process.env.TERM = 'xterm-256color'; delete process.env.NO_COLOR })
+  afterAll(() => {
+    if (TERM === undefined) delete process.env.TERM; else process.env.TERM = TERM
+    if (NO_COLOR === undefined) delete process.env.NO_COLOR; else process.env.NO_COLOR = NO_COLOR
+  })
+  test('monochrome rendering keeps the status glyphs without the color sequences', () => {
+    const snap = snapshot()
+    snap.health = ['good', 'warn', 'bad', 'unknown'].map(status => ({ status, label: '5', metric: status, detail: '' }))
+    process.env.NO_COLOR = '1'
+    try {
+      const result = harness({ snapshot: snap }).pane.render(90).join('\n')
+      expect(result).not.toContain('\x1b')
+      for (const line of ['✓ Good: 5', '! Warn: 5', '× Bad: 5', '— Unknown: —']) expect(result).toContain(line)
+    } finally { delete process.env.NO_COLOR }
+  })
+
+  test('newest first timeline groups turns, filters only known failures and resets scroll', () => {
+    const snap = snapshot(), row = snap.timeline[0]!
+    snap.timeline = [
+      { ...row, turn: 7, role: 'user', category: 'user', tokens: 0, duration_s: 0 },
+      { ...row, step: 307, turn: 7, tool_calls: 1, errors: null, unknown_outcomes: 1 },
+    ]
+    snap.timeline_history = { steps: [{ ...row, step: 14, turn: 2, errors: 1 }], omitted_errors: 0 }
+    const { pane } = harness({ snapshot: snap, tab: 6 })
+    const all = plain(pane.render(66))
+    expect(all).toContain('── Turn 7 ──')
+    expect(all.indexOf('#307')).toBeLessThan(all.indexOf('#306'))
+    expect(all).toContain('#306 user\n')
+    pane.handleInput('e')
+    const filtered = pane.render(66)
+    expect(filtered.join('\n')).toContain('\x1b[31m× #14')
+    expect(plain(filtered)).not.toContain('Turn 7')
+    expect(plain(filtered)).toContain('── Turn 2 ──')
+    pane.handleInput('e')
+    expect(plain(pane.render(66))).toBe(all)
+    snap.timeline_history.steps = []
+    pane.handleInput('e')
+    expect(plain(pane.render(66))).toContain('No recorded errors')
+  })
+
+  test('timeline jump accepts early steps without switching tabs or submitting on Escape', () => {
+    const { pane, actions, state } = harness({ tab: 6 })
+    const steps: number[] = []
+    actions.step = step => steps.push(step)
+    for (const key of ['g', '5', '\x1b', 'g', '0']) pane.handleInput(key)
+    expect(plain(pane.render(56))).toContain('Step 0_')
+    pane.handleInput('\r')
+    expect(state.tab).toBe(6)
+    expect(steps).toEqual([0])
+  })
+
+  test('issue actions use cited steps, including zero, and disable fixes on saved sessions', () => {
+    const snap = snapshot()
+    snap.issues[0] = { ...snap.issues[0]!, steps: [0, 15], issue_id: 9, auto_fix_id: 9 }
+    const { pane, state, actions } = harness({ snapshot: snap, tab: 2 })
+    const requests: unknown[] = []
+    actions.inspect = (action, issue, step) => { requests.push([action, issue.auto_fix_id, step]) }
+    expect(plain(pane.render(56))).toContain('#9 [auto-fix]')
+    expect(plain(pane.render(56))).toContain('a Preview fix')
+    for (const key of ['j', 'k', 'e', ']', 'i', '[', 'a']) pane.handleInput(key)
+    state.watchPaused = true
+    pane.handleInput('a')
+    expect(requests).toEqual([['evidence', 9, 0], ['ask', 9, 15], ['fix', 9, undefined]])
+    expect(plain(pane.render(56))).not.toContain('a Preview fix')
+    expect(plain(pane.render(56))).not.toContain('[auto-fix]')
+    state.watchPaused = false
+    snap.issues[0]!.issue_id = 4
+    expect(plain(pane.render(56))).toContain('#4 Edit loop')
+    expect(plain(pane.render(56))).not.toContain('[auto-fix]')
+    pane.handleInput('a')
+    snap.issues[0]!.issue_id = null
+    expect(plain(pane.render(56))).not.toContain('1. Edit loop')
+    pane.handleInput('a')
+    expect(requests).toHaveLength(3)
+    expect(sparkline([12], 1, 100)).not.toEqual(sparkline([100], 1, 100))
+    expect(sparkline([12], 1, null)).toContain('unavailable')
+  })
+
+  test('the fix review wraps the proposed line and highlights warnings after sanitizing content', () => {
+    const lines = fixPreviewLines('Step 0 · Read\n⚠ Attachment present\n+ - \x1b[31mPrefer bounded reads and narrow queries.\x1b[0m', 32, theme)
+    expect(lines.some(line => line.includes('\x1b[33m⚠'))).toBe(true)
+    expect(lines.some(line => line.includes('\x1b[32m') && line.includes('+ - Prefer'))).toBe(true)
+    expect(lines.join('')).not.toContain('\x1b[31m')
+    expect(plain(lines)).toContain('queries.')
+    for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(32)
+  })
+
+  test('the widget shows the fork verdict, the pane also shows every delta and next action', () => {
+    const title = 'Auto-fix · improved · Oversized tool output'
+    const summary = title + '\nFlagged steps 1 → 0 · Tools 8 → 4 · Errors 1 → 0\nLargest output 3k → 1k · Tokens 64k → 41k · Time 38s → 22s\n/obs auto_fix --finish'
     const snap = { ...snapshot(), auto_fix_comparison: { summary } }
     const { pane } = harness({ snapshot: snap })
-    expect(plain(renderOverview(snap, 90, theme))).toContain(summary)
+    expect(plain(renderOverview(snap, 90, theme))).toContain(title)
     expect(plain(pane.render(90))).toContain(summary)
   })
 
@@ -75,14 +164,26 @@ describe('Pi diagnostics presentation', () => {
     expect(harness().pane.render(0)).toEqual([])
   })
 
+  test('Patterns renders ranked spending and readable recovery steps without JSON', () => {
+    const snap = snapshot()
+    snap.patterns.hotspots = { heaviest: [{ index: 2, tokens_total: 44000 }],
+      costliest: [{ index: 3, usd: .2, source: 'estimate' }, { index: 2, usd: 0, source: 'provider' }] }
+    snap.patterns.failure_patterns = [{ cluster_label: 'Read failed', steps: [4], recovery_path: ['Grep', 'Read'] }]
+    const result = plain(harness({ snapshot: snap, tab: 3 }).pane.render(68))
+    expect(result).toContain('Most tokens · #2 44k')
+    expect(result).toContain('Highest cost · #3 ~$0.20 · #2 $0.00')
+    expect(result).toContain('step 4 · recovery via Grep → Read')
+    expect(result).not.toMatch(/cluster.label|recovery.path|tokens_total|\["Grep"/)
+  })
+
   test('seven tabs expose the complete diagnostics navigation', () => {
-    const expected = ['Top issues', 'Files', 'Suggestion:', 'tool sequences', 'Activity by step', 'Window source:', 'Recent steps']
+    const expected = ['Top issues', 'Files', 'Suggestion:', 'Tool sequences', 'Activity by step', 'Window source:', 'Recent steps']
     for (const [tab, heading] of expected.entries()) {
       const result = plain(harness({ tab }, 200).pane.render(100))
       expect(result).toContain(heading)
       expect(result).toContain(TABS[tab]!)
       expect(result).toContain('r Refresh')
-      expect(result).toContain('Esc Close')
+      expect(result).toContain('x Close')
     }
   })
 
@@ -116,7 +217,7 @@ describe('Pi diagnostics presentation', () => {
     const overview = plain(harness({ snapshot: snap }, 200).pane.render(100))
     expect(overview).toContain('Tokens —')
     expect(overview).toContain('Elapsed —')
-    expect(overview).toContain('usage incomplete')
+    expect(overview).toContain('Token total incomplete')
     expect(overview).toContain('3 unknown tool outcomes')
     expect(overview).toMatch(/—[▁_]/)
     const context = plain(harness({ snapshot: snap, tab: 5 }, 200).pane.render(100))
@@ -129,8 +230,30 @@ describe('Pi diagnostics presentation', () => {
     expect(tools).not.toContain('0 failed')
   })
 
+  test('resumed sessions distinguish observed failures and peak usage from unavailable live metrics', () => {
+    const snap = snapshot()
+    Object.assign(snap.tools, { success_rate: null, failed: 1, unknown: 1 })
+    snap.health = ['tool_success', 'errors'].map(metric => ({ metric, label: '?', status: 'unknown', detail: '' }))
+    Object.assign(snap.context, { current_pct: null, current_occupancy: null, peak_pct: 17, peak_occupancy: 170_000, window: 1_000_000 })
+    const { pane, state } = harness({ snapshot: snap }, 100)
+    const overview = plain(pane.render(52))
+    expect(overview.match(/Tool success/g)).toHaveLength(1)
+    expect(overview).toContain('× 1 observed failure')
+    expect(overview).toContain('1 unknown tool outcome')
+    expect(overview).toContain('Peak ctx 17%')
+    snap.tools.failed = 0
+    expect(plain(pane.render(52))).toContain('— No failures observed')
+    state.tab = 5
+    const context = plain(pane.render(52))
+    expect(context).toContain('Current — · peak 17%')
+    expect(context).toContain('Peak 170,000 of 1,000,000 tokens')
+  })
+
   test('empty, loading and failed states offer recovery without losing last snapshot', () => {
-    expect(plain(harness({ snapshot: undefined, busy: true }).pane.render(80))).toContain('Loading session data')
+    expect(plain(harness({ snapshot: undefined, busy: true }).pane.render(80))).toContain('Analyzing session')
+    const setup = plain(harness({ snapshot: undefined, busy: true, setup: 'One-time setup (2/3) · Installing agent-trajviz…' }).pane.render(56))
+    expect(setup).toContain('Installing agent-trajviz')
+    expect(setup).not.toContain('Press r')
     expect(plain(harness({ snapshot: undefined, busy: false }).pane.render(80))).toContain('Press r')
     expect(plain(harness({ snapshot: { schema_version: 1, empty: true, reason: 'No turns captured yet.', transcript: { path: '/tmp/pi.jsonl' } } }).pane.render(80))).toContain('No turns captured yet.')
     const failed = plain(harness({ error: 'Could not read session' }).pane.render(80))
@@ -143,7 +266,7 @@ describe('Pi diagnostics presentation', () => {
   test('dashboard URL stays visible inside the pane and untrusted control sequences are removed', () => {
     const result = plain(harness({ dashboardUrl: 'http://127.0.0.1:7891/' }).pane.render(80))
     expect(result).toContain('Dashboard: http://127.0.0.1:7891/')
-    expect(plain(harness({ watchPaused: true }).pane.render(100))).toContain('Watch: Paused (saved session)')
+    expect(plain(harness({ watchPaused: true }).pane.render(100))).toContain('0 Live · Saved session')
     const unsafe = harness({ dashboardUrl: 'http://127.0.0.1:7891/\x1b]52;c;c2VjcmV0\x07' }).pane.render(80).join('\n')
     expect(unsafe).not.toContain('52;c;')
     for (const width of [1, 2, 12, 32, 80]) for (const line of harness({ dashboardUrl: 'http://127.0.0.1:7891/' }, 16).pane.render(width)) expect(visibleWidth(line)).toBeLessThanOrEqual(width)
@@ -174,9 +297,9 @@ describe('Pi diagnostics presentation', () => {
       { metric: 'failure', status: 'error', label: 'failed', detail: 'observed' },
     ]
     const result = harness({ snapshot: snap }, 150).pane.render(100).join('\n')
-    expect(result).toContain('\x1b[32mWorking:')
-    expect(result).toContain('\x1b[33mAttention:')
-    expect(result).toContain('\x1b[31mFailure:')
+    expect(result).toContain('\x1b[32m✓ Working:')
+    expect(result).toContain('\x1b[33m! Attention:')
+    expect(result).toContain('\x1b[31m× Failure:')
     expect(result).toContain('\x1b[34mTop issues')
   })
 
@@ -234,16 +357,22 @@ describe('Pi diagnostics interactions', () => {
     expect(plain(pane.render(80))).toContain('Watch: Off')
   })
 
-  test('f expands content without losing the selected tab and x closes it', () => {
+  test('f expands independently from z focus mode without losing the selected tab and x closes it', () => {
     const { pane, state, calls } = harness({ tab: 2 }, 18)
     const before = plain(pane.render(72))
     expect(before).toContain('▸ 3 Issues')
     pane.handleInput('f')
+    expect(pane.expanded).toBe(true)
+    expect(plain(pane.render(72))).toContain('f Restore')
+    pane.handleInput('z')
     const focused = plain(pane.render(72))
-    expect(focused).toContain('f Show controls')
+    expect(focused).toContain('z Show controls')
     expect(focused).not.toContain('1 Overview')
     expect(state.tab).toBe(2)
     pane.handleInput('f')
+    expect(pane.expanded).toBe(false)
+    expect(plain(pane.render(72))).toContain('z Show controls')
+    pane.handleInput('z')
     expect(plain(pane.render(72))).toBe(before)
     pane.handleInput('x')
     expect(calls.at(-1)).toBe('close')

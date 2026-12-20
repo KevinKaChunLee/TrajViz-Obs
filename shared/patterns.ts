@@ -1,6 +1,7 @@
 /** Short, wrapping descriptions for the pane. The full views retain all detector fields. */
-import type { Patterns } from '../../types'
-import { clip, displayText, fmtCompact, fmtInt, fmtPct, fmtSecs, stepsText } from '../lib/format'
+import type { Patterns, Snapshot } from '../types'
+import { costText } from './statusline'
+import { clip, displayText, fmtCompact, fmtInt, fmtPct, fmtSecs, quantity, stepsText } from '../hooks/lib/display'
 
 type Row = Record<string, unknown>
 type Section = { key: keyof Patterns; title: string; lines: string[] }
@@ -32,20 +33,47 @@ function failure(row: Row): string {
   return line(clip(failureLabel(row), 80), count(row.count), steps(row.steps), recovery && `recovery via ${recovery}`)
 }
 
+/** Use the primary command, not a detector regex or a later stage in a pipeline. */
+function toolSelection(row: Row): string {
+  const command = text(row.command)
+  const name = command.split(' ', 1)[0]?.split('/').pop()
+  let hint = ''
+  switch (name) {
+    case 'cat': case 'head': case 'tail':
+      hint = 'try Read'
+      break
+    case 'sed':
+      if (/^\S+ -n\b/.test(command)) hint = 'try Read'
+      break
+    case 'rg':
+      hint = /^\S+ --files(?: |$)/.test(command) ? 'try Glob' : 'try Grep'
+      break
+    case 'grep': case 'egrep': case 'fgrep':
+      hint = 'try Grep'
+      break
+    case 'find': case 'fd': case 'ls':
+      if (!/ -(?:exec(?:dir)?|delete|ok(?:dir)?)\b/.test(command)) hint = 'try Glob'
+      break
+  }
+  return line(step(row.step), clip(command, 80), hint)
+}
+
 function hotspots(data: Patterns['hotspots']): string[] {
-  if (Array.isArray(data)) return data.map(row => line(text(row.file), `${fmtInt(number(row.touches))} touches`))
+  if (Array.isArray(data)) return data.map(row => line(text(row.file), quantity(number(row.touches), 'touch', 'touches')))
   // Summarize each ranking separately so a full latency list never crowds out the others.
   const ranking = (title: string, rows: Row[] | undefined, value: (r: Row) => string) =>
     rows?.length ? line(title, ...rows.map(r => `#${fmtInt(number(r.index))} ${value(r)}`)) : ''
   return [
     ranking('Slowest', data.slowest, r => fmtSecs(number(r.duration))),
-    ranking('Most tokens', data.heaviest, r => fmtCompact(number(r.tokens_total))),
+    ranking('Most tokens', data.heaviest?.filter(r => r.role !== 'user'), r => fmtCompact(number(r.tokens_total))),
+    ranking('Highest cost', data.costliest, r => costText(typeof r.usd === 'number'
+      ? { usd: r.usd, source: r.source === 'estimate' ? 'estimate' : undefined } : undefined, 4)),
     ranking('Lowest cache read', data.lowest_cache_read, r => fmtPct(percent(r.cache_ratio))),
     ranking('Context growth', data.top_growth, r => typeof r.growth === 'number' ? `+${fmtCompact(r.growth)}` : '—'),
   ].filter(Boolean)
 }
 
-export function patternSections(p: Patterns): Section[] {
+function describe(p: Patterns): Section[] {
   const clusters = Array.isArray(p.error_clusters) ? p.error_clusters : p.error_clusters.clusters
   const chains = Array.isArray(p.failure_chains) ? p.failure_chains : p.failure_chains.chains
   // TrajViz derives failure patterns from error clusters. Prefer the version with the recovery path.
@@ -53,6 +81,7 @@ export function patternSections(p: Patterns): Section[] {
     failureLabel(c) === failureLabel(f) && c.error_class === f.error_class && c.count === f.count &&
     items(c.steps).join(',') === items(f.steps).join(',')))
   return [
+    { key: 'hotspots', title: 'Hotspots', lines: hotspots(p.hotspots) },
     { key: 'tool_sequences', title: 'Tool sequences', lines: p.tool_sequences.map(r =>
       line(tools(r.sequence), count(r.frequency ?? r.count), steps(r.step_indices))) },
     { key: 'failure_patterns', title: 'Failures and recovery', lines: p.failure_patterns.map(failure) },
@@ -60,11 +89,10 @@ export function patternSections(p: Patterns): Section[] {
     { key: 'failure_chains', title: 'Failure chains', lines: chains.map(r =>
       line(r.start === r.end ? 'Isolated failure' : 'Consecutive failures', steps(r.steps) || range(r), text(r.spawning_agent))) },
     { key: 'fruitless_streaks', title: 'Searches without results', lines: p.fruitless_streaks.map(r =>
-      line(range(r), `${fmtInt(number(r.length))} searches`, tools(r.tools))) },
-    { key: 'tool_selection', title: 'Tool selection', lines: p.tool_selection.map(r =>
-      line(step(r.step), clip(text(r.command), 80), 'try Read')) },
+      line(range(r), quantity(number(r.length), 'search', 'searches'), tools(r.tools))) },
+    { key: 'tool_selection', title: 'Tool selection', lines: p.tool_selection.map(toolSelection) },
     { key: 'edit_thrash', title: 'Repeated edits', lines: p.edit_thrash.map(r =>
-      line(clip(text(r.path ?? r.file), 80), `${fmtInt(number(r.count ?? r.edits))} edits`,
+      line(clip(text(r.path ?? r.file), 80), quantity(number(r.count ?? r.edits), 'edit'),
         r.fail_count ? `${fmtInt(number(r.fail_count))} failed` : '', range(r))) },
     { key: 'repeated_searches', title: 'Repeated searches', lines: p.repeated_searches.map(r =>
       line(clip(text(r.display ?? r.query), 80), count(r.count), steps(r.steps))) },
@@ -76,6 +104,19 @@ export function patternSections(p: Patterns): Section[] {
       const before = number(r.before_pct ?? r.pct)
       return line(step(r.step), before === null ? '' : `${fmtPct(before)} full`, r.grew ? 'no space freed' : '', text(r.agent))
     }) },
-    { key: 'hotspots', title: 'Hotspots', lines: hotspots(p.hotspots) },
   ]
+}
+
+export function patternSections(snap: Snapshot): { title: string; lines: string[] }[] {
+  const all = describe(snap.patterns)
+  const visible = all.filter(s => s.lines.length)
+  const missing = all.filter(s => snap.availability?.[s.key]?.status === 'unavailable')
+  if (!visible.length) return [{ title: 'Patterns', lines: [missing.length
+    ? 'Patterns unavailable: required evidence was not recorded. /obs view data_quality'
+    : 'No patterns found.'] }]
+  const sections = visible.map(({ title, lines }) => ({ title, lines }))
+  if (missing.length) sections.push({
+    title: 'Unavailable', lines: [missing.map(s => s.title).join(', '), '/obs view data_quality'],
+  })
+  return sections
 }

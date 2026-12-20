@@ -52,6 +52,7 @@ def test_every_subcommand_runs_on_fixture(run_cli, fixture_session, synthetic_se
     assert ok(["doctor"])["trajviz"]["version"].startswith("0.7.")
 
     assert ok(["snapshot", *session])["context"]["window"] == 200000
+    assert "Step 0" in ok(["step", *session, "--step", "0"])["text"]
     assert ok(["view", *session])["views"]
     assert Path(ok(["view", *session, "tool_usage"])["path"]).is_file()
     assert (Path(ok(["json", *session, "--view", "tool_usage"])["path"]) / "index.json").is_file()

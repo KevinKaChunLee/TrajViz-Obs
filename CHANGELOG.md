@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Open the seven-tab pane with `/obs` in Claude Code, Pi and OpenCode 2. Inspect cited steps from Issues and filter the newest timeline entries by error.
+- Review an isolated fix, recover the retry prompt, compare six measures and remove the copy after confirmation. Missing evidence now prompts a manual comparison.
+- Inspect the existing runtime with `/obs doctor`, restart an analysis thread with `/obs analyze --new`, and see the collector destination in `/obs telemetry`.
+- Add local session and dashboard commands to the DevEco Code terminal. Large tool results now page by complete rows.
+- Correct elapsed time after OpenCode imports and keep recorded failures visible when other outcomes are unknown.
 - Open dashboards in Simplified Chinese by default, switch to English, and review detailed suggestions for each finding. Use `/obs issue_export` to save a JSON summary.
 - Preview one workflow instruction with `/obs auto_fix` in Claude Code, Pi or OpenCode 2. After approval, compare a manual retry in a separate worktree and session with the original turn.
 - Check the TrajViz version the interpreter actually imports and rebuild incompatible cached runtimes automatically.

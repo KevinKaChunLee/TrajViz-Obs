@@ -1,7 +1,9 @@
 export const UPDATE_NOTICE_INTERVAL_MS = 86_400_000
+export const UPDATE_REMINDER_MS = 7 * UPDATE_NOTICE_INTERVAL_MS
+export const UPDATE_TOAST_MS = 12_000
 
 export type UpdateNotice = { id: string; installed?: string; available?: string }
-export type UpdateNoticeState = { checkedAt: number; shown?: string }
+export type UpdateNoticeState = { checkedAt: number; shown?: string; shownAt?: number }
 
 const RELEASE = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/
 const NOTICE_ID = /^[A-Za-z0-9._:@/+~-]{1,192}$/
@@ -10,17 +12,34 @@ export function updateNoticesEnabled(value: string | undefined): boolean {
   return !/^(?:0|false|off|no)$/i.test(value?.trim() ?? '')
 }
 
+/** Inspecting setup or delivery never initiates an unrelated release lookup. */
+export function canCheckForUpdates(sub: string): boolean {
+  return !['update', 'cancel', 'doctor', 'telemetry', 'telemetry_destination', 'enable_telemetry', 'disable_telemetry'].includes(sub)
+}
+
 export function parseUpdateNoticeState(value: unknown): UpdateNoticeState | undefined {
   if (!value || typeof value !== 'object' || !('checkedAt' in value) ||
       typeof value.checkedAt !== 'number' || !Number.isSafeInteger(value.checkedAt) || value.checkedAt < 0) return
   const shown = 'shown' in value && typeof value.shown === 'string' && NOTICE_ID.test(value.shown) ? value.shown : undefined
-  return { checkedAt: value.checkedAt, shown }
+  if (!shown) return { checkedAt: value.checkedAt }
+  // Older installations only saved the lookup time. Use it once as the
+  // reminder anchor, then preserve that anchor through daily lookups.
+  const shownAt = 'shownAt' in value && typeof value.shownAt === 'number' && Number.isSafeInteger(value.shownAt)
+    && value.shownAt >= 0 ? value.shownAt : value.checkedAt
+  return { checkedAt: value.checkedAt, shown, shownAt }
 }
 
 export function updateNoticeDue(state: UpdateNoticeState | undefined, now: number): boolean {
   if (!state) return true
   const age = now - state.checkedAt
   return age >= UPDATE_NOTICE_INTERVAL_MS || age < -300_000
+}
+
+/** Only call with a freshly verified update. Never replay cached claims offline. */
+export function reminderDue(state: UpdateNoticeState | undefined, id: string, now: number): boolean {
+  if (state?.shown !== id) return true
+  const age = now - (state.shownAt ?? state.checkedAt)
+  return age >= UPDATE_REMINDER_MS || age < -300_000
 }
 
 /** Announce only a strictly newer stable release on an unpinned installation. */

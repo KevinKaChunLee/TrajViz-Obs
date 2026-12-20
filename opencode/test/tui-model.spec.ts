@@ -1,16 +1,56 @@
 import { describe, expect, test } from 'bun:test'
 import { SNAPSHOT } from '../../hooks/testdata/snapshot.js'
 import { PARTIAL_SNAPSHOT, UNKNOWN_SNAPSHOT, ZERO_SNAPSHOT } from '../../hooks/testdata/quality.js'
-import { TABS, commandDisplay, commandText, compact, duration, errorMessage, latestPhaseLabel, metrics, percent, resultNavigation, resultPage, safeText, sections, statusText, trend } from '../src/tui-model.js'
-import { parseArgs } from '../src/shared/args.js'
+import { TABS, commandDisplay, commandText, resultText, compact, duration, errorMessage, issueActions, latestPhaseLabel, metrics, percent, resultNavigation, resultPage, safeText, sections, statusLine, trend, withTarget } from '../src/tui-model.js'
+import { ViewPages } from '../src/tui-pages.js'
+import { analyzeSelection, parseArgs } from '../src/shared/args.js'
+import { canReopen, copyInTerminal, modelCopyAction } from '../src/tui-model.js'
+
+test('copied responses keep model formatting without UI headers, terminal sequences or private approval fields', () => {
+  const reply = '| file | line |\n|---|---|\n| demo | 1 |\n\t\x1b[31mraw\x1b[0m'
+  expect(modelCopyAction({ args: 'analyze --new why', data: { reply } })?.value).toBe(reply.replaceAll(/\x1b\[\d+m/g, ''))
+  const path = '/server/会话 with spaces/labels.json', command = '/obs labels ' + JSON.stringify(path)
+  const labels = { path, text: 'Phase summary · ' + command, labels_command: command }
+  expect(modelCopyAction({ args: 'label', data: labels })).toEqual({ label: 'Labels command', value: command })
+  for (const altered of [{ path: '/other' }, { text: 'hidden' }, { error: 'provider error' }]) {
+    expect(modelCopyAction({ args: 'label', data: { ...labels, ...altered } })).toBeUndefined()
+  }
+  for (const args of ['fixes', 'label']) {
+    expect(modelCopyAction({ args, data: { text: 'body', path: 'hidden' } })?.value).toBe('body')
+    expect(modelCopyAction({ args, pending: true, data: { text: 'pending' } })).toBeUndefined()
+  }
+  for (const args of ['auto_fix', 'auto_fix --retry', 'auto_fix cleanup', 'auto_fix --issue 3']) {
+    expect(canReopen(args, {token:'secret'})).toBe(false)
+    expect(modelCopyAction({ args, data: {reply, text:reply} })).toBeUndefined()
+  }
+  expect(copyInTerminal({copyToClipboardOSC52: () => false}, reply)).toContain('unavailable')
+  expect(copyInTerminal({copyToClipboardOSC52: () => { throw Error('hidden') }}, reply)).not.toContain('hidden')
+})
 
 describe('result pages', () => {
+  test('cached series keep the step span and count grouped lines instead of points', () => {
+    const pages = new ViewPages()
+    const series = 'first ▁\nsecond █\nthird ▅\n241 points · steps 1–241 · lines 4–6 of 8'
+    const data = { rows_total: 241, inline: { series }, page: { offset: 3, count: 3, total: 8, unit: 'lines' } }
+    expect(pages.add({ data, text: 'Chart\n' + series + '\nFull view: file.json' })).toBe(true)
+    const args = 'view token_usage --session "file name" --offset 4 --limit 2'
+    const page = pages.read(args)!
+    expect(page.text).toBe('Chart\nsecond █\nthird ▅\n241 points · steps 1–241 · lines 5–6 of 8\nFull view: file.json')
+    expect(resultPage(args, page.data)?.next).toBe('view token_usage --session "file name" --limit 2 --offset 6')
+    expect(pages.read('view token_usage --offset 6')).toBeUndefined()
+    expect(pages.add({ data: { rows_total: 2, inline: { data: [1, 2] } }, text: 'JSON' })).toBe(false)
+  })
+
   test('displayed pages stop at the last complete row when formatting expands a wide table', () => {
     const heading = 'field'.repeat(24)
     const rows = Array.from({ length: 400 }, (_, index) => `| ${index} | ${'v'.repeat(75)} |`)
     const table = [`| step | ${heading} |`, '|---|---|', ...rows, '', 'rows 1–400 of 400'].join('\n')
     const result = { text: table, data: { rows_total: 400, inline: { table }, page: { offset: 0, count: 400, total: 400, unit: 'rows' } } }
-    const shown = commandDisplay(result)
+    const pages = new ViewPages()
+    expect(pages.add(result)).toBe(true)
+    expect(commandDisplay(result, 'desktop')).toEqual(result)
+    const shown = pages.read('view steps --limit 400')!
+    expect(shown.text).toBe(commandDisplay(result).text)
     const count = shown.text.match(/^step: /gm)!.length
     expect(count).toBeGreaterThan(0)
     expect(count).toBeLessThan(400)
@@ -18,6 +58,8 @@ describe('result pages', () => {
     expect(shown.text).toEndWith(`rows 1–${count} of 400`)
     expect(resultPage('view steps --limit 400', shown.data)?.next).toBe(`view steps --limit 400 --offset ${count}`)
     expect(result.data.page.count).toBe(400)
+    const next = pages.read('view steps --limit 400 --offset ' + count)!
+    expect(next.text).toContain('step: ' + count + '\n')
   })
 
   test('back follows visited offsets across pages clipped to different sizes', () => {
@@ -54,11 +96,71 @@ describe('result pages', () => {
 })
 
 describe('native pane data', () => {
+  test('issue actions respect cited step zero, exact fix IDs and the selected capture', () => {
+    const issue = { ...SNAPSHOT.issues[0]!, title: 'Failed --session other --new', steps: [0, 13], auto_fix_id: 7 }
+    const actions = issueActions(issue, 2, 0, true)
+    expect(actions.evidence).toBe('step 0')
+    expect(actions.preview).toBe('auto_fix --issue 7')
+    expect(issueActions(issue, 2, 3, false).evidence).toBeUndefined()
+    expect(issueActions(issue, 2, 0, false).preview).toBeUndefined()
+    expect(issueActions({ ...issue, auto_fix_id: null }, 2, 0, true).preview).toBeUndefined()
+    const target = ' --session "/fixture file.json" --session-id "A"'
+    const question = analyzeSelection(withTarget(actions.analyze, target))
+    expect(question).toMatchObject({ once: true, session: '/fixture file.json', captureSessionId: 'A' })
+    expect(question.fresh).toBeUndefined()
+    expect(question.question).toContain('issue #7 at step 0')
+    expect(question.question).toContain(issue.title)
+    expect(withTarget(actions.evidence!, target)).toBe('step 0' + target)
+    const mismatch = issueActions({ ...issue, issue_id: 8 }, 2, 0, true)
+    expect(mismatch.preview).toBeUndefined()
+    expect(mismatch.analyze).toContain('issue #8 at step 0')
+    const unmapped = issueActions({ ...issue, issue_id: null }, 2, 0, true)
+    expect(unmapped.preview).toBeUndefined()
+    expect(unmapped.analyze).toContain('this issue at step 0')
+  })
+
+  test('context plots use the model window and show missing window sizes', () => {
+    expect(trend([120, 1000, 1100], 3, 1000)).toBe('▁██')
+    expect(trend([120], 3, 1000)).toBe('▁')
+    expect(trend([120], 3, null)).toBe('Window unknown')
+  })
+
+  test('timeline links come from step metadata, never the preview', () => {
+    const row = SNAPSHOT.timeline[0]!
+    const timeline = [{ ...row, step: 0, preview: '#139 misleading preview' }, { ...row, step: 5, preview: '' }]
+    const section = sections({ ...SNAPSHOT, timeline }, 6, 60)[0]!
+    expect(section.stepAt).toEqual({ 0: 5, 1: 0 })
+    expect(section.lines[2]?.trim()).toBe('#139 misleading preview')
+  })
+
   test('the terminal and desktop overview lead with the retry verdict only for auto-fix forks', () => {
-    const summary = 'Auto-fix · improved · Oversized tool output · flagged steps 1 → 0'
+    const summary = 'Auto-fix · improved · Oversized tool output\nFlagged steps 1 → 0 · Tools 2 → 1 · Errors 0 → 0\nOutput 200 → 10 · Tokens 500 → 80 · Time 3s → 1s\n/obs auto_fix --finish'
     const snap = { ...SNAPSHOT, auto_fix_comparison: { summary } }
-    expect(sections(snap, 0, 60)[0]).toEqual({ title: 'Before and after', lines: [summary] })
+    expect(sections(snap, 0, 60)[0]).toEqual({ title: 'Before and after', lines: summary.split('\n') })
     expect(sections(snap, 2, 60)).toEqual(sections(SNAPSHOT, 2, 60))
+  })
+
+  test('Timeline separates real turns and isolates failed steps without treating unknown outcomes as errors', () => {
+    const row = SNAPSHOT.timeline[0]!
+    const snap = { ...SNAPSHOT, timeline: [
+      { ...row, step: 203, role: 'user', category: 'user', turn: 7, tokens: 0, duration_s: 0 },
+      { ...row, step: 204, turn: 7, category: 'tool_calls', duration_s: 0.015, tool_calls: 1, errors: null, unknown_outcomes: 1 },
+      { ...row, step: 205, turn: 7, category: 'system_error', tool_calls: 0, errors: 0 },
+    ], timeline_history: { steps: [{ ...row, step: 14, errors: 1, turn: 1 }], omitted_errors: 3 } }
+    const all = sections(snap, 6, 56)[0]!
+    expect(all.lines).toContain('#203 user')
+    expect(all.lines.join(' ')).toContain('<0.1s')
+    expect(all.lines.filter(item => item.includes('Turn 7'))).toHaveLength(1)
+    expect(Object.values(all.stepAt!)).toEqual([205, 204, 203, 14])
+    for (const layout of ['text', 'terminal', 'desktop'] as const) {
+      const filtered = sections(snap, 6, 56, layout, true)[0]!
+      expect(Object.values(filtered.stepAt!)).toEqual([205, 14])
+      expect(Object.values(filtered.stepTone!)).toEqual(['danger', 'danger'])
+      expect(filtered.lines.join(' ')).toContain('system error')
+      expect(filtered.lines.join(' ')).not.toContain('system error · error')
+      expect(filtered.lines).toContain('── Turn 1 ──')
+      expect(filtered.lines.join(' ')).toContain('3 more earlier error steps')
+    }
   })
 
   test('native SDK error objects show only their sanitized message', () => {
@@ -80,6 +182,26 @@ describe('native pane data', () => {
     snapshot.phases = []
     expect(latestPhaseLabel(snapshot)).toBeNull()
     expect(sections(snapshot, 0, 60).flatMap(section => section.lines).some(line => line.startsWith('Latest phase:'))).toBe(false)
+  })
+
+  test('Patterns ranks known costs and tokens without leaking raw detector fields in any layout', () => {
+    const snap = structuredClone(SNAPSHOT)
+    snap.patterns.hotspots = {
+      heaviest: [{ index: 12, tokens_total: 19000 }, { index: 0, role: 'user', tokens_total: 0 }],
+      costliest: [{ index: 4, usd: 1.42 }, { index: 9, usd: .003 }, { index: 7, usd: .00001 }, { index: 6, usd: null }],
+    }
+    snap.patterns.failure_patterns = [{ cluster_label: 'Read failed', recovery_path: ['Search', 'Read'], steps: [3] }]
+    snap.patterns.tool_selection = [{ step: 4, command: 'cat file', pattern: '^cat' }]
+    for (const layout of ['text', 'terminal', 'desktop'] as const) {
+      const view = sections(snap, 3, 50, layout)
+      expect(view[0]).toEqual({ title: 'Hotspots', lines: [
+        'Most tokens · #12 19k', 'Highest cost · #4 $1.42 · #9 $0.0030 · #7 <$0.0001 · #6 —',
+      ] })
+      const text = view.flatMap(section => section.lines).join('\n')
+      expect(text).toContain('step 3 · recovery via Search → Read')
+      expect(text).toContain('Step 4 · cat file · try Read')
+      expect(text).not.toMatch(/cluster.label|recovery.path|\^cat|tokens_total|\["Search"/)
+    }
   })
 
   test('every tab keeps its diagnostic data and full issue evidence', () => {
@@ -144,8 +266,24 @@ describe('native pane data', () => {
     expect(values.find(row => row.label === 'Cost')?.value).toBe('$0.00')
     delete snapshot.engine_usage
     expect(metrics(snapshot).some(row => row.label === 'Cost')).toBe(false)
-    expect(statusText(snapshot)).toContain('ctx —')
-    expect(statusText({ schema_version: 1, empty: true, reason: 'Not yet', transcript: { path: '' } })).toContain('waiting')
+    expect(statusLine(snapshot).text).toContain('ctx —')
+    expect(statusLine({ schema_version: 1, empty: true, reason: 'Not yet', transcript: { path: '' } }).text).toContain('waiting')
+  })
+
+  test('status line exposes alert text in plain mode, colors anomalies and marks saved data', () => {
+    const snap = structuredClone(SNAPSHOT)
+    snap.engine_usage = { cost: { usd: 1.42 } }
+    expect(statusLine(snap)).toMatchObject({ tone: 'danger' })
+    const text = statusLine(snap).text
+    for (const fragment of ['ctx 71%', '$1.42', '7 failed', 'edit loop', '4.8M tok']) expect(text).toContain(fragment)
+    expect(text).not.toContain('hooks/')
+    expect(statusLine(snap, 42, true).text).toStartWith('Saved · ')
+    expect(statusLine(snap, 42, true).text.length).toBeLessThanOrEqual(42)
+    snap.tools.failed = 0
+    snap.context.current_pct = 80
+    expect(statusLine(snap).tone).toBeUndefined()
+    snap.context.current_pct = 81
+    expect(statusLine(snap).tone).toBe('warning')
   })
 
   test('no calls are not a measured failure rate', () => {
@@ -171,16 +309,16 @@ describe('native pane data', () => {
     expect(values.find(row => row.label === 'Tokens')?.value).toBe('—')
     expect(values.find(row => row.label === 'Tools')?.detail).toContain('0 observed failures · 1 unknown outcome')
     expect(values.find(row => row.label === 'Cache read')?.value).toBe('—')
-    expect(statusText(PARTIAL_SNAPSHOT)).toContain('0 observed failures · 1 unknown outcome')
+    expect(statusLine(PARTIAL_SNAPSHOT).text).toContain('0 failed + 1 unknown')
     for (let tab = 0; tab < TABS.length; tab++) {
       const text = sections(PARTIAL_SNAPSHOT, tab, 32).flatMap(section => section.lines).join('\n')
       expect(text).not.toMatch(/\b(?:null|undefined|NaN)\b/)
     }
     const overview = sections(PARTIAL_SNAPSHOT, 0, 80)
-    expect(overview.find(section => section.title === 'Health')?.lines.join('\n')).toContain('Tool success unavailable')
-    expect(overview.find(section => section.title === 'Data quality')?.lines.join('\n')).toContain('Unknown values use —. /obs view data_quality')
+    expect(overview.find(section => section.title === 'Health')?.lines.join('\n')).toContain('— Tool success')
+    expect(overview.find(section => section.title === 'Data quality')?.lines.join('\n')).toContain('Token total incomplete')
     expect(overview.find(section => section.title.startsWith('Trends'))?.lines[0]).toBe('Tokens/step —▁—')
-    expect(sections(PARTIAL_SNAPSHOT, 3, 32).some(section => section.lines.some(line => line.startsWith('Unavailable:')))).toBe(true)
+    expect(sections(PARTIAL_SNAPSHOT, 3, 32)[0]?.lines[0]).toContain('Patterns unavailable: required evidence was not recorded')
     expect(sections(PARTIAL_SNAPSHOT, 4, 32)[0]?.lines.join('\n')).toContain('0 observed failures · 1 unknown outcome')
     expect(sections(PARTIAL_SNAPSHOT, 6, 32)[0]?.lines.join('\n')).toContain('— tokens')
     expect(JSON.stringify(PARTIAL_SNAPSHOT)).toBe(original)
@@ -193,17 +331,18 @@ describe('native pane data', () => {
     expect(metrics(ZERO_SNAPSHOT).find(row => row.label === 'Tools')?.detail).toBe('100% success · 0 failed')
     expect(sections(ZERO_SNAPSHOT, 0, 80).find(section => section.title.startsWith('Trends'))?.lines[0]).toBe('Tokens/step ▁')
     const quality = sections(ZERO_SNAPSHOT, 0, 80).find(section => section.title === 'Data quality')?.lines.join('\n')
-    expect(quality).toContain('Capture completeness unknown')
-    expect(quality).not.toContain('unavailable')
+    expect(quality).toBeUndefined()
+    const partial = { ...ZERO_SNAPSHOT, tokens: { ...ZERO_SNAPSHOT.tokens, reasoning: null } }
+    expect(sections(partial, 0, 80).find(section => section.title === 'Data quality')?.lines).toEqual(['! Partial data'])
   })
 
   test('partial evidence qualifies empty issue results and uses singular and plural counts', () => {
     const overview = sections(PARTIAL_SNAPSHOT, 0, 80)
     expect(overview.find(section => section.title === 'Top issues')?.lines).toEqual(['No observed issues.'])
     expect(sections(PARTIAL_SNAPSHOT, 2, 80)[0]?.lines).toEqual(['No observed issues.'])
-    expect(overview.find(section => section.title === 'Data quality')?.lines[0]).toBe('Usage incomplete · 1 unknown tool outcome · 1 field unavailable · 1 field unknown · 1 field partial')
+    expect(overview.find(section => section.title === 'Data quality')?.lines[0]).toBe('! Token total incomplete · 1 unknown tool outcome')
     const plural = { ...PARTIAL_SNAPSHOT, tools: { ...PARTIAL_SNAPSHOT.tools, unknown: 2 }, data_quality: { ...PARTIAL_SNAPSHOT.data_quality!, fields: { ...PARTIAL_SNAPSHOT.data_quality!.fields, 'tokens.output': { status: 'unavailable' as const }, duration: { status: 'partial' as const }, text: { status: 'unknown' as const } } } }
-    expect(sections(plural, 0, 80).find(section => section.title === 'Data quality')?.lines[0]).toBe('Usage incomplete · 2 unknown tool outcomes · 2 fields unavailable · 2 fields unknown · 2 fields partial')
+    expect(sections(plural, 0, 80).find(section => section.title === 'Data quality')?.lines[0]).toBe('! Token total incomplete · 2 unknown tool outcomes')
   })
 
   test('normal empty sessions explain how to get started while retaining specific error reasons', () => {
@@ -229,22 +368,39 @@ describe('native pane data', () => {
   test('names blank comparison headers without changing the saved table', () => {
     const table = '| | reference | candidate |\n|---|---|---|\n| finished | yes | no |'
     const result = { text: table, data: { inline: { table } } }
-    expect(commandText(result)).toBe('1.\nMetric: finished\nreference: yes\ncandidate: no')
+    expect(commandText(result)).toContain('Metric    reference  candidate')
+    expect(commandText(result, 22)).toBe('1.\nMetric: finished\nreference: yes\ncandidate: no')
     expect(result.text).toBe(table)
     expect(result.data.inline.table).toBe(table)
-    expect(commandText({ text: '| | |\n|---|---|\n| tokens | unknown |', data: {} })).toBe('1.\nMetric: tokens\nValue: unknown')
+    expect(commandText({ text: '| | |\n|---|---|\n| tokens | unknown |', data: {} }, 6)).toBe('1.\nMetric: tokens\nValue: unknown')
+  })
+
+  test('comparison tables reflow at exact cell boundaries without changing the export or adjacent results', () => {
+    const table = '| | reference | compared |\n|---|---|---|\n| 工具调用次数 | 5,124 | 12 |\n| tokens | — | 127 |'
+    const doc = { text: 'Run A → Run B\n\n' + table + '\n\nNotes', data: { path: 'compare.json' } }
+    const display = commandDisplay(doc)
+    for (const measure of [undefined, Bun.stringWidth]) {
+      const columns = resultText(display, 33, measure)
+      expect(columns).toStartWith('Run A → Run B\n\nMetric')
+      expect(columns).toContain('工具调用次数      5,124        12')
+      expect(columns).toEndWith('127\n\nNotes')
+      for (const line of columns.split('\n').slice(2, 6)) expect(Bun.stringWidth(line)).toBe(33)
+      expect(resultText(display, 32, measure)).toContain('Metric: 工具调用次数\nreference: 5,124\ncompared: 12')
+    }
+    expect(doc.text).toContain(table)
+    expect(resultText(undefined, 80)).toBe('')
   })
 
   test('renders wide view tables as row cards, preserving escaped pipes and source exports', () => {
     const table = '| step | tool_name | command |\n|---|---|---|\n| 1 | bash | cat a \\| sort |\n| 2 | read | a.py |'
     const result = { text: `Tools · 2 rows\n${table}\nFull view: /tmp/tools.json`, data: { inline: { table } } }
-    const rendered = commandText(result)
+    const rendered = commandText(result, 20)
     expect(rendered).toContain('step: 1\ntool name: bash\ncommand: cat a | sort')
     expect(rendered).toContain('step: 2\ntool name: read\ncommand: a.py')
     expect(rendered).toContain('Full view: /tmp/tools.json')
     expect(result.data.inline.table).toBe(table)
     expect(commandText({ text: '[{"step":1}]', data: result.data })).toBe('[{"step":1}]')
-    expect(commandText({ text: table, data: { path: 'scorecard.md' } })).toContain('tool name: bash')
+    expect(commandText({ text: table, data: { path: 'scorecard.md' } }, 20)).toContain('tool name: bash')
     const fenced = `Example:\n\`\`\`text\n${table}\n\`\`\``
     expect(commandText({ text: fenced, data: {} })).toBe(fenced)
     const nested = `\`\`\`\`markdown\n\`\`\`\n${table}\n\`\`\`\`\n`

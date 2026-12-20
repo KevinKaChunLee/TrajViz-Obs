@@ -52,14 +52,15 @@ const at = (columns: number, col: number, row: number): number => row * columns 
  * A column chart: `values` fitted to `columns`, each a bar of `height / max * rows`
  * cells in `fg`, full blocks below the level and a partial block (`▁`…`▇`)
  * on its top row. A value of 0 keeps a hairline, a null is a middle dot on
- * the bottom row, and columns past the series stay blank.
+ * the bottom row, and columns past the series stay blank. A known capacity
+ * fixes the scale even when no sample approaches it.
  */
-export function sparklineRaster(values: (number | null)[], columns: number, rows: number, fg: number): RasterCells {
+export function sparklineRaster(values: (number | null)[], columns: number, rows: number, fg: number, capacity?: number): RasterCells {
   columns = Math.max(1, Math.floor(columns))
   rows = Math.max(1, Math.floor(rows))
   const cells = grid(columns, rows)
   const fitted = fit(values, columns)
-  const max = maxOf(fitted)
+  const max = capacity !== undefined && capacity > 0 && Number.isFinite(capacity) ? capacity : maxOf(fitted)
   fitted.forEach((v, col) => {
     if (v === null || !Number.isFinite(v)) {
       cells[at(columns, col, rows - 1)] = { cp: MIDDLE_DOT, fg: DEFAULT_COLOR, bg: DEFAULT_COLOR }
@@ -78,8 +79,9 @@ export function sparklineRaster(values: (number | null)[], columns: number, rows
 /**
  * A stacked column chart: each stack's `values` (one per column, fitted to
  * `columns` by bucket max) sits on the ones before it, scaled so the tallest
- * total fills `rows`. Each cell takes the colour of the segment that owns
- * its lowest filled eighth; the top of a column is a partial block.
+ * total fills `rows`. A full cell can show a boundary to the nearest eighth
+ * using both foreground and background. When more than two segments overlap
+ * one cell, keep the two largest. A partial top needs its background for air.
  */
 export function stackedRaster(stacks: { values: (number | null)[]; fg: number }[], columns: number, rows: number): RasterCells {
   columns = Math.max(1, Math.floor(columns))
@@ -111,7 +113,8 @@ export function stackedRaster(stacks: { values: (number | null)[]; fg: number }[
       continue
     }
     if (totals[col] === 0) {
-      cells[at(columns, col, rows - 1)] = { cp: LOWER[1]!, fg: stacks[0]?.fg ?? DEFAULT_COLOR, bg: DEFAULT_COLOR }
+      // A measured zero has no token category. Keep it distinct from a missing sample (·).
+      cells[at(columns, col, rows - 1)] = { cp: LOWER[1]!, fg: DEFAULT_COLOR, bg: DEFAULT_COLOR }
       continue
     }
     // The boundaries between segments, in eighths from the bottom.
@@ -126,12 +129,29 @@ export function stackedRaster(stacks: { values: (number | null)[]; fg: number }[
       const base = i * 8
       const filled = Math.min(8, total - base)
       if (filled <= 0) break
-      const owner = tops.findIndex(t => t > base)
-      const fg = (stacks[owner] ?? stacks[stacks.length - 1])?.fg ?? DEFAULT_COLOR
-      cells[at(columns, col, rows - 1 - i)] = { cp: LOWER[filled] as number, fg, bg: DEFAULT_COLOR }
+      const parts = tops.map((top, index) => ({
+        index, height: Math.min(base + 8, top) - Math.max(base, tops[index - 1] ?? 0),
+      })).filter(part => part.height > 0).sort((a, b) => b.height - a.height)
+      const largest = parts[0]!, second = parts[1]
+      const cell = at(columns, col, rows - 1 - i)
+      if (filled < 8 || !second) {
+        cells[cell] = { cp: LOWER[filled]!, fg: stacks[largest.index]!.fg, bg: DEFAULT_COLOR }
+      } else {
+        const [lower, upper] = largest.index < second.index ? [largest, second] : [second, largest]
+        const split = Math.round(8 * lower.height / (lower.height + upper.height))
+        cells[cell] = { cp: LOWER[split]!, fg: stacks[lower.index]!.fg, bg: stacks[upper.index]!.fg }
+      }
     }
   }
   return { columns, rows, cells: encodeCells(cells) }
+}
+
+/** Inclusive step indices mapped to a half-open range of plot columns. */
+export function stepColumns(start: number, end: number, total: number, columns: number): [number, number] {
+  const span = Math.max(1, total)
+  const first = Math.max(0, Math.min(columns - 1, Math.floor(Math.min(start, end) * columns / span)))
+  const next = Math.max(first + 1, Math.min(columns, Math.ceil((Math.max(start, end) + 1) * columns / span)))
+  return [first, next]
 }
 
 /**
@@ -150,15 +170,10 @@ export function swimlaneRaster(
   columns = Math.max(1, Math.floor(columns))
   const rows = Math.max(1, lanes.length)
   const cells = grid(columns, rows)
-  const span = Math.max(1, totalSteps)
   lanes.forEach((lane, row) => {
     for (const seg of lane.segments) {
-      const lo = Math.min(seg.start, seg.end)
-      const hi = Math.max(seg.start, seg.end)
-      // Integer products before the division keep exact ratios exact (no `0.3 * 10` drift).
-      const first = Math.max(0, Math.min(columns - 1, Math.floor((lo * columns) / span)))
-      const last = Math.max(first, Math.min(columns - 1, Math.ceil(((hi + 1) * columns) / span) - 1))
-      for (let col = first; col <= last; col++) cells[at(columns, col, row)] = { cp: FULL, fg: lane.fg, bg: DEFAULT_COLOR }
+      const [first, next] = stepColumns(seg.start, seg.end, totalSteps, columns)
+      for (let col = first; col < next; col++) cells[at(columns, col, row)] = { cp: FULL, fg: lane.fg, bg: DEFAULT_COLOR }
     }
   })
   return { columns, rows, cells: encodeCells(cells) }

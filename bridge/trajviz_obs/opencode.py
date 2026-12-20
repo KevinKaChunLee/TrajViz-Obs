@@ -16,6 +16,7 @@ import io
 import json
 import math
 import zipfile
+from datetime import UTC, datetime
 from typing import Any
 
 NATIVE_KEY = "_trajviz_obs_opencode_v2"
@@ -315,6 +316,45 @@ def normalize(payload: Any) -> Any:
             "_trajviz_obs_normalizer_version": NORMALIZER_VERSION}
 
 
+def _trim_metadata_tail(result: dict) -> None:
+    """OpenCode imports and renames can update an old session's write clock."""
+    timing = _dict(result.get("timing"))
+    clock = _dict(_dict(result.get("info")).get("time"))
+    created, updated = clock.get("created"), clock.get("updated")
+    if (not timing.get("started_at") or not timing.get("finished_at") or clock.get("busy")
+            or not _number(created) or not _number(updated)):
+        return
+    # The normalized family is in creation order. Keep gaps between turns
+    # and overlapping child work. Never guess an unfinished assistant's end.
+    settled = {}
+    end = created
+    for message in _list(result.get("messages")):
+        info = _dict(_dict(message).get("info"))
+        stamps = _dict(info.get("time"))
+        start, finish = stamps.get("created"), stamps.get("completed")
+        sid = info.get("sessionID")
+        if not _number(start) or not isinstance(sid, str):
+            return
+        # OpenCode 2 drops incomplete assistants on import, so an idle
+        # history can end at the preceding user message.
+        if info.get("role") == "user":
+            settled[sid] = True
+            end = max(end, start)
+        else:
+            settled[sid] = _number(finish) and finish >= start
+            if settled[sid]:
+                end = max(end, finish)
+    # Allow a minute for normal host finalization. Only discard long idle
+    # tails after the last observed completion, never the native timestamps.
+    if settled and all(settled.values()) and end > created and updated - end > 60_000:
+        try:
+            finished = datetime.fromtimestamp(end / 1000, tz=UTC).isoformat()
+        except (OSError, OverflowError, ValueError):
+            return
+        timing["total_duration"] = round((end - created) / 1000, 3)
+        timing["finished_at"] = finished
+
+
 def install() -> None:
     """Adapt all native loads, including browser uploads; leave other formats unchanged."""
     from agent_trajviz.insight import loaders
@@ -336,6 +376,8 @@ def install() -> None:
     @functools.wraps(convert_metadata)
     def convert_opencode(raw):
         result = convert_metadata(raw)
+        if NATIVE_KEY in result:
+            _trim_metadata_tail(result)
         window = _dict(result.get(NATIVE_KEY)).get("window")
         if _number(window) and window > 0 and float(window).is_integer():
             # Carry the host's actual model catalog limit through exports and

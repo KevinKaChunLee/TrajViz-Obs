@@ -103,6 +103,43 @@ def test_v2_roles_tokens_tools_and_native_source_are_preserved(source):
     assert compaction["compaction_reason"] == "manual" and compaction["tokens"]["total"] == 3
 
 
+def test_late_session_import_keeps_idle_gaps_and_overlapping_child_work(source):
+    path, raw = source
+    raw["session"]["time"]["updated"] = BASE + 94 * 86_400_000
+    raw["messages"][-2]["time"] = {"created": BASE + 100_000, "completed": BASE + 101_000}
+    raw["children"][0]["messages"][-1]["time"]["completed"] = BASE + 102_000
+    path.write_text(json.dumps(raw))
+    run = load_run(str(path))
+    assert run.raw[NATIVE_KEY] == raw
+    assert run.metrics["wall_clock"] == project_analysis(run).metrics["wall_clock"] == 102
+    assert project_view(run, run.view("summary")).data["wall_clock_s"] == 102
+
+
+@pytest.mark.parametrize("completed,updated,expected", [
+    (1500, 4000, 4),     # normal host finalization
+    (None, 120_000, 120),  # unfinished turn
+    (1500, None, 1.4),  # missing host clock falls back to the message span
+])
+def test_session_clock_fallbacks(tmp_path, completed, updated, expected):
+    raw = native(messages=[assistant(completed=completed)])
+    raw["session"]["time"]["updated"] = BASE + updated if updated is not None else None
+    path = tmp_path / "source.json"
+    path.write_text(json.dumps(raw))
+    assert load_run(str(path)).metrics["wall_clock"] == expected
+
+
+def test_import_ending_at_user_prompt_and_active_session(tmp_path):
+    raw = native(messages=[assistant(), {"id": "u", "type": "user", "text": "Retry",
+                                         "time": {"created": BASE + 10_000}}])
+    raw["session"]["time"]["updated"] = BASE + 200_000
+    path = tmp_path / "source.json"
+    path.write_text(json.dumps(raw))
+    assert load_run(str(path)).metrics["wall_clock"] == 10
+    raw["session"]["time"]["busy"] = BASE + 10_000
+    path.write_text(json.dumps(raw))
+    assert load_run(str(path)).metrics["wall_clock"] == 200
+
+
 @pytest.mark.parametrize("field", ["files", "agents", "skills"])
 def test_native_prompt_attachments_affect_retry_identity_without_leaking_data(tmp_path, field):
     path = tmp_path / "session.json"

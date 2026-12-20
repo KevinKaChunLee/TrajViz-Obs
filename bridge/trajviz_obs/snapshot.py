@@ -1,7 +1,7 @@
 """The snapshot document: what the overview card, the pane and the status line draw, in one bounded JSON object.
 
 Every number comes from a TrajViz view (computed with ``run.views(only=VIEWS)``) except the enrichments the
-bridge reads itself (title, prompts, sub-agent names), which sit beside them. Series are downsampled to
+bridge reads itself (title, prompts, sub-agent names, native costs), which sit beside them. Series are downsampled to
 ``max_points`` (``--max-points`` takes at most :data:`MAX_POINTS`) and tables cut to their top N, so the document
 stays small on any session.
 """
@@ -9,10 +9,12 @@ stays small on any session.
 from __future__ import annotations
 
 import argparse
+import heapq
 import math
 import os
 import time
 import zipfile
+from bisect import bisect_right
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,8 +25,9 @@ from agent_trajviz.insight.metrics import format_duration_seconds
 
 from .cli import register
 from .compat import TRAJVIZ_VERSION, EmptySession, input_path, load_run, project_view, window_info
-from .fix_comparison import comparison
+from .fix_comparison import comparison, turn_records
 from .fix_comparison import summary as fix_summary
+from .issue_guidance import issue_actions
 from .opencode import _SPAWN_TOOLS, NATIVE_KEY, _number
 from .sessions import _positive_int, capture_session_id
 from .sidecars import AgentMeta, TranscriptFacts, agent_meta, scan_transcript
@@ -181,6 +184,50 @@ def _top(data: Any, n: int) -> Any:
     return data
 
 
+def _step_costs(run: Trajectory):
+    """Read observed message costs only. A session total cannot price individual steps."""
+    pi = run.format == "pi"
+    records = run.raw.get("_pi_entries" if pi else "messages")
+    if not isinstance(records, list) or not (pi or run.format == "opencode"):
+        return
+    for step in run.steps:
+        raw_index = step.get("raw_index")
+        if (step.get("role") != "assistant" or type(raw_index) is not int
+                or not 0 <= raw_index < len(records)):
+            continue
+        record = records[raw_index]
+        if not isinstance(record, dict):
+            continue
+        # Match the native source index, including Pi's selected branch or
+        # an interleaved subagent, before displaying the global step number.
+        message = record.get("message" if pi else "info")
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        if (record if pi else message).get("id", "") != step.get("id"):
+            continue
+        source = None
+        if pi:
+            usage = message.get("usage")
+            cost = usage.get("cost") if isinstance(usage, dict) else None
+            if not isinstance(cost, dict):
+                continue
+            amount = cost.get("total")
+            source = "provider" if cost.get("totalFromProvider") is True else "estimate"
+        else:
+            amount = message.get("cost")
+        if _number(amount) and amount >= 0:
+            yield {"index": step["index"], "usd": amount, **({"source": source} if source else {})}
+
+
+def _hotspots(run: Trajectory, data: Any) -> Any:
+    rankings = _top(data, TOP_HOTSPOTS)
+    if isinstance(rankings, dict):
+        costly = heapq.nlargest(TOP_HOTSPOTS, _step_costs(run), key=lambda row: row["usd"])
+        if costly:
+            rankings["costliest"] = costly
+    return rankings
+
+
 def _label(agent_id: str, label: str, meta: AgentMeta | None) -> str:
     """TrajViz's label, or the ``.meta.json`` description when TrajViz has only the (possibly clipped) raw id."""
     if not (agent_id and meta and meta.description):
@@ -312,18 +359,40 @@ def _skills(links: list[dict]) -> list[dict]:
     return [{"skill": s, "calls": c} for s, c in sorted(calls.items(), key=lambda item: (-item[1], item[0]))]
 
 
-def _timeline(run: Trajectory, workflow: list[dict], calls: list[dict], tokens: list[dict]) -> list[dict]:
+def _timeline(run: Trajectory, workflow: list[dict], calls: list[dict], tokens: list[dict], cited: set[int]) -> dict:
+    """Keep the recent window intact and a bounded, non-overlapping list of older evidence."""
     unknown = Counter(call["step"] for call in calls if not isinstance(call.get("ok"), bool))
+    failed = Counter(call["step"] for call in calls if call.get("ok") is False)
     visible_tokens = {row["step"]: row["total"] for row in tokens}
-    rows = []
-    for w in workflow[-TIMELINE_STEPS:]:
-        step = run.steps[w["step"]] if 0 <= w["step"] < len(run.steps) else {}
-        rows.append({"step": w["step"], "role": w["role"], "category": w["category"], "agent": w["agent"],
-                     "errors": step.get("error_count", 0), "unknown_outcomes": unknown[w["step"]],
-                     "tool_calls": w["tool_calls"],
-                     "duration_s": w["duration_s"], "tokens": visible_tokens.get(w["step"], w["tokens"]),
-                     "preview": _clip(" ".join(str(step.get("text_preview") or "").split()), PREVIEW_CHARS)})
-    return rows
+    starts = [index for index, _, prompt in turn_records(run) if prompt is not None]
+    rows, failures, related = [], [], []
+    omitted = 0
+    for position, w in enumerate(reversed(workflow)):
+        index = w["step"]
+        step = run.steps[index] if 0 <= index < len(run.steps) else {}
+        errors = step.get("error_count", 0)
+        if failed[index]:
+            errors = max(errors or 0, failed[index])
+        target = rows
+        if position >= TIMELINE_STEPS:
+            if errors or "error" in w["category"]:
+                if len(failures) >= TIMELINE_STEPS:
+                    omitted += 1
+                    continue
+                target = failures
+            elif index in cited and len(related) < TIMELINE_STEPS:
+                target = related
+            else:
+                continue
+        target.append({"step": index, "turn": bisect_right(starts, index) or None,
+                       "role": w["role"], "category": w["category"], "agent": w["agent"],
+                       "errors": errors, "unknown_outcomes": unknown[index], "tool_calls": w["tool_calls"],
+                       "duration_s": w["duration_s"], "tokens": visible_tokens.get(index, w["tokens"]),
+                       "preview": _clip(" ".join(str(step.get("text_preview") or "").split()), PREVIEW_CHARS)})
+    # Frequent non-error findings must not push the only failure out of the Errors filter.
+    earlier = failures + related[:TIMELINE_STEPS - len(failures)]
+    earlier.sort(key=lambda row: row["step"])
+    return {"timeline": rows[::-1], "timeline_history": {"steps": earlier, "omitted_errors": omitted}}
 
 
 def _artifacts(folder: Path | None) -> dict:
@@ -389,6 +458,7 @@ def build_snapshot(run: Trajectory, *, transcript_path: str, facts: TranscriptFa
     durations = [row for row in durations if row["step"] not in prompts]
     token_points = _sample_rows(usage, max_points, ("fresh_input", "cache_read", "cache_write", "output"))
     duration_points = _sample_rows(durations, max_points, ("duration_s",))
+    top_issues = views["issues"][:TOP_ISSUES]
     snap = {
         "schema_version": SCHEMA_VERSION,
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
@@ -420,10 +490,10 @@ def build_snapshot(run: Trajectory, *, transcript_path: str, facts: TranscriptFa
                   "unknown": sum(not isinstance(call.get("ok"), bool) for call in views["tool_outcomes"]["calls"]),
                   "by_tool": _by_tool(views["tool_outcomes"]["calls"])},
         "health": [{k: h.get(k) for k in ("metric", "status", "label", "detail")} for h in views["health"]],
-        "issues": [{"kind": i.get("kind"), "title": i.get("title"), "detail": i.get("detail"), "why": i.get("why"),
+        "issues": [{**action, "kind": i.get("kind"), "title": i.get("title"), "detail": i.get("detail"), "why": i.get("why"),
                     "steps": list(i.get("steps") or [])[:ROW_STEPS], "evidence": _evidence(
                         run, i.get("steps") or [], kind=i.get("kind", ""), title=i.get("title", ""))}
-                   for i in views["issues"][:TOP_ISSUES]],
+                   for i, action in zip(top_issues, issue_actions(run, top_issues), strict=True)],
         "bottlenecks": [{"step": b.get("step_idx"), "duration_s": b.get("duration"), "cause": b.get("cause"),
                          "title": b.get("title"), "detail": b.get("detail")}
                         for b in views["bottlenecks"][:TOP_BOTTLENECKS]],
@@ -453,8 +523,7 @@ def build_snapshot(run: Trajectory, *, transcript_path: str, facts: TranscriptFa
                      "lanes": [{"id": lane["id"], "label": _label(lane["id"], lane["label"], agents_meta.get(lane["id"])),
                                 "segments": _merge_segments(lane["segments"], lane_cap)} for lane in lanes]},
         "patterns": {**{name: _top(views[name], TOP_PATTERNS) for name in PATTERN_VIEWS},
-                     "hotspots": _top(views["hotspots"], TOP_HOTSPOTS)},
-        "timeline": _timeline(run, views["workflow"]["steps"], views["tool_outcomes"]["calls"], tokens),
+                     "hotspots": _hotspots(run, views["hotspots"])},
         "diagnostics": views["diagnostics"],
         "files": _files(views["file_interactions"]),
         "plan": {"items": plan["total_items"], "done": sum(1 for i in plan["items"] if i.get("end_step") is not None),
@@ -463,6 +532,9 @@ def build_snapshot(run: Trajectory, *, transcript_path: str, facts: TranscriptFa
         "artifacts": _artifacts(artifacts),
         "text": "",
     }
+    cited = {index for issue in snap["issues"] for index in issue["steps"]}
+    cited.update(b["step"] for b in snap["bottlenecks"])
+    snap.update(_timeline(run, views["workflow"]["steps"], views["tool_outcomes"]["calls"], tokens, cited))
     if (cost := _native_cost(run)) is not None:
         snap["engine_usage"] = {"cost": {"usd": cost}}
         if run.raw.get("_pi_format"):

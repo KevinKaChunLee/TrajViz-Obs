@@ -4,12 +4,11 @@
 // Every helper taking `$` is a function declaration (validate follows `$`
 // into one); state is reached only through the functions in state.ts.
 import type { EngineInterface } from 'claude-code'
-import type { SessionState } from '../../types'
 import { BridgeError, runBridge } from './bridge'
 import { valueArgv } from './args'
 import { configDir, projectSlug } from './paths'
-import { invalidatePublication, lockPublication, publicationGeneration } from './publication'
-import { readFlags, readSession, stampRefresh, updateSession, writeLatest } from './state'
+import { invalidatePublication, lockPublication } from './publication'
+import { readFlags, readSession, stampRefresh, updateSession, writeLatest, writePaneTab, writeSavedPane } from './state'
 
 /** A transcript to analyze: its path and the session id it belongs to. */
 export type Transcript = { path: string; sessionId: string; captureSessionId?: string }
@@ -50,18 +49,13 @@ export async function resolveTranscript($: EngineInterface, spec?: string, captu
   return resolveViaBridge($, ['--session-id', id])
 }
 
-/**
- * Records the session the person named last with `--session` (null: the
- * current one), which the pane, the status line and the `obs` tool read.
- */
-export async function selectSession($: EngineInterface, sel: SessionState['selected'], generation?: number): Promise<number> {
+/** Older plugin versions published imported data in the live slot. Never serve it to the agent. */
+export async function clearLegacyPin($: EngineInterface): Promise<void> {
   const release = await lockPublication()
   try {
-    if (generation !== undefined && generation !== publicationGeneration()) throw new BridgeError('session_changed', 'The selected session changed during analysis; run /obs again.')
-    const previous = await readSession($)
-    await updateSession($, s => ({ ...s, selected: sel }))
-    if (previous.selected?.path !== sel?.path || previous.selected?.captureSessionId !== sel?.captureSessionId) await invalidateSession($)
-    return publicationGeneration()
+    if (!(await readSession($)).selected) return
+    await invalidateSession($)
+    await updateSession($, s => ({ ...s, selected: null }))
   } finally { release() }
 }
 
@@ -69,21 +63,38 @@ export async function selectSession($: EngineInterface, sel: SessionState['selec
 async function invalidateSession($: EngineInterface): Promise<void> {
   invalidatePublication()
   await writeLatest($, null)
+  await writeSavedPane($, null)
+  await writePaneTab($, 1)
   await stampRefresh($, { lastRunAt: 0, lastDurationMs: 0, lastSize: 0, lastMtimeMs: 0 })
   if ((await readFlags($)).statusline) $.ui.status(undefined)
 }
 
 /**
- * What every classic hook does with its event: keeps the latest transcript
- * path and session id seen (a `/clear` starts a new file). An event with no
- * local transcript (`transcript_path` empty) changes nothing.
+ * A clear or resume can end the session without a new session.start or a
+ * local transcript. Release the pin even if the next prompt hasn't run yet.
  */
-export async function rememberTranscript($: EngineInterface, e: { readonly transcript_path: string; readonly session_id: string }): Promise<void> {
-  if (!e.transcript_path) return
+export async function forgetTranscript($: EngineInterface): Promise<void> {
+  const release = await lockPublication()
+  try {
+    await updateSession($, s => ({ ...s, transcriptPath: null, sessionId: null, selected: null }))
+    await invalidateSession($)
+  } finally { release() }
+}
+
+/** Normal turns keep a pin, but never carry it into a different conversation. */
+export async function rememberTranscript($: EngineInterface, e: { readonly transcript_path: string; readonly session_id: string; readonly source?: string }): Promise<void> {
+  const restart = e.source === 'clear' || e.source === 'resume'
+  if (!e.transcript_path) {
+    if (restart) await forgetTranscript($)
+    return
+  }
   const release = await lockPublication()
   try {
     const previous = await readSession($)
-    await updateSession($, s => ({ ...s, transcriptPath: e.transcript_path, sessionId: e.session_id }))
-    if (previous.transcriptPath !== e.transcript_path && !previous.selected) await invalidateSession($)
+    const changed = restart || (previous.sessionId !== null && previous.sessionId !== e.session_id)
+    await updateSession($, s => ({
+      ...s, transcriptPath: e.transcript_path, sessionId: e.session_id, selected: changed ? null : s.selected,
+    }))
+    if (changed || (previous.transcriptPath !== e.transcript_path && previous.transcriptPath !== null)) await invalidateSession($)
   } finally { release() }
 }

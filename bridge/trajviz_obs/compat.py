@@ -781,7 +781,7 @@ def labeler_chat(chat: Callable[[str, str], str]) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def labeler_step_cap(max_steps: int, fallback: str) -> Iterator[list[str]]:
+def labeler_step_cap(max_steps: int, fallback: str, *, progress: Callable[[int], None] | None = None) -> Iterator[list[str]]:
     """Let the labeler's real ``call_llm`` classify only its first *max_steps* steps; later steps get *fallback*.
 
     Count entry into the labeler's per-step classifier, so retries stay in one step even when a small
@@ -813,6 +813,8 @@ def labeler_step_cap(max_steps: int, fallback: str) -> Iterator[list[str]]:
             raise labeler.LabelingAborted(
                 f"Labeling failed for all {len(attempted)} attempted {noun} ({summary}). "
                 "Check the label model connection and request settings. No labels were written.")
+        if progress and state["step"] < max_steps:
+            progress(state["step"] + 1)
         result = original_classify(*args, **kwargs)
         if state["step"] < max_steps:
             attempted.append(result[1])
@@ -836,3 +838,67 @@ def labeler_step_cap(max_steps: int, fallback: str) -> Iterator[list[str]]:
     finally:
         llm.call_llm, labeler._classify = original_call, original_classify
         errors.extend(f"prompt {step}: {name}" for step, name in sorted(failures.items()))
+
+
+def _usage_counts(usage: Any) -> tuple[int, int] | None:
+    """Prompt tokens include cached input. Anthropic reports those components separately."""
+    if not isinstance(usage, dict):
+        return None
+    if "prompt_tokens" in usage:
+        fields = [usage.get("prompt_tokens"), usage.get("completion_tokens")]
+    else:
+        fields = [usage.get("input_tokens"), usage.get("cache_read_input_tokens", 0),
+                  usage.get("cache_creation_input_tokens", 0), usage.get("output_tokens")]
+    if any(type(n) is not int or n < 0 or n > 2**53 - 1 for n in fields) or not any(fields):
+        return None
+    return sum(fields[:-1]), fields[-1]
+
+
+@contextlib.contextmanager
+def model_usage(model: str, base_url: str) -> Iterator[dict]:
+    """Observe numeric usage before TrajViz's text-only HTTP clients discard it.
+
+    A bridge command owns a single short-lived process. Only observe its model calls
+    on this thread. Keep TrajViz responsible for redaction, HTTP, errors and retries.
+    """
+    import threading
+
+    import requests
+
+    original = requests.post
+    owner = threading.get_ident()
+    attempted = 0
+    counts: list[tuple[int, int]] = []
+    result: dict = {}
+
+    @functools.wraps(original)
+    def post(url, *args, **kwargs):
+        nonlocal attempted
+        body = kwargs.get("json")
+        if (threading.get_ident() != owner or not isinstance(body, dict) or body.get("model") != model
+                or "messages" not in body or not str(url).startswith(base_url.rstrip("/") + "/")):
+            return original(url, *args, **kwargs)
+        attempted += 1
+        reply = original(url, *args, **kwargs)
+        if 200 <= reply.status_code < 300:
+            try:
+                values = _usage_counts(reply.json().get("usage"))
+            except (AttributeError, ValueError, TypeError, RecursionError):
+                values = None
+            if values is not None:
+                counts.append(values)
+        return reply
+
+    requests.post = post
+    try:
+        yield result
+    finally:
+        requests.post = original
+        if counts:
+            inputs, outputs = map(sum, zip(*counts, strict=True))
+            coverage = "" if len(counts) == attempted else f" · partial ({len(counts)}/{attempted} attempts)"
+            result.update(usage={"input_tokens": inputs, "output_tokens": outputs,
+                                 "reported": len(counts), "attempts": attempted},
+                          usage_text=f"Usage · {inputs:,} input · {outputs:,} output tokens{coverage}")
+        elif attempted:
+            result["usage_text"] = "Token usage unavailable from this provider."

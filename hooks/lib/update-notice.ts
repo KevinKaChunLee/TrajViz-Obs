@@ -1,5 +1,5 @@
 import type { EngineInterface } from 'claude-code'
-import { formatUpdateNotice, newerRelease, parseUpdateNoticeState, updateNoticeDue, updateNoticesEnabled } from '../../shared/update-notice'
+import { canCheckForUpdates, formatUpdateNotice, newerRelease, parseUpdateNoticeState, reminderDue, updateNoticeDue, updateNoticesEnabled } from '../../shared/update-notice'
 import { updateNoticeInstallation, updateNoticeVersion } from '../commands/update'
 import { sha256 } from './identity'
 
@@ -40,9 +40,9 @@ async function check($: EngineInterface): Promise<void> {
       const version = await updateNoticeVersion($, found)
       if (!active || version === undefined) return
       const notice = newerRelease(found.installation.version, version)
-      if (!notice || previous?.shown === notice.id || !(await allowed($)) || !active) return
-      await $.store.set(key, { checkedAt: now, shown: notice.id })
-      if (active) $.ui.log(formatUpdateNotice(notice))
+      if (!notice || !reminderDue(previous, notice.id, now) || !(await allowed($)) || !active) return
+      $.ui.log(formatUpdateNotice(notice))
+      await $.store.set(key, { checkedAt: now, shown: notice.id, shownAt: now })
     }
     await Promise.race([work(), deadline])
   } catch { /* Release notices never interrupt an Obs command or expose host diagnostics. */ }
@@ -63,7 +63,7 @@ export type UpdateNoticeTrigger = { checkedAt?: number; pending?: boolean }
 
 /** Person-invoked Obs use only, including the next day's use in a long-lived session. */
 export async function scheduleUpdateNotice($: EngineInterface, tracker: UpdateNoticeTrigger, context: { interactive: boolean; personRequested: boolean; sub: string }): Promise<void> {
-  if (tracker.pending || !context.interactive || !context.personRequested || context.sub === 'update') return
+  if (tracker.pending || !context.interactive || !context.personRequested || !canCheckForUpdates(context.sub)) return
   tracker.pending = true
   try {
     const now = await $.clock.now()

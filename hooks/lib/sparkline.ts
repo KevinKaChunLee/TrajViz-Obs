@@ -37,14 +37,17 @@ export function maxOf(values: (number | null)[]): number {
 /**
  * One glyph per fitted value, scaled from 0 (`▁`) to the maximum (`█`) as
  * the rasters are, `—` for null. No padding: the string is as long as the
- * fitted series.
+ * fitted series. A known capacity instead uses eighths of that fixed scale.
  */
-export function sparkline(values: (number | null)[], width: number): string {
+export function sparkline(values: (number | null)[], width: number, capacity?: number): string {
   const fitted = fit(values, width)
   const max = maxOf(fitted)
   let out = ''
   for (const v of fitted) {
     if (v === null || !Number.isFinite(v)) out += NULL_GLYPH
+    else if (capacity !== undefined && capacity > 0 && Number.isFinite(capacity)) {
+      out += LEVELS[Math.max(0, Math.min(7, Math.round(v / capacity * 8) - 1))]
+    }
     else out += LEVELS[max > 0 ? Math.round((Math.max(0, v) / max) * 7) : 0]
   }
   return out

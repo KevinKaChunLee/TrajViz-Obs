@@ -5,15 +5,17 @@
 // function declaration (validate follows `$` into one); state is reached
 // only through the functions in state.ts.
 import type { EngineInterface, PluginOptions } from 'claude-code'
+import { costText } from '../../shared/statusline'
 import type { EmptySnapshot, Snapshot } from '../../types'
+import { setupPhase } from '../../opencode/src/setup-progress'
 import { BridgeError, runBridge } from './bridge'
 import { valueArgv } from './args'
 import { clip, displayText, fmtInt, fmtTime } from './format'
 import { artifactsDir } from './paths'
 import { lockPublication, publicationGeneration } from './publication'
 import { SETUP_TIMEOUT_MS, ensureEnv, ensureExtra, readEnvState, runtimeReady, type Extra } from './python'
-import { RESOLVE_TIMEOUT_MS, resolveTranscript, selectSession, type Transcript } from './session'
-import { claimRefresh, readFlags, readSnapshotIds, releaseRefresh, writeLatest, writeSnapshotIds, writeSnapshotMember } from './state'
+import { RESOLVE_TIMEOUT_MS, resolveTranscript, type Transcript } from './session'
+import { claimRefresh, readFlags, readSnapshotIds, releaseRefresh, setRefreshPhase, writeLatest, writeSnapshotIds, writeSnapshotMember } from './state'
 import { restoreStatusLine } from './watch'
 
 /** How many snapshots are kept. */
@@ -72,10 +74,10 @@ export function parseSnapshotId(text: string): string | null {
 
 /**
  * Keeps `snap` under a fresh id: writes the family member, appends the id,
- * prunes to the last five (older members cleared to `null`) and sets
- * `latest`. Answers the id.
+ * prunes to the last five (older members cleared to `null`) and only publishes
+ * live snapshots to the pane, status line and tool. Answers the id.
  */
-export async function storeSnapshot($: EngineInterface, snap: Snapshot | EmptySnapshot, generation?: number): Promise<string> {
+export async function storeSnapshot($: EngineInterface, snap: Snapshot | EmptySnapshot, generation?: number, live = true): Promise<string> {
   const release = await lockPublication()
   try {
     if (generation !== undefined && generation !== publicationGeneration()) throw new BridgeError('session_changed', 'The selected session changed during analysis; run /obs again.')
@@ -85,7 +87,7 @@ export async function storeSnapshot($: EngineInterface, snap: Snapshot | EmptySn
     const all = [...ids, id]
     await writeSnapshotIds($, all.slice(-KEEP))
     for (const old of all.slice(0, -KEEP)) await writeSnapshotMember($, old, null)
-    await writeLatest($, snap)
+    if (live) await writeLatest($, snap)
     return id
   } finally { release() }
 }
@@ -122,6 +124,14 @@ export function installingText(extra: Extra): string {
   return `obs: installing TrajViz's ${extra} extra (${EXTRA_WHAT[extra]}, ${EXTRA_COST})`
 }
 
+/** Only explicit worker signals belong in the pane and status line. */
+export async function setupProgress($: EngineInterface, claim: number, line: string): Promise<void> {
+  const phase = setupPhase(line)
+  if (!phase) return
+  $.ui.status(`obs setup: ${phase}`)
+  await setRefreshPhase($, claim, phase)
+}
+
 /**
  * The environment, built on the first run, and `extra` (`charts` for the
  * chart views, `app` for the dashboards) installed when it is not yet. The first
@@ -132,14 +142,15 @@ export function installingText(extra: Extra): string {
  * The caller holds `refresh.busy` meanwhile (`ensureEnv` is not serialised,
  * and a venv must not be rebuilt under a running bridge).
  */
-async function setUp($: EngineInterface, options: PluginOptions, extra?: Extra): Promise<void> {
+async function setUp($: EngineInterface, options: PluginOptions, claim: number, extra?: Extra): Promise<void> {
   const generation = publicationGeneration()
   const work = await pending($, options, extra)
   if (work === null) return
   if (work === 'build') $.ui.toast(FIRST_RUN_TOAST)
   else if (work === 'repair') $.ui.toast('obs: updating the managed TrajViz environment')
   else if (extra !== undefined) $.ui.log(installingText(extra))
-  const report = (line: string) => $.ui.status(`obs setup: ${clip(line, 80)}`)
+  await setRefreshPhase($, claim, 'Preparing the TrajViz environment…')
+  const report = (line: string) => setupProgress($, claim, line)
   try {
     if (extra !== undefined) await ensureExtra($, options, extra, report)
     else await ensureEnv($, options, report)
@@ -187,7 +198,7 @@ export async function ensureReady($: EngineInterface, options: PluginOptions, ex
   const claim = await claimRefresh($, BUSY_STALE_MS)
   if (claim === null) throw new BridgeError('busy', BUSY_TEXT)
   try {
-    await setUp($, options, extra)
+    await setUp($, options, claim, extra)
   } finally {
     await releaseRefresh($, claim)
   }
@@ -195,15 +206,13 @@ export async function ensureReady($: EngineInterface, options: PluginOptions, ex
 
 /**
  * What every session-bound bridge subcommand gets after its name: the
- * transcript resolved for the current session or for `spec` (`--session`,
- * recorded as the selection; the current session clears it), the engine's
- * context window when it reports one, the artifacts folder, and `--kind
+ * transcript resolved for the current session or for `spec` (`--session`),
+ * the engine's context window when it reports one, the artifacts folder, and `--kind
  * current|other`.
  */
-export async function sessionArgv($: EngineInterface, spec?: string, resolvingGeneration = publicationGeneration(), captureSessionId?: string): Promise<{ transcript: Transcript; argv: string[]; generation: number }> {
-  if (resolvingGeneration !== publicationGeneration()) throw new BridgeError('session_changed', 'The selected session changed during analysis; run /obs again.')
+export async function sessionArgv($: EngineInterface, spec?: string, generation = publicationGeneration(), captureSessionId?: string): Promise<{ transcript: Transcript; argv: string[]; generation: number }> {
+  if (generation !== publicationGeneration()) throw new BridgeError('session_changed', 'The selected session changed during analysis; run /obs again.')
   const transcript = await resolveTranscript($, spec, captureSessionId)
-  const generation = await selectSession($, spec ? { path: transcript.path, id: transcript.sessionId, label: captureSessionId ?? transcript.sessionId, ...(captureSessionId === undefined ? {} : { captureSessionId }) } : null, resolvingGeneration)
   const argv = ['--transcript', transcript.path]
   // The current engine cannot report another session's context window.
   const window = spec ? null : await contextWindow($)
@@ -226,22 +235,33 @@ export async function takeSnapshot($: EngineInterface, options: PluginOptions, s
   const claim = await claimRefresh($, BUSY_STALE_MS)
   if (claim === null) throw new BridgeError('busy', BUSY_TEXT)
   try {
-    return (await computeSnapshot($, options, spec, undefined, captureSessionId)).snap
+    return (await computeSnapshot($, options, claim, spec, undefined, captureSessionId)).snap
   } finally {
     await releaseRefresh($, claim)
   }
 }
 
 /** Computes once; callers hold the refresh claim until they finish publishing. */
-async function computeSnapshot($: EngineInterface, options: PluginOptions, spec?: string, resolvingGeneration = publicationGeneration(), captureSessionId?: string): Promise<{ snap: Snapshot | EmptySnapshot; generation: number }> {
-  await setUp($, options)
-  const { argv, generation } = await sessionArgv($, spec, resolvingGeneration, captureSessionId)
+async function computeSnapshot($: EngineInterface, options: PluginOptions, claim: number, spec?: string, resolvingGeneration = publicationGeneration(), captureSessionId?: string): Promise<{ snap: Snapshot | EmptySnapshot; transcript: Transcript }> {
+  await setUp($, options, claim)
+  await setRefreshPhase($, claim, 'Reading the session…')
+  const { argv, transcript } = await sessionArgv($, spec, resolvingGeneration, captureSessionId)
+  await setRefreshPhase($, claim, 'Analyzing steps…')
   const snap = await runBridge<Snapshot | EmptySnapshot>($, ['snapshot', ...argv], { timeoutMs: SNAPSHOT_TIMEOUT_MS })
   if (!spec && !isEmpty(snap)) {
-    try { snap.engine_usage = await $.session.usage() } catch { /* The host may not expose usage. */ }
+    // The live Claude ledger is available only after the bridge renders the overview.
+    try {
+      const usage = await $.session.usage()
+      const cost = usage.cost ? { usd: usage.cost.usd, source: 'estimate' as const } : snap.engine_usage?.cost
+      snap.engine_usage = { ...usage, cost }
+      if (cost) {
+        // Older cached overviews may not have a cost slot. Only update the metrics line.
+        snap.text = snap.text.replace(/^\d[\d,]* assistant steps? · .+$/m,
+          line => line.replace(/ · Cost [^·]+$/, '') + ' · Cost ' + costText(cost))
+      }
+    } catch { /* The host may not expose usage. */ }
   }
-  if (generation !== publicationGeneration()) throw new BridgeError('session_changed', 'The selected session changed during analysis; run /obs again.')
-  return { snap, generation }
+  return { snap, transcript }
 }
 
 /**
@@ -250,12 +270,12 @@ async function computeSnapshot($: EngineInterface, options: PluginOptions, spec?
  * never overwrite the new session's live data. Empty results replace the
  * previous snapshot too, while historical cards keep their own members.
  */
-export async function captureSnapshot($: EngineInterface, options: PluginOptions, spec?: string, resolvingGeneration = publicationGeneration(), captureSessionId?: string): Promise<{ snap: Snapshot | EmptySnapshot; id: string; generation: number }> {
+export async function captureSnapshot($: EngineInterface, options: PluginOptions, spec?: string, resolvingGeneration = publicationGeneration(), captureSessionId?: string): Promise<{ snap: Snapshot | EmptySnapshot; id: string; generation: number; transcript: Transcript }> {
   const claim = await claimRefresh($, BUSY_STALE_MS)
   if (claim === null) throw new BridgeError('busy', BUSY_TEXT)
   try {
-    const { snap, generation } = await computeSnapshot($, options, spec, resolvingGeneration, captureSessionId)
-    const id = await storeSnapshot($, snap, generation)
-    return { snap, id, generation }
+    const { snap, transcript } = await computeSnapshot($, options, claim, spec, resolvingGeneration, captureSessionId)
+    const id = await storeSnapshot($, snap, resolvingGeneration, spec === undefined)
+    return { snap, id, generation: resolvingGeneration, transcript }
   } finally { await releaseRefresh($, claim) }
 }

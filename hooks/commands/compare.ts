@@ -1,5 +1,5 @@
 import type { CommandRunResult, EngineInterface } from 'claude-code'
-import { passArgs } from '../lib/args'
+import { passArgs, valueArgv } from '../lib/args'
 import { runBridge } from '../lib/bridge'
 import { artifactsDir } from '../lib/paths'
 import { resolveTranscript } from '../lib/session'
@@ -12,7 +12,7 @@ import { EMPTY_TEXT, errorRow, observedError, captureSessionSpec, sessionSpec } 
 const COMPARE_TIMEOUT_MS = 600_000
 
 export const COMPARE_USAGE = 'Usage: /obs compare <session|path> [--anchor-patch P] [--fuzzy-commands] [--reverse]'
-export const SCORECARD_USAGE = 'Usage: /obs scorecard <session|path> [<session|path>...] [--fuzzy-commands] [--labels a,b] [--no-self]'
+export const SCORECARD_USAGE = 'Usage: /obs scorecard <session|path> [<session|path>...] [--fuzzy-commands] [--labels a,b] [--no-self | --reverse]'
 export const CONVERGE_CLI_USAGE = 'Usage: /obs converge-cli [--] <agent-trajviz-converge arguments>  (e.g. --batch MANIFEST --output summary; --help lists them)'
 export const LABELS_USAGE = 'Usage: /obs labels <sidecar> [<other sidecar>]  (a labels.json /obs label wrote)'
 
@@ -63,22 +63,23 @@ async function compareRuns($: EngineInterface, ctx: CommandContext, spec: string
 }
 
 /**
- * `scorecard <b> [<c>…] [--fuzzy-commands] [--labels a,b] [--no-self]`: every
- * other run resolved, then the bridge's `scorecard … --others <paths>` (the
- * current session leads as the baseline unless `--no-self`); its table and
- * the views file.
+ * The first named run is the baseline unless reversed. With --no-self
+ * the bridge only needs an artifact destination and the named files.
  */
 async function scorecard($: EngineInterface, ctx: CommandContext, spec: string | undefined): Promise<string> {
   const { positional, flags } = ctx.parsed
   const labels = flags['labels']
   if (positional.length === 0 || labels === true) return markOutcome(ctx.telemetry, 'rejected', SCORECARD_USAGE)
   await ensureReady($, ctx.options)
-  const { argv } = await sessionArgv($, spec, undefined, captureSessionSpec(ctx))
   const resolved = await otherPaths($, positional)
   if ('row' in resolved) return markOutcome(ctx.telemetry, 'error', resolved.row)
+  const argv = flags['no-self'] && !spec
+    ? ['--transcript', resolved.paths[0]!, '--artifacts', await artifactsDir($, await $.session.id())]
+    : (await sessionArgv($, spec, undefined, captureSessionSpec(ctx))).argv
   const call = ['scorecard', ...argv, '--others', ...resolved.paths]
   if (flags['fuzzy-commands'] !== undefined) call.push('--fuzzy-commands')
-  if (labels !== undefined) call.push('--labels', labels)
+  if (labels !== undefined) call.push(...valueArgv('labels', labels))
+  if (flags['reverse'] !== undefined) call.push('--reverse')
   if (flags['no-self'] !== undefined) call.push('--no-self')
   const doc = await runBridge<ViewsDoc>($, call, { timeoutMs: COMPARE_TIMEOUT_MS })
   if ('empty' in doc) return markOutcome(ctx.telemetry, 'empty', EMPTY_TEXT)

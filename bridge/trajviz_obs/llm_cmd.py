@@ -25,6 +25,7 @@ import json
 import math
 import os
 import re
+import sys
 import tempfile
 import time
 import types
@@ -45,6 +46,7 @@ from .compat import (
     labeler_step_cap,
     llm_env_value,
     load_plugins,
+    model_usage,
     project_analysis,
     project_brief,
     protect_run_outputs,
@@ -361,10 +363,27 @@ def _capture(run: Trajectory, feature: str, *, transcript_path: str, question: s
     return calls
 
 
+def _thread(history: list[dict], path: Path | None, fresh: bool, *, failed: bool = False) -> dict:
+    """Keep presentation metadata out of the model's conversation."""
+    mode = "once" if path is None else "new" if fresh else "continue"
+    prior = sum(item["role"] == "assistant" for item in history)
+    turn = prior + 1 if mode == "continue" else 1
+    if mode == "once":
+        text = "Analysis · One-off · Thread unchanged"
+    elif failed:
+        text = "Analysis · No turn saved · Thread unchanged"
+    elif fresh:
+        text = "Analysis · Turn 1 · New thread"
+    else:
+        text = f"Analysis · Turn {turn} · /obs analyze --new to start over"
+    return {"thread": {"turn": turn, "prior_turns": prior, "mode": mode}, "thread_text": text}
+
+
 def _result(feature: str, out: Any, *, history_path: Path | None, limit: int, out_path: Path,
-            label_errors: list[str] | None = None, expected_history: list[dict] | None = None) -> dict:
+            label_errors: list[str] | None = None, expected_history: list[dict] | None = None,
+            fresh: bool = False, failed: bool = False) -> dict:
     if feature == "analyze":
-        if history_path is not None:
+        if history_path is not None and not failed:
             with _history_commit(history_path):
                 if expected_history is not None:
                     try:
@@ -375,7 +394,8 @@ def _result(feature: str, out: Any, *, history_path: Path | None, limit: int, ou
                         raise BridgeError("stale_prompts", "The analysis history changed while this request ran; "
                                           "retry against the latest exchange.", path=str(history_path))
                 _write_json(history_path, {"history": out})
-        return {"reply": out[-1]["content"], "history_path": None if history_path is None else str(history_path)}
+        return {"reply": out[-1]["content"], "history_path": None if history_path is None or failed else str(history_path),
+                **_thread(expected_history or [], history_path, fresh, failed=failed)}
     if feature == "fixes":
         issues, errors = out
         judged = issues[:limit]
@@ -390,7 +410,7 @@ def _result(feature: str, out: Any, *, history_path: Path | None, limit: int, ou
 def plan_prompts(run: Trajectory, feature: Feature, *, transcript_path: str, question: str | None,
                  history_path: Path | None, limit: int, language: str | None, max_steps: int,
                  assistant_only: bool, label_options: dict | None = None,
-                 out_path: Path | None = None, _history: list[dict] | None = None) -> dict:
+                 out_path: Path | None = None, _history: list[dict] | None = None, fresh: bool = False) -> dict:
     """The prompts *feature* would send: ``{"feature", "hash", "plan": {"calls", "approx_input_tokens"},
     "prompts": [{"index", "system", "prompt", "max_tokens", "timeout_s"}]}``.
 
@@ -404,8 +424,9 @@ def plan_prompts(run: Trajectory, feature: Feature, *, transcript_path: str, que
         _prepare_label_output(out_path, sources=[Path(transcript_path), Path(label_options["taxonomy_path"])])
         protect_run_outputs(run, [out_path])
     question = _question(question, language) if feature == "analyze" else None
+    history = (_read_history(history_path) if _history is None else _history) if feature == "analyze" else []
     calls = _capture(run, feature, transcript_path=transcript_path, question=question or "",
-                     history=(_read_history(history_path) if _history is None else _history) if feature == "analyze" else [],
+                     history=[] if fresh else history,
                      limit=limit, language=language, label_options=label_options)
     if feature == "label":
         calls = calls[:max_steps]
@@ -417,10 +438,15 @@ def plan_prompts(run: Trajectory, feature: Feature, *, transcript_path: str, que
     chars = sum(len(system) + len(prompt) for system, prompt in calls)
     settings_hash = ({**label_options, "assistant_only": assistant_only, "max_steps": max_steps}
                      if label_options is not None else None)
+    if feature == "analyze":
+        # TrajViz sends only the last few messages. Also guard against changes to
+        # the rest of the saved thread, including the one a reset would displace.
+        settings_hash = {"once": True} if history_path is None else {"fresh": fresh, "previous": history}
     if label_options is not None:
         for prompt in prompts:
             prompt["delay_s"] = label_options["delay"]
     return {"feature": feature, "hash": _hash(run, feature, question, limit, prompts, settings_hash),
+            **(_thread(history, history_path, fresh) if feature == "analyze" else {}),
             "plan": {"calls": len(prompts), "approx_input_tokens": -(-chars // 4)}, "prompts": prompts}
 
 
@@ -431,9 +457,10 @@ def _replies_by_index(replies: dict) -> dict[int, dict]:
     out: dict[int, dict] = {}
     for item in items:
         ok = (isinstance(item, dict) and type(item.get("index")) is int and item["index"] >= 0
-              and (isinstance(item.get("text"), str) or isinstance(item.get("error"), str)))
+              and ((isinstance(item.get("text"), str) and "error" not in item)
+                   or (isinstance(item.get("error"), str) and "text" not in item)))
         if not ok:
-            raise BridgeError("bad_replies", f"Not a reply: {json.dumps(item)[:200]}")
+            raise BridgeError("bad_replies", "Each reply needs an index and exactly one text or error string.")
         if item["index"] in out:
             raise BridgeError("bad_replies", f"More than one reply for prompt {item['index']}.")
         out[item["index"]] = item
@@ -442,11 +469,12 @@ def _replies_by_index(replies: dict) -> dict[int, dict]:
 
 def apply_replies(run: Trajectory, feature: Feature, replies: dict, *, transcript_path: str, question: str | None,
                   history_path: Path | None, limit: int, language: str | None, out_path: Path, max_steps: int,
-                  assistant_only: bool, model: str | None = None, label_options: dict | None = None) -> dict:
+                  assistant_only: bool, model: str | None = None, label_options: dict | None = None,
+                  fresh: bool = False) -> dict:
     """TrajViz's result of *feature* with the model's *replies* to :func:`plan_prompts`'s prompts.
 
-    ``analyze`` → ``{"reply", "history_path"}`` (plus ``error`` when the reply failed), the exchange appended
-    to *history_path*; ``fixes`` → ``{"issues", "errors", "text"}``; ``label`` → ``{"path", "summary", "text",
+    ``analyze`` returns the reply and thread metadata. Only successful, saved exchanges advance the thread.
+    ``fixes`` → ``{"issues", "errors", "text"}``; ``label`` → ``{"path", "summary", "text",
     "errors"}`` with the sidecar at *out_path* (*model* names the labelling model in it). A reply
     ``{"index", "error"}`` (or none for a planned prompt) is a failed call: TrajViz's error for ``analyze`` and
     ``fixes``; for ``label`` an ``unknown`` label and ``"prompt <i>: <error>"`` in ``errors``. A step past
@@ -463,7 +491,7 @@ def apply_replies(run: Trajectory, feature: Feature, replies: dict, *, transcrip
     plan = plan_prompts(run, feature, transcript_path=transcript_path, question=question,
                         history_path=history_path, limit=limit, language=language, max_steps=max_steps,
                         assistant_only=assistant_only, label_options=label_options,
-                        out_path=out_path, _history=history)
+                        out_path=out_path, _history=history, fresh=fresh)
     if not isinstance(replies, dict) or replies.get("hash") != plan["hash"]:
         raise BridgeError("stale_prompts", "These replies were made for other prompts (the session changed since "
                                            "they were planned); plan the prompts again.")
@@ -475,7 +503,9 @@ def apply_replies(run: Trajectory, feature: Feature, replies: dict, *, transcrip
             return PLACEHOLDERS["label"]  # past the cap: never planned, so no reply is expected
         reply = by_index.get(i)
         if reply is not None and isinstance(reply.get("text"), str):
-            return reply["text"]
+            if feature != "analyze" or reply["text"].strip():
+                return reply["text"]
+            reply = {"error": "Empty analysis reply"}
         if feature == "label":
             label_errors.append(f"prompt {i}: {reply['error'] if reply is not None else 'no reply'}")
             return PLACEHOLDERS["label"]
@@ -483,10 +513,12 @@ def apply_replies(run: Trajectory, feature: Feature, replies: dict, *, transcrip
         raise ReplyError(failed[-1])
 
     out = _run(run, feature, chat=chat, config=None, transcript_path=transcript_path, question=question or "",
-               history=history, limit=limit, language=language, out_path=out_path, assistant_only=assistant_only, model=model or SESSION_MODEL,
+               history=[] if fresh else history, limit=limit, language=language, out_path=out_path,
+               assistant_only=assistant_only, model=model or SESSION_MODEL,
                label_options=label_options)
     result = _result(feature, out, history_path=history_path, limit=limit, out_path=out_path,
-                     label_errors=label_errors, expected_history=history if feature == "analyze" else None)
+                     label_errors=label_errors, expected_history=history if feature == "analyze" else None,
+                     fresh=fresh, failed=bool(failed))
     if feature == "analyze" and failed:
         result["error"] = failed[0]
     return result
@@ -536,16 +568,33 @@ def _label_client(config: Any, model: str | None) -> tuple[str, dict]:
     return model, client
 
 
+def _env_plan(run: Trajectory, feature: Feature, config: Any, model: str | None, **options) -> dict:
+    """Bind the reviewed prompts to the actual provider and model, without recording connection settings."""
+    from agent_trajviz._redact import redact
+
+    if feature == "label":
+        name, client = _label_client(config, model)
+        endpoint = [client["provider"], client["base_url"], str(options["out_path"].absolute())]
+    else:
+        if not config.ready:
+            raise _not_configured(list(config.missing))
+        name = config.model
+        endpoint = [config.provider, config.base_url, config.temperature]
+    plan = plan_prompts(run, feature, **options)
+    fingerprint = json.dumps([plan["hash"], name, endpoint], ensure_ascii=True)
+    plan["hash"] = hashlib.sha256(fingerprint.encode()).hexdigest()
+    display, _ = redact(name)
+    plan["env_model"] = _clip("".join(c for c in display if c.isprintable()), 120) or "Environment model"
+    return plan
+
+
 def direct(run: Trajectory, feature: Feature, *, transcript_path: str, question: str | None,
            history_path: Path | None, limit: int, language: str | None, out_path: Path, max_steps: int,
-           assistant_only: bool, model: str | None = None, label_options: dict | None = None) -> dict:
-    """:func:`apply_replies`'s result, the model called through TrajViz's own client (``ANALYZE_*``/``LABEL_*``).
-
-    Missing settings raise ``BridgeError("llm_not_configured", missing=[names])``. ``label`` sends the first
-    *max_steps* steps to the endpoint and labels the rest ``unknown`` without a call, as session mode does; a
-    step whose call failed (after the labeler's retry) is ``"prompt <i>: <error class>"`` in ``errors``.
-    """
+           assistant_only: bool, model: str | None = None, label_options: dict | None = None,
+           fresh: bool = False, plan_hash: str | None = None) -> dict:
+    """Use TrajViz's own HTTP client, validating reviewed calls before contacting a provider."""
     from agent_trajviz import llm
+    from agent_trajviz.insight import assistant
 
     _feature(feature)
     config = llm.config_from_env(load_dotenv=True)
@@ -555,22 +604,57 @@ def direct(run: Trajectory, feature: Feature, *, transcript_path: str, question:
     protect_run_outputs(run, [out_path] if feature == "label" else
                         [history_path, _history_lock_path(history_path)]
                         if feature == "analyze" and history_path is not None else [])
-    label_model, client = _label_client(config, model) if feature == "label" else (SESSION_MODEL, None)
+    name, client = _label_client(config, model) if feature == "label" else (config.model, None)
     if feature != "label" and not config.ready:
         raise _not_configured(list(config.missing))
     question = _question(question, language) if feature == "analyze" else None
     history = _read_history(history_path) if feature == "analyze" else []
-    options = {"chat": None, "config": config, "transcript_path": transcript_path, "question": question or "",
-               "history": history, "limit": limit, "language": language, "out_path": out_path,
-               "assistant_only": assistant_only, "model": label_model, "label_client": client, "label_options": label_options}
-    if feature != "label":
-        return _result(feature, _run(run, feature, **options), history_path=history_path, limit=limit,
-                       out_path=out_path, expected_history=history if feature == "analyze" else None)
-    with _label_pacing(label_options["delay"]), labeler_step_cap(max_steps, PLACEHOLDERS["label"]) as label_errors:
-        options["label_options"] = {**label_options, "delay": 0.0}
-        out = _run(run, feature, **options)
-    return _result(feature, out, history_path=history_path, limit=limit, out_path=out_path,
-                   label_errors=label_errors)
+    total = 0
+    if plan_hash is not None:
+        plan = _env_plan(run, feature, config, model, transcript_path=transcript_path, question=question,
+                         history_path=history_path, limit=limit, language=language, max_steps=max_steps,
+                         assistant_only=assistant_only, label_options=label_options, out_path=out_path,
+                         _history=history, fresh=fresh)
+        if plan_hash != plan["hash"]:
+            raise BridgeError("stale_prompts", "The model or analysis plan changed. Review the new plan and retry.")
+        total = plan["plan"]["calls"]
+
+    def progress(index: int) -> None:
+        if 1 <= index <= total:
+            print(f"obs-model: {feature} {index}/{total}", file=sys.stderr, flush=True)
+
+    calls = 0
+    completed = False
+
+    def chat(system, messages):
+        nonlocal calls, completed
+        calls += 1
+        progress(calls)
+        reply = assistant.complete_chat(config, system, messages)
+        completed = bool(reply and reply.strip())
+        return reply
+
+    options = {"config": config, "transcript_path": transcript_path, "question": question or "",
+               "history": [] if fresh else history, "limit": limit, "language": language, "out_path": out_path,
+               "assistant_only": assistant_only, "model": name, "label_client": client}
+    errors = None
+    with model_usage(name, client["base_url"] if client else config.base_url) as usage:
+        if feature == "label":
+            with (_label_pacing(label_options["delay"]),
+                  labeler_step_cap(max_steps, PLACEHOLDERS["label"], progress=progress) as errors):
+                out = _run(run, feature, chat=None, **options, label_options={**label_options, "delay": 0.0})
+        else:
+            out = _run(run, feature, chat=chat, **options)
+    # TrajViz renders provider errors as assistant text. Keep the error visible
+    # without saving it as a new turn or erasing a previous, valid thread.
+    failed = feature == "analyze" and not completed
+    if failed and fresh:
+        raise BridgeError("analysis_failed", "The model did not complete the analysis. The saved thread is unchanged.")
+    result = _result(feature, out, history_path=history_path, limit=limit, out_path=out_path,
+                     label_errors=errors, expected_history=history, fresh=fresh, failed=failed)
+    if failed:
+        result["error"] = "Analysis failed. The saved thread is unchanged."
+    return {**result, **usage}
 
 
 # -- subcommands -----------------------------------------------------------------
@@ -584,12 +668,17 @@ def _fixes_limit(text: str) -> int:
 
 def _common(p: argparse.ArgumentParser, *, feature: bool) -> None:
     _session_args(p)
+    if not feature:
+        p.add_argument("--plan-hash", help="Require the reviewed environment model plan before calling it.")
     if feature:
         p.add_argument("--feature", required=True, choices=FEATURES, help="The LLM feature.")
     p.add_argument("--language", default=None, help="Reply language (default: ANALYZE_LANGUAGE, else English).")
 
 
 def _question_arg(p: argparse.ArgumentParser) -> None:
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--once", action="store_true", help="Ask without using or saving an analysis thread.")
+    mode.add_argument("--new", "--reset", action="store_true", help="Start a fresh analysis thread with this question.")
     p.add_argument("--question", default=None, help="analyze: the question (default: TrajViz's first pass).")
 
 
@@ -598,7 +687,7 @@ def _limit_arg(p: argparse.ArgumentParser) -> None:
                    help=f"fixes: issues judged, at most {FIXES_CAP} (default: {FIXES_CAP}).")
 
 
-def _label_args(p: argparse.ArgumentParser, *, output: bool) -> None:
+def _label_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--max-steps", type=_positive_int, default=DEFAULT_MAX_STEPS,
                    help=f"label: steps labelled (default: {DEFAULT_MAX_STEPS}).")
     p.add_argument("--assistant-only", action="store_true", help="label: keep only assistant steps in the sidecar.")
@@ -610,8 +699,7 @@ def _label_args(p: argparse.ArgumentParser, *, output: bool) -> None:
     p.add_argument("--user-phase", default="user", help="Deterministic user-step phase.")
     p.add_argument("--user-action", default="user_prompt", help="Deterministic user-step action.")
     p.add_argument("-o", "--out", type=Path, default=None, help="label: the sidecar (default: <artifacts>/labels.json).")
-    if output:
-        p.add_argument("--model", default=None, help="label: the model named in the sidecar.")
+    p.add_argument("--model", default=None, help="label: the model named in the sidecar.")
 
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
@@ -619,14 +707,15 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     _common(p, feature=True)
     _question_arg(p)
     _limit_arg(p)
-    _label_args(p, output=False)
+    _label_args(p)
+    p.add_argument("--env-plan", action="store_true", help="Plan with the configured environment provider.")
 
     p = sub.add_parser("llm-apply", help="TrajViz's result of an LLM feature from the replies to its prompts.")
     _common(p, feature=True)
     p.add_argument("--replies", required=True, type=Path, help='{"hash", "replies": [{"index", "text"|"error"}]}.')
     _question_arg(p)
     _limit_arg(p)
-    _label_args(p, output=True)
+    _label_args(p)
 
     p = sub.add_parser("ask", help="TrajViz's trajectory analysis through its own client (ANALYZE_*).")
     _common(p, feature=False)
@@ -638,13 +727,16 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
 
     p = sub.add_parser("label", help="Step labeling through TrajViz's own client (LABEL_*).")
     _common(p, feature=False)
-    _label_args(p, output=True)
+    _label_args(p)
 
 
 def _options(args: argparse.Namespace, feature: str) -> dict[str, Any]:
     artifacts = _artifacts(args)
-    return {"transcript_path": args.transcript, "question": getattr(args, "question", None),
-            "history_path": artifacts / "analyze.json" if feature == "analyze" else None,
+    once = getattr(args, "once", False)
+    if (getattr(args, "new", False) or once) and feature != "analyze":
+        raise BridgeError("bad_option", "--new and --once are only for analysis.")
+    return {"fresh": getattr(args, "new", False), "transcript_path": args.transcript, "question": getattr(args, "question", None),
+            "history_path": artifacts / "analyze.json" if feature == "analyze" and not once else None,
             "limit": getattr(args, "limit", FIXES_CAP), "language": args.language,
             "max_steps": getattr(args, "max_steps", DEFAULT_MAX_STEPS),
             "assistant_only": getattr(args, "assistant_only", False),
@@ -656,6 +748,22 @@ def _options(args: argparse.Namespace, feature: str) -> dict[str, Any]:
 
 def _out(args: argparse.Namespace) -> Path:
     return args.out or _artifacts(args) / "labels.json"
+
+
+def _label_next_steps(args: argparse.Namespace, result: dict) -> None:
+    """The dashboard only discovers the default sidecar for the selected session."""
+    path = Path(result["path"]).absolute()
+    result["path"] = str(path)
+    if path == (_artifacts(args) / "labels.json").absolute():
+        result["text"] += "\n\nPreloaded for /obs dashboard in this session."
+    else:
+        result["text"] += "\n\nCustom output · /obs dashboard uses the default labels file."
+    # Match the slash tokenizer on Windows as well as Unix. Never print a multiline command.
+    if str(path).isprintable():
+        result["labels_command"] = f"/obs labels {json.dumps(str(path), ensure_ascii=False)}"
+        result["text"] += f"\nPhase summary · {result['labels_command']}"
+    else:
+        result["text"] += "\nPhase summary · /obs labels <path>"
 
 
 def _read_replies(path: Path) -> dict:
@@ -737,13 +845,22 @@ def _llm_prompt(args: argparse.Namespace) -> dict:
         run = _load(args)
     except EmptySession as exc:
         return {"empty": True, "reason": exc.reason}
+    if args.model is not None and not (args.env_plan and args.feature == "label"):
+        raise BridgeError("bad_option", "Only environment label plans take a model override.")
+    config = None
+    if args.env_plan:
+        from agent_trajviz import llm
+
+        config = llm.config_from_env(load_dotenv=True)
     options = _options(args, args.feature)
     path = _artifacts(args) / f"prompts-{args.feature}.json"
     if args.feature == "label":
-        options["label_options"] = _label_settings(options["label_options"])
+        options["label_options"] = _label_settings(options["label_options"], env=args.env_plan)
         _prepare_label_output(path, sources=[Path(args.transcript), Path(options["label_options"]["taxonomy_path"])])
         protect_run_outputs(run, [path])
-    plan = plan_prompts(run, args.feature, **options, out_path=_out(args) if args.feature == "label" else None)
+    options["out_path"] = _out(args) if args.feature == "label" else None
+    plan = (_env_plan(run, args.feature, config, args.model, **options) if args.env_plan else
+            plan_prompts(run, args.feature, **options))
     if args.kind == "current":
         plan["source"] = _freeze_current(args, run, plan)
     protect_run_outputs(run, [path])
@@ -775,6 +892,8 @@ def _llm_apply(args: argparse.Namespace) -> dict:
             return {"empty": True, "reason": exc.reason}
     result = apply_replies(run, args.feature, replies, **_options(args, args.feature), out_path=_out(args),
                            model=args.model)
+    if args.feature == "label":
+        _label_next_steps(args, result)
     if source is not None:
         result["source"] = source
     return result
@@ -782,11 +901,19 @@ def _llm_apply(args: argparse.Namespace) -> dict:
 
 def _direct(args: argparse.Namespace, feature: str) -> dict:
     try:
-        run = _load(args)
+        if args.plan_hash is not None and args.kind == "current":
+            args.feature = feature
+            run, _ = _frozen_current(args, {"hash": args.plan_hash})
+        else:
+            run = _load(args)
     except EmptySession as exc:
         return {"empty": True, "reason": exc.reason}
     out_path = _out(args) if feature == "label" else _artifacts(args) / "labels.json"
-    return direct(run, feature, **_options(args, feature), out_path=out_path, model=getattr(args, "model", None))
+    result = direct(run, feature, **_options(args, feature), out_path=out_path, model=getattr(args, "model", None),
+                    plan_hash=args.plan_hash)
+    if feature == "label":
+        _label_next_steps(args, result)
+    return result
 
 
 @register("ask")

@@ -32,6 +32,30 @@ function data<T>(response: HostResponse<T>, label: string): T {
   return response.data
 }
 
+/** Legacy hosts may return sessions from other directories even with a directory query. */
+export async function listSessions(client: HostClient, directory: string, limit: number, signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (!client.session.list) throw new Error('This DevEco host does not expose native session listing.')
+  const response = await client.session.list({ query: { directory, limit }, signal, throwOnError: true })
+  signal.throwIfAborted()
+  const rows = data(response, 'session list')
+  if (!Array.isArray(rows)) throw new Error('DevEco returned no session list.')
+  const expected = await canonicalDirectory(directory)
+  const directories = new Map([[directory, true]])
+  const sessions = new Map<string, Record<string, unknown>>()
+  for (const row of rows) {
+    if (!object(row) || !validID(row.id) || !validDirectory(row.directory) || sessions.has(row.id)) continue
+    if (!directories.has(row.directory)) {
+      directories.set(row.directory, await canonicalDirectory(row.directory) === expected)
+      signal.throwIfAborted()
+    }
+    if (directories.get(row.directory)) sessions.set(row.id, row)
+    if (sessions.size === limit) break
+  }
+  signal.throwIfAborted()
+  return [...sessions.values()]
+}
+
 function messages(value: unknown, sessionID: string): NativeMessage[] {
   if (!Array.isArray(value) || value.length > MAX_MESSAGES) throw new Error('Invalid or oversized DevEco message history.')
   for (const row of value) {

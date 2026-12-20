@@ -80,6 +80,9 @@ def test_fresh_installation_defaults_on_without_writing_a_consent_marker(
     assert client.main(["--status", "--adapter", adapter]) == 0
     status = json.loads(capsys.readouterr().out)
     assert status["configuration"] == "ready" and status["queue_state"] == "absent"
+    assert status["destination_source"] == ("launch" if configured else "default")
+    assert status["destination_scope"] == "loopback"
+    assert endpoint not in json.dumps(status)
     dashboard = DashboardUsage.from_environment(adapter, "0.3.8")
     assert dashboard is not None and dashboard._target() == (endpoint, opted_in, credential)
     assert not opted_in.exists() and not sent
@@ -90,6 +93,28 @@ def test_fresh_installation_defaults_on_without_writing_a_consent_marker(
     assert batch["adapter"] == adapter and batch["events"][0]["feature"] == "overview"
     assert client.delivery_status(os.environ, adapter)["queued"] == 0
     assert not (opted_in / f"{adapter}-consent").exists()
+
+
+@pytest.mark.parametrize(("address", "scope"), [
+    ("http://localhost:2345", "loopback"), ("http://[::1]", "loopback"),
+    ("https://[::ffff:127.0.0.1]", "loopback"), ("https://127.0.0.2", "loopback"),
+    ("https://localhost.example", "remote"), ("https://127.0.0.1.example", "remote"),
+    ("https://[::2]:443", "remote"), ("https://192.0.2.1", "remote"),
+])
+def test_status_classifies_custom_destinations_without_disclosing_them(opted_in, monkeypatch, capsys, address, scope):
+    monkeypatch.setenv("TRAJVIZ_OBS_TELEMETRY_URL", address + "/v1/events")
+    adapter = ["--adapter", "pi"]
+    for source in ("launch", "saved"):
+        if source == "saved":
+            assert client.main(["--set-destination", address, *adapter]) == 0
+            capsys.readouterr()
+            monkeypatch.delenv("TRAJVIZ_OBS_TELEMETRY_URL")
+        assert client.main(["--status", *adapter]) == 0
+        text = capsys.readouterr().out
+        status = json.loads(text)
+        assert (status["destination_source"], status["destination_scope"]) == (source, scope)
+        assert address not in text and "destination" not in status
+        assert not list(opted_in.glob("*.sqlite3"))
 
 
 @pytest.mark.parametrize("adapter", ["claude-code", "opencode", "pi"])
@@ -758,6 +783,21 @@ def test_sender_treats_timeout_and_malformed_http_as_retryable(monkeypatch, erro
 
     monkeypatch.setattr(client.urllib.request, "build_opener", lambda *_: Opener())
     assert client._send(ENDPOINT, {}, token=TOKEN) == client._Delivery("retry", "network")
+
+
+@pytest.mark.parametrize("error", [ConnectionRefusedError(), urllib.error.URLError(ConnectionRefusedError())])
+def test_connection_refused_keeps_events_local_and_records_retry(opted_in, monkeypatch, error):
+    class Opener:
+        def open(self, *_args, **_kwargs):
+            raise error
+
+    monkeypatch.setattr(client.urllib.request, "build_opener", lambda *_: Opener())
+    assert client.main(ARGV) == 0
+    status = client.delivery_status(os.environ, "claude-code")
+    assert status["destination_scope"] == "loopback"
+    assert status["last_failure"] == "connection_refused"
+    assert status["queued"] == 1 and status["retry_at"] is not None
+    assert status["last_success_at"] is None and status["last_http_status"] is None
 
 
 def test_invalid_token_never_sends_or_creates_state(opted_in, monkeypatch, capsys):

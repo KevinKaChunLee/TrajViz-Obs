@@ -24,7 +24,7 @@ async function fixture(count = 1, mode: 'session' | 'env' = 'session') {
   let confirm = async () => true
   const sessionModel = { provider: 'session-provider', id: 'selected-model' }
   const configuredModel = { provider: 'configured-provider', id: 'alternate-model' }
-  const context = { model: sessionModel, hasUI: true, ui: { confirm: () => confirm() },
+  const context = { model: sessionModel, hasUI: true, sessionManager: { getSessionId: () => 'pi-session' }, ui: { confirm: () => confirm() },
     modelRegistry: {
       find: (provider: string, id: string) => provider === configuredModel.provider && id === configuredModel.id ? configuredModel : undefined,
       streamSimple(model: unknown, context: Generation['context'], options: Generation['options']) {
@@ -70,12 +70,42 @@ test('native generation uses Pi registry authentication and the selected provide
   expect(JSON.stringify(f.replies)).not.toContain('private reasoning')
   expect(result.text).toContain('session-provider/selected-model')
   expect(result.text).toContain('Controlled analysis')
+  expect(result.text).toContain('Tokens · 200 input · 20 output')
+  expect(result.text).not.toContain('~200 input tokens')
   expect(await readFile(f.transcript, 'utf8')).toBe(f.original)
+})
+
+test('per-call usage counts cache and reasoning only once and distinguishes cost estimates', async () => {
+  for (const totalFromProvider of [true, false]) {
+    const f = await fixture(2)
+    f.answer(async () => ({ ...response(), usage: { input: 10, cacheRead: 500, cacheWrite: 4, cacheWrite1h: 2, output: 9,
+      reasoning: 3, totalTokens: 523, cost: { total: .025, totalFromProvider } } }))
+    const result = await runModel(f.backend, f.ctx, 'fixes', signal(), () => {})
+    expect(result.text).toContain('Tokens · 20 input · 18 output · 1,000 cache read · 8 cache write · ' + (totalFromProvider ? '$0.05' : '~$0.05'))
+  }
+})
+
+test('missing, placeholder and invalid provider usage never imply zero spend', async () => {
+  const f = await fixture(3)
+  let count = 0
+  f.answer(async () => ({ ...response(), usage: [{ input: 0, output: 0 }, { input: NaN, output: 12 }, { input: -1, output: 0 }][count++]! }))
+  const result = await runModel(f.backend, f.ctx, 'label', signal(), () => {})
+  expect(result.text).toContain('Token usage unavailable')
+  expect(result.text).not.toContain('$0')
+})
+
+test('completed native calls still show measured usage when the bridge cannot apply the result', async () => {
+  const f = await fixture()
+  f.backend.runtime.run = async <T>(args: readonly string[]) => {
+    if (args[0] === 'llm-apply') throw new Error('Analysis changed.')
+    return f.plan as T
+  }
+  await expect(runModel(f.backend, f.ctx, 'analyze', signal(), () => {})).rejects.toThrow('Analysis changed.\nTokens · 100 input · 10 output')
 })
 
 test('a current-session label output cannot replace the actual native source behind its private capture', async () => {
   const f = await fixture()
-  Object.assign(f.context, { cwd: f.folder, sessionManager: { getSessionFile: () => f.transcript } })
+  Object.assign(f.context, { cwd: f.folder, sessionManager: { ...f.context.sessionManager, getSessionFile: () => f.transcript } })
   await expect(runModel(f.backend, f.ctx, `label --out "${f.transcript}" --max-steps 1`, signal(), () => {})).rejects.toThrow('overwrite input session file')
   expect(f.calls).toEqual([]); expect(f.generations).toEqual([])
   expect(await readFile(f.transcript, 'utf8')).toBe(f.original)
@@ -172,6 +202,8 @@ test('provider failures and timeouts reach bridge replay as indexed errors and m
   expect(f.replies[0]!.replies).toEqual([{ index: 0, error: 'Provider unavailable' }, { index: 1, error: 'Provider timeout' }, { index: 2, text: 'Controlled reply' }])
   expect(result.outcome).toBe('error')
   expect(result.text).toContain('Model errors:')
+  expect(result.text).toContain('Tokens (2/3 calls) · 200 input · 20 output')
+  expect(result.answer?.text).toBe('Partial diagnosis')
 })
 
 test('oversized responses cannot enter the persisted reply transaction', async () => {
@@ -246,6 +278,25 @@ test('environment mode uses environment provider defaults rather than the native
   expect(result.text).toContain('environment provider')
 })
 
+test('environment confirmation and execution use one reviewed plan and avoid duplicate label instructions', async () => {
+  const f = await fixture(5, 'env')
+  Object.assign(f.plan, { env_model: 'configured/labeler' })
+  const summary = 'Preloaded for /obs dashboard · /obs labels labels.json'
+  f.output({ path: 'labels.json', text: summary, labels_command: '/obs labels labels.json', usage_text: 'Tokens · 830 input · 40 output' })
+  let review = ''
+  const result = await runModel(f.backend, f.ctx, 'label --model configured/labeler', signal(), () => {}, async (_title, text) => { review = text; return true })
+  expect(review).toContain('configured/labeler · 5 model calls')
+  expect(review).toContain('~500 input tokens')
+  expect(f.calls[0]).toContain('--env-plan')
+  expect(f.calls[0]).toContain('configured/labeler')
+  expect(f.calls.at(-1)?.slice(-2)).toEqual(['--plan-hash', f.plan.hash])
+  expect(result.text).toContain('Tokens · 830 input · 40 output')
+  expect(result.text).toContain(summary)
+  expect(result.answer?.text).toBe('/obs labels labels.json')
+  expect(result.text).not.toContain('Saved to')
+  expect(f.generations).toEqual([])
+})
+
 const root = path.resolve(import.meta.dir, '../..')
 const python = process.env.TRAJVIZ_OBS_TEST_PYTHON ?? path.join(root, 'bridge/.venv/bin/python')
 const hasBridge = existsSync(python) && Bun.spawnSync([python, '-I', '-c', 'import agent_trajviz']).exitCode === 0
@@ -290,4 +341,46 @@ test.skipIf(!hasBridge)('real Pi prompt and apply transaction uses the frozen ca
   expect(await readFile(f.transcript, 'utf8')).toBe('Changed after prompt review')
   const saved = JSON.parse(await readFile(path.join(f.folder, 'analyze.json'), 'utf8'))
   expect(JSON.stringify(saved)).toContain('Controlled diagnosis from native Pi model.')
+})
+
+test.skipIf(!hasBridge)('real bridge shows turn numbers, keeps one-offs private and resets only on request', async () => {
+  const f = await fixture()
+  f.backend.runtime.run = bridge
+  await piInput(f.transcript)
+  const run = (question: string) => runModel(f.backend, f.ctx, 'analyze ' + question, signal(), line => f.progress.push(line))
+  const history = () => readFile(path.join(f.folder, 'analyze.json'), 'utf8')
+  expect((await run('Start here')).text).toContain('Turn 1')
+  const second = await run('Continue')
+  expect(second.text).toContain('Turn 2')
+  expect(second.text).toEndWith('Next: /obs analyze --new <question>')
+  expect(second.answer?.text).toBe('Controlled reply')
+  expect(f.progress.at(-1)).toContain('Turn 2')
+  const previous = await history()
+  const once = await run('--once A one-off question')
+  expect(once.text).toContain('Thread unchanged')
+  expect(once.answer?.text).toBe('Controlled reply')
+  expect(await history()).toBe(previous)
+  for (const flag of ['--new', '--reset']) {
+    const reset = await run(flag + ' Restart ' + flag)
+    expect(reset.text).toContain('Turn 1 · New thread')
+    expect(JSON.parse(await history()).history).toHaveLength(2)
+    expect(await history()).not.toContain('Start here')
+    expect(f.generations.at(-1)!.context.messages[0]!.content).not.toContain('Controlled reply')
+  }
+})
+
+test.skipIf(!hasBridge)('label handoff copies the complete quoted phase command and distinguishes custom output', async () => {
+  const f = await fixture()
+  f.backend.runtime.run = bridge
+  await piInput(f.transcript)
+  f.answer(async () => response('{"phase":"understand","action":"code_reading"}'))
+  const file = path.join(f.folder, 'A summary.json')
+  for (const custom of [false, true]) {
+    const result = await runModel(f.backend, f.ctx, 'label --max-steps 1' + (custom ? ' -o "' + file + '"' : ''), signal(), () => {})
+    expect(result.text).toContain(custom ? 'Custom output' : 'Preloaded for /obs dashboard')
+    expect(result.text.endsWith('Next: /obs dashboard')).toBe(!custom)
+    expect(result.answer?.text).toBe('/obs labels ' + JSON.stringify(custom ? file : path.join(f.folder, 'labels.json')))
+    expect(result.text.split('/obs labels ')).toHaveLength(2)
+    expect(result.text).not.toContain('Saved to')
+  }
 })

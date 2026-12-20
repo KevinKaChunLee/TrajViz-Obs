@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { EngineInterface, ProcessRunInit } from 'claude-code'
 import { checkUpdateNotice, scheduleUpdateNotice, type UpdateNoticeTrigger } from './lib/update-notice'
-import { UPDATE_NOTICE_INTERVAL_MS } from '../shared/update-notice'
+import { UPDATE_NOTICE_INTERVAL_MS, UPDATE_REMINDER_MS } from '../shared/update-notice'
 
 const ROOT = '/config/plugins/cache/trajviz-obs/trajviz-obs/1.0.0'
 const MARKET = '/config/plugins/marketplaces/trajviz-obs'
@@ -76,12 +76,12 @@ test('update notices only read native inventory and fresh official catalog, then
   expect(h.ran[0]?.init?.timeoutMs).toBe(2000)
   expect(h.urls).toEqual(['https://raw.githubusercontent.com/rshu/TrajViz-Obs/HEAD/.claude-plugin/marketplace.json'])
   expect(h.logs).toEqual(['TrajViz Obs update available 1.1.0 (installed 1.0.0). Run /obs update when ready.'])
-  expect([...h.store.values()]).toEqual([{ checkedAt: NOW, shown: '1.1.0' }])
+  expect([...h.store.values()]).toEqual([{ checkedAt: NOW, shown: '1.1.0', shownAt: NOW }])
   expect([...h.store.keys()][0]).toMatch(/^updateNotice:[a-f0-9]{64}$/)
   expect(h.timers.every(timer => timer.cancelled)).toBe(true)
 })
 
-test('update notices throttle across sessions and announce each confirmed release once', async () => {
+test('update notices throttle across sessions and announce a different confirmed release on the next lookup', async () => {
   const h = host()
   await checkUpdateNotice(h.$)
   await checkUpdateNotice(h.$)
@@ -95,6 +95,23 @@ test('update notices throttle across sessions and announce each confirmed releas
   await checkUpdateNotice(next.$)
   expect(next.logs).toHaveLength(1)
   expect(next.logs[0]).toContain('1.2.0')
+})
+
+test('a verified update can remind again after a week without repeating on daily checks', async () => {
+  const h = host()
+  for (let day = 0; day < 7; day++) {
+    await checkUpdateNotice(h.$)
+    h.state.now += UPDATE_NOTICE_INTERVAL_MS
+  }
+  expect(h.logs).toHaveLength(1)
+  expect(h.state.now).toBe(NOW + UPDATE_REMINDER_MS)
+  await checkUpdateNotice(h.$)
+  expect(h.logs).toHaveLength(2)
+  expect(h.logs[0]).toBe(h.logs[1])
+  const offline = host({ store: h.store, fail: 'offline' })
+  offline.state.now = h.state.now + UPDATE_REMINDER_MS
+  await checkUpdateNotice(offline.$)
+  expect(offline.logs).toEqual([])
 })
 
 test('update notices keep user, project and local installation caches independent without storing paths', async () => {
@@ -202,7 +219,9 @@ test('update notices schedule once per day on real interactive Obs use, excludin
   const tracker: UpdateNoticeTrigger = {}
   await scheduleUpdateNotice(h.$, tracker, { interactive: false, personRequested: true, sub: 'help' })
   await scheduleUpdateNotice(h.$, tracker, { interactive: true, personRequested: false, sub: 'help' })
-  await scheduleUpdateNotice(h.$, tracker, { interactive: true, personRequested: true, sub: 'update' })
+  for (const sub of ['update', 'doctor', 'telemetry', 'telemetry_destination', 'enable_telemetry', 'disable_telemetry']) {
+    await scheduleUpdateNotice(h.$, tracker, { interactive: true, personRequested: true, sub })
+  }
   expect(h.timers).toEqual([])
   await scheduleUpdateNotice(h.$, tracker, { interactive: true, personRequested: true, sub: 'help' })
   await scheduleUpdateNotice(h.$, tracker, { interactive: true, personRequested: true, sub: 'overview' })

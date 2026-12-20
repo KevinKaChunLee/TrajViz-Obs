@@ -3,7 +3,6 @@ import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { On, ToolSpec } from 'claude-code'
 import { SNAPSHOT } from './testdata/snapshot'
 import { PARTIAL_SNAPSHOT } from './testdata/quality'
-import { sha256 } from './lib/identity'
 
 const HOME = '/Users/me'
 const CWD = '/Users/me/p'
@@ -271,22 +270,65 @@ test('a limit out of range and an unknown what are answered without a bridge run
   expect(bridgeCalls(ran)).toEqual([])
 })
 
-test('the tool reads the session --session selected', async ($, on) => {
-  const other = '/x/def.jsonl'
-  const { ran } = host(on, {
-    resolve: json({ path: other, session_id: 'def', kind: 'file' }),
-    snapshot: json(SNAPSHOT),
-    brief: json({ brief: 'the other session' }),
-  })
+for (const args of ['--session def', 'overview --session def', 'pane --session def', 'issues --session def']) test(`${args} leaves the model tool live for every action`, async ($, on) => {
+  const path = '/x/def.jsonl'
+  const bridge = {
+    resolve: json({ path, session_id: 'def', kind: 'file' }),
+    snapshot: json({ ...SNAPSHOT, transcript: { ...SNAPSHOT.transcript, path, session_id: 'def' }, issues: [{ title: 'saved only' }] }),
+    view: json({ view: VIEW, path, bytes: 100, rows_total: 1, inline: { data: [{ step: 1 }] }, text: 'Saved issues' }),
+    brief: json({ brief: 'live' }),
+  }
+  const { ran } = host(on, bridge)
   await start($)
-  await $.command.run({ command: 'obs', args: '--session def', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } } as never)
+  await $.command.run({ command: 'obs', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } } as never)
+  expect(bridgeCalls(ran).at(-1)).toContain(path)
+  bridge.snapshot = json({ ...SNAPSHOT, transcript: { ...SNAPSHOT.transcript, path: DERIVED } })
   ran.length = 0
-  expect((await callObs($, { what: 'brief' })).result).toBe('the other session')
-  const brief = bridgeCalls(ran).find(c => c[0] === 'brief')
-  expect(brief).toEqual(['brief', '--transcript', other, '--artifacts', `${CACHE}/sessions/imports/${sha256(other)}`, '--kind', 'other'])
+  expect((await callObs($, { what: 'brief' })).result).toBe('live')
+  expect((await callObs($, { what: 'issues' })).result).not.toContain('saved only')
+  expect(JSON.parse((await callObs($, { what: 'health' })).result!).health).toEqual(SNAPSHOT.health)
+  await callObs($, { what: 'view', view: 'steps' })
+  for (const argv of bridgeCalls(ran)) expect(argv.slice(1, SESSION_ARGV.length + 1)).toEqual(SESSION_ARGV)
+  expect(bridgeCalls(ran).map(argv => argv[0])).toEqual(['brief', 'snapshot', 'view'])
 })
 
-for (const suffix of ['.jsonl', '.jsonl.zst', '.jsonl.zstd', '.manifest.txt', '.json', '.zip']) test(`model tool refreshes selected ${suffix} imports even when parent metadata is unchanged`, async ($, on) => {
+for (const reason of ['clear', 'resume'] as const) test(`/${reason} drops a visible saved-session pin before the next tool call`, async ($, on) => {
+  const path = '/outside/saved.jsonl'
+  const { ran } = host(on, {
+    resolve: json({ path, session_id: 'def', kind: 'file' }),
+    snapshot: json({ ...SNAPSHOT, transcript: { ...SNAPSHOT.transcript, path, session_id: 'def', kind: 'other' } }),
+    brief: json({ brief: 'live' }),
+  })
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  const overrides: unknown[] = []
+  on('state.set', { plugin: 'trajviz-obs', key: 'savedPane' }, (_, e, next) => {
+    overrides.push(e.value)
+    return next(e)
+  })
+  await start($)
+  await $.command.run({ command: 'obs', args: 'pane --session def', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } } as never)
+  expect(overrides.at(-1)).toMatchObject({ path })
+  await $.session.end({ reason, sessionId: 'abc', resume: { id: 'abc' } })
+  expect(overrides.at(-1)).toBeNull()
+  expect((await callObs($, { what: 'brief' })).result).toBe('live')
+  expect(bridgeCalls(ran).at(-1)).toEqual(['brief', ...SESSION_ARGV])
+})
+
+test('one-off step lookup in a different session leaves the model tool live', async ($, on) => {
+  const { ran } = host(on, {
+    resolve: json({ path: '/outside/saved.jsonl', session_id: 'def', kind: 'file' }),
+    step: json({ text: 'Step from saved file' }),
+    brief: json({ brief: 'live' }),
+  })
+  await start($)
+  const result = await $.command.run({ command: 'obs', args: 'step 0 --session def', origin: { kind: 'composer' } } as never)
+  expect(result.text).toBe('Step from saved file')
+  expect(result.isTextDisplayOnly).toBe(true)
+  expect((await callObs($, { what: 'brief' })).result).toBe('live')
+  expect(bridgeCalls(ran).at(-1)).toEqual(['brief', ...SESSION_ARGV])
+})
+
+for (const suffix of ['.jsonl', '.jsonl.zst', '.jsonl.zstd', '.manifest.txt', '.json', '.zip']) test(`model tool cannot read ${suffix} imports even when their metadata matches the live transcript`, async ($, on) => {
   const source = `/captures/session${suffix}`
   const snapshot = { ...SNAPSHOT, transcript: { ...SNAPSHOT.transcript, path: source } }
   const { ran } = host(on, { resolve: json({ path: source, session_id: 'capture', kind: 'file' }), snapshot: json(snapshot) })
@@ -297,8 +339,8 @@ for (const suffix of ['.jsonl', '.jsonl.zst', '.jsonl.zstd', '.manifest.txt', '.
   await callObs($, { what: 'issues' })
   await callObs($, { what: 'health' })
   const snapshots = bridgeCalls(ran).filter(argv => argv[0] === 'snapshot')
-  expect(snapshots).toHaveLength(2)
-  for (const argv of snapshots) expect(argv).toContain(source)
+  expect(snapshots).toHaveLength(1)
+  for (const argv of snapshots) expect(argv).toEqual(['snapshot', ...SESSION_ARGV])
 })
 
 test('a bridge error is answered as its row', async ($, on) => {

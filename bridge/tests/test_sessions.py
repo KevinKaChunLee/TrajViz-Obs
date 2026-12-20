@@ -122,6 +122,34 @@ def test_list_sessions_has_started_and_records(fake_projects):
                        "size": newest.stat().st_size, "records": 6, "started": "2026-10-03T10:00:00.000Z"}
 
 
+def test_list_sessions_uses_only_sanitized_real_prompts_and_display_titles(fake_projects):
+    path = fake_projects.project / "live.jsonl"
+    records = [
+        {"type": "user", "message": {"content": "Meta"}, "isMeta": True},
+        {"type": "user", "message": {"content": "<local-command-stdout>hidden output"}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "content": "private output"}]}},
+        {"type": "user", "message": {"content": [{"type": "text", "text":
+            "Debug\n中文 \u202e sk-" + "a" * 28 + "\x00 " + "details" * 25}]}},
+        {"type": "user", "message": {"content": "Later"}},
+    ]
+
+    def listing():
+        path.write_text("".join(json.dumps(line) + "\n" for line in records))
+        os.utime(path, (1_800_000_000, 1_800_000_000))
+        return list_sessions(cwd=fake_projects.cwd, config_dir=fake_projects.config, limit=1)[0]
+
+    title = listing()["title"]
+    assert title.startswith("Debug 中文 [REDACTED] details") and len(title) == 80 and title.endswith("…")
+    records.append({"type": "ai-title", "aiTitle": "Generated summary"})
+    assert listing()["title"] == "Generated summary"
+    records.extend([{"type": "custom-title", "customTitle": "Old"},
+                    {"type": "assistant", "message": {"content": "x" * 1_500_000}},
+                    {"type": "custom-title", "customTitle": "New name"},
+                    {"type": "ai-title", "aiTitle": "Ignore me"}])
+    row = listing()
+    assert row["title"] == "New name" and row["records"] is None
+
+
 def test_list_sessions_limit(fake_projects):
     rows = list_sessions(cwd=fake_projects.cwd, config_dir=fake_projects.config, limit=1)
     assert [row["id"] for row in rows] == [BBB3]

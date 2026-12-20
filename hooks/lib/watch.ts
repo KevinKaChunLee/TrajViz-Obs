@@ -8,11 +8,11 @@
 import type { EngineInterface, PluginOptions, SessionUsage, Timer } from 'claude-code'
 import type { EmptySnapshot, RefreshState, Snapshot } from '../../types'
 import { BridgeError } from './bridge'
-import { fmtInt, fmtPct, quantity } from './format'
+import { liveStatus } from '../../shared/statusline'
 import { lockPublication, publicationGeneration } from './publication'
 import { resolveTranscript } from './session'
 import { BUSY_STALE_MS, captureSnapshot, isEmpty } from './snapshot'
-import { readFlags, readLatest, readRefresh, readSession, stampRefresh } from './state'
+import { readFlags, readLatest, readRefresh, readSavedPane, stampRefresh } from './state'
 import { sessionUsage } from '../render/card'
 import { PANE_ID } from '../render/pane'
 
@@ -55,14 +55,29 @@ export function shouldRefresh(now: number, refresh: RefreshState, stat: { size: 
   return { run: true }
 }
 
-/**
- * The pinned summary: `ctx 24% · 49 tools 100% · 2 issues`, the
- * context figure the engine's (`$.session.usage()`), else TrajViz's.
- */
-export function statusLine(snap: Snapshot, usage: SessionUsage | null): string {
-  const ctx = usage?.context.percent ?? snap.context.current_pct
-  const issues = snap.counts.issues ?? snap.issues.length
-  return `ctx ${fmtPct(ctx)} · ${quantity(snap.tools.calls, 'tool')} ${fmtPct(snap.tools.success_rate)}${snap.tools.unknown ? ` · ${fmtInt(snap.tools.unknown)} unknown outcome${snap.tools.unknown === 1 ? '' : 's'}` : ''} · ${issues} issue${issues === 1 ? '' : 's'}`
+// The Claude Code status API accepts plain text. Keep the alert and numeric
+// indicators visible even on hosts with no foreground-color controls.
+export function statusLine(snap: Snapshot, usage: SessionUsage | null, width = 80, color = true): string {
+  const engine_usage = usage ? {
+    ...snap.engine_usage, context: usage.context,
+    ...(usage.cost ? { cost: { usd: usage.cost.usd, source: 'estimate' as const } } : {}),
+  } : snap.engine_usage
+  const current = { ...snap, engine_usage }
+  const status = liveStatus(current, width)
+  if (!color || status.tone === 'normal' || width < 24) return status.text
+  const marker = status.tone === 'error' ? '🔴 ' : '🟠 '
+  return marker + liveStatus(current, width - marker.length).text
+}
+
+// A configured status line must never start a cold install in an untouched session.
+let statusActive = false
+let statusAvailable = false
+let statusColor = true
+let statusWidth = 80
+
+export function setStatusPresentation(color: boolean, columns = 80): void {
+  statusColor = color
+  statusWidth = Math.max(24, Math.min(80, columns))
 }
 
 /** A later draw supersedes an older one still waiting for live usage. */
@@ -71,15 +86,18 @@ let statusDrawSequence = 0
 let statuslineOverride: boolean | undefined
 
 /** Invalidates pending draws when the person changes the status-line setting. */
-export function setStatusLineEnabled(enabled: boolean): void {
+export function setStatusLineEnabled(enabled: boolean, active = true): void {
+  statusActive = active && enabled
   statuslineOverride = enabled
   statusDrawSequence++
 }
 
 /** A reload reapplies config, including clearing a manually pinned old line. */
-export async function resetStatusLine($: EngineInterface, previouslyEnabled: boolean): Promise<void> {
+export async function resetStatusLine($: EngineInterface, previouslyEnabled: boolean, available: boolean): Promise<void> {
+  statusAvailable = available
+  if (!available) { setStatusLineEnabled(false); return }
   const enabled = (await readFlags($)).statusline
-  setStatusLineEnabled(enabled)
+  setStatusLineEnabled(enabled, false)
   if (!enabled) {
     if (previouslyEnabled) $.ui.status(undefined)
     return
@@ -90,15 +108,14 @@ export async function resetStatusLine($: EngineInterface, previouslyEnabled: boo
 
 /** Draws the status line without holding publication while live usage is read. */
 export async function drawStatusLine($: EngineInterface, snap: Snapshot | EmptySnapshot | null, generation = publicationGeneration()): Promise<void> {
-  if (generation !== publicationGeneration()) return
+  if (!statusAvailable || generation !== publicationGeneration()) return
   const draw = ++statusDrawSequence
   let text: string | undefined
   if (snap !== null && !isEmpty(snap)) {
-    const selected = (await readSession($)).selected
-    const usage = selected ? null : await sessionUsage($)
+    const usage = await sessionUsage($)
     const flags = await readFlags($)
     if (!(statuslineOverride ?? flags.statusline)) return
-    text = statusLine(snap, usage)
+    text = statusLine(snap, usage, statusWidth, statusColor)
   }
   if (generation !== publicationGeneration() || draw !== statusDrawSequence) return
   $.ui.status(text)
@@ -107,7 +124,9 @@ export async function drawStatusLine($: EngineInterface, snap: Snapshot | EmptyS
 /** Manual refreshes update the enabled line without holding up command output. */
 export async function syncStatusLine($: EngineInterface, snap: Snapshot | EmptySnapshot, generation: number): Promise<void> {
   try {
-    if (!(statuslineOverride ?? (await readFlags($)).statusline)) return
+    if (!statusAvailable || !(statuslineOverride ?? (await readFlags($)).statusline)) return
+    if (generation !== publicationGeneration()) return
+    statusActive = true
     await drawStatusLine($, snap, generation)
   } catch (error) {
     $.ui.log(`obs statusline: ${error instanceof Error ? error.message : String(error)}`, { to: 'debug' })
@@ -138,12 +157,11 @@ async function isPaneOpen($: EngineInterface): Promise<boolean> {
  * clear it (later turns skip the watch with the line off).
  */
 async function statuslineOn($: EngineInterface): Promise<boolean> {
-  return (await readFlags($)).statusline
+  return statusActive && (await readFlags($)).statusline
 }
 
 /** Whether the large-session line was said already (per load: a reload says it again, harmlessly). */
 let saidLarge = false
-let saidCaptureFolder = false
 
 /** Says the session is too large to watch: on the status line when it is on (as it stands now), and as a toast once. */
 async function sayLarge($: EngineInterface): Promise<void> {
@@ -177,9 +195,8 @@ function scheduleTrailing($: EngineInterface, options: PluginOptions, waitMs: nu
 /**
  * The watch's work after a main-loop turn (or when the trailing refresh
  * fires): when `statusline` is on, or `watch` is and the pane is open,
- * stats the selected session's transcript (else the current one's) and,
- * when `shouldRefresh` says so, takes one snapshot (`--session` selection
- * kept), stores it as the latest (which redraws the pane), stamps the run
+ * stats the live transcript. Saved panes refresh only on explicit request.
+ * When `shouldRefresh` says so, stores a live snapshot, stamps the run
  * and draws the status line when it is still on. A turn inside the
  * debounce schedules the trailing refresh instead. A session too large is
  * said once. The run's errors go to the debug log; a `busy` refusal
@@ -187,20 +204,10 @@ function scheduleTrailing($: EngineInterface, options: PluginOptions, waitMs: nu
  */
 async function refreshAfterTurn($: EngineInterface, options: PluginOptions): Promise<'too-large' | void> {
   const flags = await readFlags($)
-  if (!flags.statusline && !(flags.watch && (await isPaneOpen($)))) return
   const beforeStat = publicationGeneration()
-  const selected = (await readSession($)).selected
-  const path = selected?.path ?? (await resolveTranscript($)).path
+  if (!(flags.statusline && statusActive) && !(flags.watch && await isPaneOpen($) && !await readSavedPane($))) return
+  const path = (await resolveTranscript($)).path
   if (publicationGeneration() !== beforeStat) return
-  // Imported sources can reference arbitrary companion files; parent metadata
-  // cannot establish that their contents are unchanged.
-  if (selected) {
-    if (!saidCaptureFolder) {
-      saidCaptureFolder = true
-      $.ui.toast('obs: imported sessions use manual refresh; press r in the pane after updating the capture.')
-    }
-    return
-  }
   const stat = await $.fs.stat(path)
   if (publicationGeneration() !== beforeStat) return
   const startedAt = await $.clock.now()
@@ -252,7 +259,7 @@ export async function onTurnComplete($: EngineInterface, options: PluginOptions)
   const generation = publicationGeneration()
   try {
     const flags = await readFlags($)
-    if (!flags.statusline && !(flags.watch && await isPaneOpen($))) return
+    if (!(flags.statusline && statusActive) && !(flags.watch && await isPaneOpen($))) return
     const settle = await refreshSafely($, options)
     if (settle && generation === publicationGeneration()) scheduleTrailing($, options, MIN_DEBOUNCE_MS)
   } catch (e) {

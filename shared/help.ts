@@ -1,0 +1,210 @@
+/** Keep the first screen short. Topic pages and the full index use the same command forms. */
+type Host = 'claude' | 'pi' | 'opencode1' | 'opencode2'
+const names = { claude: 'Claude Code', pi: 'Pi', opencode1: 'OpenCode 1 terminal', opencode2: 'OpenCode 2' }
+const views = ['issues', 'health', 'patterns', 'agents', 'context', 'timeline', 'view']
+const selectable = [...views, 'overview', 'pane', 'step', 'brief', 'dashboard', 'json', 'issue_export',
+  'bundle', 'compare', 'scorecard', 'analyze', 'fixes', 'label', 'attribution']
+
+function firstScreen(host: Host): string {
+  return [
+    'TrajViz for ' + names[host],
+    'Start here:',
+    '  /obs                 Open the seven tabs',
+    '  /obs issues          Review findings and fixes',
+    '  /obs step N          Inspect a cited step',
+    '  /obs dashboard       Open the browser dashboard',
+    '',
+    'In the pane',
+    '  1–7 or Tab/Shift+Tab switch tabs · j/k scroll or select',
+    '  r refresh · w watch · d dashboard · f expand · x close',
+    host === 'opencode1' ? '  3 issues · a guidance · i ask AI · 7 timeline · e errors only'
+      : '  3 issues · a preview · i ask AI · 7 timeline · e errors only',
+    '',
+    'More commands',
+    '  /obs view            Browse all 37 views',
+    '  /obs sessions        Find a saved session',
+    '  /obs analyze         Ask AI about this session',
+    host === 'opencode1' ? '  /obs issue_export    Save findings and fixes'
+      : '  /obs auto_fix        Preview a fix in a copy',
+    '  /obs doctor          Check setup without installing',
+    '  /obs help label      See labeling options',
+    '  /obs help <command>  Show usage and options',
+    '  /obs help all        List every command',
+  ].join('\n')
+}
+
+const labelFlags = [
+  '  -o PATH, --out PATH       Write labels to this file',
+  '  --model MODEL             Choose the labeling model',
+  '  --max-steps N             Limit the number of steps',
+  '  --assistant-only          Skip user steps',
+  '  --taxonomy PATH           Load a custom taxonomy',
+  '  --user-phase TAG          Set the phase for user steps',
+  '  --user-action TAG         Set the action for user steps',
+  '  --max-content-chars N     Limit input characters per step',
+  '  --max-tokens N            Limit output tokens per call',
+  '  --delay SEC               Wait between requests',
+  '  --temperature N           Override sampling temperature',
+]
+const selection = ['  --session ID|PREFIX|PATH  Select a saved session or capture',
+  '  --session-id ID           Select a session inside a capture']
+const paging = '  --limit 1–500  --offset N  --json'
+
+function catalog(host: Host): Record<string, string[]> {
+  const claude = host === 'claude', v1 = host === 'opencode1', pi = host === 'pi'
+  return {
+    Session: [
+      pi ? 'overview                   Pin a summary above the editor' : 'overview                   Show a session summary',
+      v1 ? 'pane                       Pin live metrics in the sidebar' : 'pane                       Open the live pane',
+      pi ? 'pane close                 Close the pane and unpin the summary' : 'pane close                 Close the live pane',
+      'sessions [1–500]           List recent sessions in this project',
+      'sessions --session PATH    List session IDs in a capture',
+      ...(claude ? [] : ['last                       Reopen the previous result', 'brief                      Summarize the session']),
+    ],
+    Diagnostics: [
+      'issues                     Ranked findings and suggestions',
+      'health                     Session health',
+      'patterns                   Hotspots and repeated behavior',
+      'agents                     Agent activity',
+      'context                    Context usage',
+      'timeline                   Workflow steps',
+      'step N                     Inspect a step and its tool inputs',
+      'view [ID] [key=value]...   List views or inspect one',
+      'attribution [--reference-root DIR] [--agent A] [--instance I]',
+    ],
+    'Export and review': [
+      'issue_export [-o FILE.json]  List issue IDs and save suggestions',
+      ...(v1 ? [] : [
+        'auto_fix [--issue N]       Preview one fix in a separate worktree',
+        'auto_fix --issue N --apply TOKEN   Apply a reviewed preview',
+        'auto_fix --retry           Review the original prompt in the fork',
+        'auto_fix --finish          Compare results and review cleanup',
+        'auto_fix cleanup           Review removing the detached copy',
+      ]),
+      'json [-o DIR] [--view ID]... [--views-only | --with-trajectory]',
+      'bundle [-o PATH]           Save a ZIP of the session',
+      'schemas [DIR]              Export view schemas',
+      ...(pi ? ['collect pi [output-file|-] [--session ID|PATH]']
+        : claude ? [] : ['collect opencode <id|prefix> [PATH|-]']),
+      claude ? 'collect <cursor|opencode|codearts> ...' : 'collect <cursor|codearts> ...',
+    ],
+    Browser: [
+      'dashboard [--port N] [--dark] [--inline-plotly]',
+      'dashboard --html PATH [--dark]    Save a standalone page',
+      'dashboard port [auto|default|N]   Show or change the default port',
+      'dashboard stop             Stop the dashboard',
+      'converge [--data-root DIR] [--port N]',
+      'converge stop              Stop the comparison server',
+    ],
+    Compare: [
+      'compare <session|path> [--anchor-patch P] [--fuzzy-commands] [--reverse]',
+      'scorecard B [C…] [--labels a,b] [--reverse|--no-self] [--fuzzy-commands]',
+      'converge-cli [--] <arguments>',
+      'labels <sidecar> [<other>]  View or compare step labels',
+    ],
+    Models: [
+      'analyze [--new] [question]  Ask AI or start a fresh thread',
+      'analyze --once [question]   Leave the saved thread unchanged',
+      'fixes [--limit N]           Ask for suggested fixes',
+      'label [-o PATH] [--max-steps N]    Classify steps',
+      'help label                  Show all labeling options',
+    ],
+    Setup: [
+      'setup [--extras all|none|charts,app] [--source S]',
+      'doctor                      Check setup without installing packages',
+      'watch [on|off]              Refresh live metrics after turns',
+      'statusline [on|off]         Show or hide the status line',
+      'update --check              Check for an update',
+      'update                      Review and confirm a plugin update',
+      'enable_telemetry',
+      'disable_telemetry',
+      'telemetry                   Show destination, queue and delivery',
+      'telemetry_destination [URL [--use-launch-token] | default]',
+      ...(claude ? [] : ['cancel                      Cancel the running command']),
+      'help [command|all]          Open a topic or the command index',
+    ],
+  }
+}
+
+export function commandHelp(host: Host, topic?: string): string {
+  if (!topic) return firstScreen(host)
+  const groups = catalog(host)
+  const modelNote = host === 'opencode1' ? 'Model commands require llm=env and a configured provider.'
+    : 'Model requests may incur charges. More than four calls require confirmation.'
+  if (topic === 'all') {
+    return ['TrajViz for ' + names[host] + ' · /obs <command> [options]',
+      ...Object.entries(groups).flatMap(([heading, rows]) => [
+        '', heading, ...rows.map(row => '  ' + row),
+        ...(heading === 'Session' ? selection : []),
+        ...(heading === 'Diagnostics' ? [paging] : []),
+        ...(heading === 'Models' ? [modelNote] : []),
+      ])].join('\n')
+  }
+  if (topic === 'auto_fix' && host === 'opencode1') return 'Auto-fix requires OpenCode 2. Use /obs issue_export to review suggestions.'
+  const lines = Object.values(groups).flat().filter(row => row.split(' ')[0] === topic)
+  if (!lines.length) return 'Choose a topic from /obs help all.'
+  const notes: Record<string, string[]> = {
+    analyze: ['Each saved answer shows its turn in this session’s analysis thread.',
+      '--reset is an alias for --new. The old thread stays until a reply arrives.',
+      'Quote flags or put them after -- to include them in a question.',
+      ...(host === 'claude' ? [] : ['c copies an answer · l in the pane reopens the last result'])],
+    ...(host === 'claude' ? {} : {
+      last: ['Press l in the pane to reopen the last result.'],
+      fixes: ['c copies suggestions · l in the pane reopens the last result'],
+    }),
+    compare: ['The named session is the reference. Use --reverse for the current session.'],
+    scorecard: ['The first named session is the baseline. Use --reverse for the current one.',
+      '--labels names the current session first, then the named sessions in order.',
+      'With --no-self, list at least two saved sessions and label only those runs.',
+      'Example', '  /obs scorecard abc def --labels current,baseline,experiment'],
+    sessions: ['Inspect a saved run once with /obs issues --session ID.',
+      ...(host === 'claude' ? ['Pin only the pane with /obs pane --session ID. Press 0 to return to live.']
+        : host === 'opencode2' ? ['Use Back to live session to leave a saved pane in Desktop.'] : [])],
+    view: ['Example', '  /obs view tool_usage --limit 10'],
+    patterns: ['Tab 4 ranks slow steps, token use and recorded per-step costs.'],
+    timeline: ['Tab 7 shows recent steps newest first. Press e to toggle errors only.',
+      host === 'claude' ? 'Use b and n to page through steps.' : host === 'pi'
+        ? 'Press g to inspect a step by number.' : 'Press t for the full timeline in the terminal.',
+      'Use /obs step N for any recorded step.'],
+    statusline: ['The first snapshot enables the live summary unless you opt out.',
+      'Errors are counted across the session. Alerts highlight the latest turn',
+      'and context above 80%. A ~ marks estimated cost.'],
+    pane: ['1–7 or Tab/Shift+Tab switch tabs · r refresh · w watch · d dashboard',
+      'j/k or ↑/↓ scroll · PgUp/PgDn page · Home/End jump to either end',
+      'f expand · 0 return to live · Esc return to prompt · x close',
+      ...(host === 'pi' ? ['z hide or show controls'] : []),
+      '7 Timeline · e errors only',
+      ...(host === 'claude' ? ['Pin a saved session with --session ID. Press 0 to return to live.',
+        'The status line and obs tool always follow the live session.'] : []),
+      ...(host === 'claude' ? ['In fullscreen use 1–7. Tab moves focus between controls.',
+        'b/n timeline pages · c copy a result or dashboard URL']
+        : ['l last result · b/n page results · c copy a result or URL']),
+      '3 Issues · j/k select · e evidence · i ask AI · a ' + (host === 'opencode1' ? 'review guidance' : 'preview fix')],
+    step: ['Steps start at 0. Use the number shown in Issues or Timeline.'],
+    auto_fix: ['Preview first. Applying requires a clean Git checkout and confirmation.',
+      'Resume the fork using the displayed command. Review and repeat the prompt.',
+      'Use --finish in the fork to review the verdict and promotion steps.',
+      'Run cleanup in the fork for the command to use in the original session.',
+      'Cleanup requires a second confirmation. The original stays unchanged.'],
+    label: [
+      ...labelFlags,
+      ...(host === 'claude' ? ['Use llm=env for --temperature or a nonzero --delay.']
+        : host === 'opencode2' ? ['--max-tokens and --temperature require llm=env.'] : []),
+    ],
+    doctor: ['Core checks the installed runtime. Optional features can be off.',
+      'Use /obs setup if the runtime needs installation or repair.'],
+    update: ['Use --check to compare versions without changing the installation.',
+      ...(host === 'claude' ? ['In the terminal, press y to approve or Esc to cancel.',
+        'If Obs changes, Claude Code reloads all plugins when idle.'] : [])],
+    telemetry: ['The default collector is local at 127.0.0.1:8765.',
+      'Run /obs telemetry_destination for the URL.',
+      'Run /obs disable_telemetry to stop recording and pause uploads.'],
+    telemetry_destination: ['Use HTTPS for remote collectors or HTTP for loopback.'],
+    setup: ['The first analysis installs the private runtime automatically.'],
+  }
+  return [...lines.map(line => '/obs ' + line), ...(notes[topic] ?? []),
+    ...(views.includes(topic) ? [paging] : []),
+    ...(selectable.includes(topic) ? selection : []),
+    ...(['label', 'analyze', 'fixes'].includes(topic) ? [modelNote] : []),
+  ].join('\n')
+}

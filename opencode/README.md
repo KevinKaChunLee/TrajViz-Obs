@@ -48,9 +48,11 @@ Create or edit `~/.config/opencode/tui.json` on macOS/Linux. If you set `XDG_CON
 
 Restart the [OpenCode 1 terminal](https://opencode.ai/v1/docs/tui/) and check the slash picker for **TrajViz Obs** before submitting a command. If it is missing, check your build and path. An unrecognized command can reach the model as a prompt.
 
-1. Complete an assistant turn and enter `/obs`. Use **1–7** to switch tabs, **↑↓** to scroll, and **Esc** to return to the prompt.
-2. Run `/obs pane` to show live metrics directly in the sidebar. Use `/obs pane --session <id>` to follow another session. Widen the terminal if the sidebar is hidden. Use `/obs pane close` to remove it.
+1. Complete an assistant turn and enter `/obs`. Use **1–7** to switch tabs, **↑↓** to scroll and **Esc** to return to the prompt. Press **c** to cancel a refresh or dashboard launch in the dialog.
+2. Run `/obs pane` to pin live metrics or `/obs pane --session <id>` to follow another session. Widen the terminal if the sidebar is hidden. In the command palette, choose **Open pinned Obs tabs** or **Close Obs sidebar**.
 3. Run `/obs dashboard` and press **o** to open the URL. Run `/obs dashboard stop` when finished.
+
+The 1.x terminal accepts `/obs` and `/OBS`. Use **↑/↓** at an empty prompt to recall recent commands. Obs keeps up to 12 short, recognized commands in memory. OpenCode handles longer entries.
 
 The 1.x terminal runs diagnostics locally. For AI analysis, fixes and labeling, see [Options](#options). Both 1.x interfaces support transcript-based Prompt Evolution. The private Captured components tab and agent-facing tool require 2.x.
 
@@ -70,11 +72,11 @@ In `~/.config/opencode/opencode.json` or your existing `opencode.jsonc`, add thi
 
 **Desktop 1.x uses chat.** Each command adds a turn and may incur model charges. Obs computes results locally and sends a short response through your selected model. Later snapshots include these turns.
 
-- `/obs` shows health, tool failures and up to three issue categories with affected steps.
+- `/obs` shows health metrics, peak context, compactions, tool failures and up to three issue categories with affected steps.
 - `/obs issue_export` lists issue numbers, categories and steps in chat. It saves the detailed `issues.json` locally and shows its location under `~/.cache` or `$XDG_CACHE_HOME`.
 - `/obs telemetry` shows the current setting, queued events and delivery status. Use `/obs disable_telemetry` or `/obs enable_telemetry` to change the setting.
 
-Run `/obs help` for all Desktop commands. Use the terminal for model-free diagnostics, custom export paths, the live sidebar and updates. The first diagnostic prepares the private runtime and requires network access.
+Unsupported commands show the available actions in the same reply. Use `/obs help dashboard` for dashboard details. Setup progress uses OpenCode’s notification API. Some 1.x Desktop builds display only the final chat response. Use the terminal for model-free diagnostics, custom export paths, the live sidebar and updates. The first diagnostic prepares the private runtime and requires network access.
 
 ### OpenCode 2 terminal and Desktop
 
@@ -119,9 +121,11 @@ Alternatively, enable it for **one project only** by putting the entry in `openc
 /obs dashboard
 ```
 
-`/obs` opens the summary. If Enter selects it from the slash-command picker, press Enter again to submit it. `/obs dashboard` starts the browser dashboard. Click **Open dashboard** in its result, and run `/obs dashboard stop` when done.
+`/obs` opens the live seven-tab panel. If Enter selects it from the slash-command picker, press Enter again to submit it. `/obs dashboard` starts the browser dashboard. Click **Open dashboard** in its result, and run `/obs dashboard stop` when done.
 
-Run `/obs pane` to open the live panel beside the conversation. With the panel focused, use **r** to refresh, **w** to toggle watch, **d** for the dashboard, **f** to expand or collapse, and **x** to close the current view. Shortcuts pause while you type in the command field.
+In the panel, use **1–7** or **Tab / Shift+Tab** on the tab strip. Press **↓** to enter the content, **Esc** to return to the composer, **r** to refresh, **w** to toggle watch, **d** for the dashboard, **f** to expand or collapse and **x** to close. Hover over a chart or focus it and use the arrow keys to inspect values. If you close a running command’s dialog, press **l** or choose **Last result** when it finishes.
+
+In the command field, type a tab name to switch views. Use **Tab** to complete a command and **↑/↓** to recall recent command names. Arguments stay out of the history. Commands with options open a separate result. Choose **Open in pane** to follow that result.
 
 If the plugin is missing, check the global configuration and the [absolute adapter path](#build-the-adapter), then restart the app. If its Desktop UI fails to load, use **Reload** on the plugin's settings row. See OpenCode's [Desktop plugin guidance](https://opencode.ai/docs/plugins#desktop).
 
@@ -136,13 +140,13 @@ opencode
 
 For standalone sessions, close and rerun `opencode --standalone`. With `--server`, restart the connected server and reconnect the TUI instead. Complete an assistant response, then run `/obs` and `/obs dashboard`.
 
-In either interface, `/obs help` lists commands and `/obs doctor` checks setup. The first diagnostic command prepares a private TrajViz runtime; `/obs dashboard` adds its dashboard dependencies automatically. First-time setup requires network access.
+In either OpenCode 2 interface or the OpenCode 1 terminal, `/obs help` shows the basics. `/obs doctor` checks the core runtime and lists optional features without installing packages. The first session analysis prepares a private TrajViz runtime. `/obs dashboard` adds its dashboard dependencies automatically. First-time setup requires network access.
 
 ### Update or remove
 
 **OpenCode 1** uses the terminal for `/obs update --check` and `/obs update`. Finish tasks using the checkout, then confirm the revision. If you request cancellation after the checkout starts changing, wait for the final build result. Restart the terminal and Desktop to load the new build. For a Desktop-only setup, run `git pull --ff-only`, `bun install --frozen-lockfile`, and `bun run build` in the checkout’s `opencode` directory, then quit and reopen Desktop. To disable version notices, set `TRAJVIZ_OBS_UPDATE_NOTICES=0` before starting the terminal. To uninstall, remove the respective entry from `tui.json` or `opencode.json` and restart.
 
-**OpenCode 2** supports packages and local checkouts. When you use `/obs`, the terminal and Desktop can show a notice for a newer Obs release. Local checkouts share a daily check on the connected server and show each new release once. OpenCode handles packages configured to update automatically. Set `TRAJVIZ_OBS_UPDATE_NOTICES=0` in the server’s launch environment to turn off Obs notices.
+**OpenCode 2** supports packages and local checkouts. When you use `/obs`, the terminal and Desktop can show a notice for a newer Obs release. Local checkouts share a daily check on the connected server. If the same update is still available a week later, Obs can remind you. OpenCode handles packages configured to update automatically. Set `TRAJVIZ_OBS_UPDATE_NOTICES=0` in the server’s launch environment to turn off Obs notices.
 
 Run `/obs update --check` in the terminal or Desktop to inspect the connected server's Obs installation. Run `/obs update` to review an available update. Choose **Update** or press **Enter** or **y** to approve. Press **Esc** or **n** to cancel. Package updates preserve your settings, preferences and exact pins. On shared servers, the update affects all clients. Check the server and project in the confirmation.
 
@@ -160,22 +164,35 @@ To disable the adapter, remove its entry from the configuration you edited and r
 
 For 1.x Desktop, see [Desktop commands](#opencode-1-desktop). The following commands apply to the 1.x terminal and both 2.x interfaces.
 
-After an assistant response, run `/obs` or `/obs overview` for a summary. Open the live panel with `/obs pane`, or start the browser dashboard with `/obs dashboard`. Press **o** in the 1.x terminal. In 2.x, use **Open dashboard** in Desktop or **Open URL** in the terminal. If the 2.x server is remote, forward its displayed port.
+After an assistant response, run `/obs` to open the seven tabs. Use `/obs overview` for a summary, `/obs last` to reopen the previous result or `/obs dashboard` for the browser dashboard. Press **o** in the 1.x terminal. In 2.x, use **Open dashboard** in Desktop. In the terminal, press **o** to open the URL or **c** to copy it. Over SSH, forward the displayed port. Copying requires a terminal that allows OSC 52 clipboard requests.
 
 The [browser dashboard guide](https://github.com/rshu/TrajViz-Obs#browser-dashboard) covers per-step charts, Workflow, the execution timeline, and Deep Dive. For a saved session, use the stop command shown in the launch result. It includes the session selector and any capture session ID.
 
 Use `/obs issue_export [-o review.json]` to list issue numbers and save bilingual suggestions. In **OpenCode 2** terminal and Desktop, use `/obs auto_fix --issue N` for a finding marked `[auto-fix]`. You can preview with uncommitted changes. [Apply fix](../README.md#review-and-fix-issues) requires a clean checkout and creates an isolated fork on the connected server. OpenCode 1.19.6 keeps forks in the original directory, so automatic edits are unavailable there.
 
-Use the turn excerpt to find and repeat the full prompt in the fork. The next overview refresh, dashboard load or issue export compares the two turns.
+After reviewing the preview, press **Enter** or **y** to approve, **Esc** or **n** to cancel. In Desktop, choose **Apply fix**, then **Copy launch command**. Run the full command on the server’s machine. In the fork, use `/obs auto_fix --retry` to review and repeat the original prompt and `/obs auto_fix --finish` to compare the results. After closing the fork, review removal with `/obs auto_fix cleanup` in the original session.
+
+`/obs analyze` shows the current turn. Use `--new` or `--reset` to start a new thread, or `--once` for a single question outside the thread. In either terminal, press **c** on an analysis or fixes result to copy the answer. Press **l** in the pane to reopen the last result without a new call. Desktop offers **Copy** and **Last result**. After `/obs label`, use the displayed `/obs labels` command for a phase summary.
+
+On **3 · Issues**, use **j/k** to select a finding, **←/→** to change the cited step, **e** to inspect it and **i** for a one-off AI question. Press **a** to preview an eligible fix in 2.x or review manual guidance in 1.x. On 2.x Desktop, open a finding before pressing **a** or **i**.
+
+On **4 · Patterns**, compare slow steps, token use and recorded costs. **7 · Timeline** shows the latest steps first. In the terminal, press **e** to filter errors or **t** for the full timeline. Desktop offers both controls. Use `/obs step N` for any step.
 
 Use `/obs dashboard --html session.html` to save an offline copy. Add `--dark` for dark charts, or `--inline-plotly` to a live dashboard command to make its browser HTML exports work offline.
 
-In the 1.x terminal summary or focused 2.x terminal panel, use **1–7** for tabs, **r** to refresh, **w** to toggle watch, **d** for the dashboard, **f** to expand or restore, and **x** to close. In the 1.x sidebar, choose **Open tabs** first. Use `/obs pane close` to hide the sidebar or panel, `/obs statusline on` for a compact summary, and `/obs cancel` to cancel a command.
+In either terminal, use **1–7** or **Tab / Shift+Tab** to switch tabs. Scroll with **j/k**, **↑/↓**, **PgUp/PgDn** or **Home/End**. Press **r** to refresh, **w** to toggle watch, **d** for the dashboard, **f** to expand or restore, **0** to return to live and **x** to close.
 
-- **1.x terminal** uses text and sparklines. Use `/obs overview --session <id>` to inspect another session without changing which one the sidebar follows.
-- **2.x** [charts](https://github.com/rshu/TrajViz-Obs#demo) show tokens, context and step time excluding recorded subagent waits. Tools ranks calls and outcomes. Agents shows activity by step. Use **Expand** in Desktop or **f** in the terminal. In paginated terminal results, use **n** for the next page and **b** for the previous page. Set `NO_COLOR=1` for monochrome terminal charts.
+Use **b/n** to page through results and **c** to copy the result or dashboard URL. During a command, **c** cancels when the progress indicator offers **Cancel**. You can also run `/obs cancel`.
 
-Use `/obs help` for commands and `/obs help label` for labeling options. `/obs sessions` lists project sessions with local timestamps and available token and file counts. Select one with `--session <id|prefix|path>`. See the [shared usage guide](../README.md#use) for more examples.
+- **1.x terminal** uses a separate sidebar. Choose **Open tabs** first. **Esc** dismisses the dialog. Run `/obs pane close` to unpin the sidebar.
+- **2.x terminal** supports **s** to expand a shortened session title. **Esc** returns to the prompt and closes the pane if there’s no room to dock it. Run `/obs pane` to refocus.
+- **2.x** [charts](https://github.com/rshu/TrajViz-Obs#demo) show token use, context occupancy and step time excluding recorded subagent waits. Terminal token traces share a scale. In **Tools**, **×** marks failures even with `NO_COLOR=1`. **Agents** shows activity by step.
+
+Use `/obs help` for a quick start, `/obs help <command>` for a topic or `/obs help all` for the full list. `/obs sessions` lists project sessions with local timestamps and available token and file counts. Add `--session <id|prefix|path>` to inspect a different run for one command. See the [shared usage guide](../README.md#use) for more examples.
+
+To follow a saved run, use `/obs pane --session <id>`. In 2.x you can also choose **Open in pane** from a result. Desktop’s command field follows the session shown in the panel. Choose **Back to live session** or run `/obs` in 2.x to return. In the 1.x terminal, run `/obs pane`.
+
+`/obs compare <other>` and `/obs scorecard <other>` use the first named run as the baseline. Add `--reverse` to use the current run as the baseline, or compare saved runs with `/obs scorecard <first> <second> --no-self`.
 
 For a saved OTLP capture, use `/obs sessions --session /path/to/capture`, then `/obs overview --session /path/to/capture --session-id <id>`. Each selected session has separate artifacts and model history. Refresh imported sessions manually after their inputs change. The default TrajViz **0.7.1** runtime provides **37 single-run views**, including `/obs view data_quality` and `/obs view prompt_construction request_id=<id>`. Its built-in **Prompt Evolution** tab shows native evidence or explicitly estimated transcript candidates from the loaded trajectory.
 
@@ -197,14 +214,14 @@ The 1.x terminal also accepts `watch`, `statusline`, `dashboardPort`, `openBrows
 {
   "plugins": [{
     "package": "/absolute/path/TrajViz-Obs/opencode",
-    "options": { "watch": true, "statusline": false, "openBrowser": false, "dashboardPort": 0 }
+    "options": { "watch": true, "openBrowser": false, "dashboardPort": 0 }
   }]
 }
 ```
 
-In 2.x, `llm` defaults to `session`, using OpenCode's selected model. `analysisModel` and `labelModel` accept `session` or `provider/model`. Model commands show their call plan and ask before more than four calls; labeling defaults to 50 steps (`labelMaxSteps`). Native generation uses OpenCode's configured output settings and does not return per-call usage. Per-request `--max-tokens` and `--temperature` require `llm: "env"` and the [environment provider settings](https://github.com/rshu/TrajViz-Obs#configure).
+In 2.x, `llm` defaults to `session`, using OpenCode's selected model. `analysisModel` and `labelModel` accept `session` or `provider/model`. Model commands show the model, call count and estimated input. They ask before more than four calls. Labeling defaults to 50 steps (`labelMaxSteps`). Results show measured tokens when the provider reports them. Some OpenCode versions return only the answer. Per-request `--max-tokens` and `--temperature` require `llm: "env"` and the [environment provider settings](https://github.com/rshu/TrajViz-Obs#configure).
 
-OpenCode 2 Desktop and the terminal remember watch and statusline toggles independently. Saved preferences override these configuration defaults.
+By default the first snapshot enables a live summary of context, cost and errors. OpenCode 2 Desktop and the terminal remember watch and statusline toggles independently. Saved preferences override these configuration defaults.
 
 `python` overrides interpreter discovery; `trajvizSource` overrides the TrajViz requirement. `cacheRoot` moves the private runtime and session artifacts. Dashboards bind to localhost and stop with `/obs dashboard stop`, `/obs converge stop`, or plugin unload.
 
@@ -216,7 +233,7 @@ Live captures are limited to 32 MiB and 64 sessions in one family. OpenCode 2 su
 
 Usage telemetry is on by default and respects saved opt-outs. Run `/obs disable_telemetry` to stop recording and pause uploads, or `/obs enable_telemetry` to turn it back on, in Desktop or the terminal. The preference persists in the 1.x host’s state directory or the connected 2.x server. The collector defaults to `127.0.0.1:8765`. After enabling, reopen any existing dashboards to include browser interactions.
 
-On 1.x Desktop, configure the collector in the app’s launch environment. In the terminal or 2.x Desktop, use `/obs telemetry` to check delivery or `/obs telemetry_destination` to see the collector. `/obs telemetry_destination https://telemetry.example.com` changes it immediately on the 1.x terminal machine or 2.x server and adds `/v1/events` automatically. `default` restores the launch setting or the loopback collector. For authenticated delivery, set `TRAJVIZ_OBS_TELEMETRY_TOKEN` and the full `/v1/events` URL in `TRAJVIZ_OBS_TELEMETRY_URL` in that host’s launch environment. Obs uses that token only for this exact endpoint, including when a client specifies `--use-launch-token`. [Telemetry setup](https://github.com/rshu/TrajViz-Obs/blob/main/telemetry/README.md#plugin-configuration)
+Use `/obs telemetry` to check the destination, queue and delivery. On 1.x Desktop, configure the collector in the app’s launch environment. In the terminal or 2.x Desktop, `/obs telemetry_destination` shows the full URL. `/obs telemetry_destination https://telemetry.example.com` changes it immediately on the 1.x terminal machine or 2.x server and adds `/v1/events` automatically. `default` restores the launch setting or the loopback collector. For authenticated delivery, set `TRAJVIZ_OBS_TELEMETRY_TOKEN` and the full `/v1/events` URL in `TRAJVIZ_OBS_TELEMETRY_URL` in that host’s launch environment. Obs uses that token only for this exact endpoint, including when a client specifies `--use-launch-token`. [Telemetry setup](https://github.com/rshu/TrajViz-Obs/blob/main/telemetry/README.md#plugin-configuration)
 
 OpenCode 1 reports the terminal or Desktop server version when available. OpenCode 2 clients on a shared server use its installation ID and version. The first upload can omit the version while the collector confirms support.
 

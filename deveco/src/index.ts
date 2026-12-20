@@ -10,11 +10,7 @@ import { record } from './collect.js'
 import { RequestCapture } from './request-capture.js'
 import { getNativeTraceContext } from './native-request-context.js'
 import type { HostHooks, HostPlugin } from './host.js'
-
-const optionsSchema = z.object({
-  python: z.string().optional(), trajvizSource: z.string().min(1).optional(),
-  cacheRoot: z.string().min(1).optional(), dashboardPort: z.number().int().min(1).max(65535).optional(),
-}).strict()
+import { optionsSchema } from './options.js'
 
 /** Legacy function-based DevEco Code plugin. Loading it performs no model calls. */
 const plugin: HostPlugin = async (ctx, rawOptions = {}) => {
@@ -39,7 +35,16 @@ const plugin: HostPlugin = async (ctx, rawOptions = {}) => {
         async execute(args, context) {
           if (disposed) return 'TrajViz Obs is unloading. Restart DevEco Code.'
           const command = typeof args.command === 'string' ? args.command : ''
-          const task = runCommand(backend, context.sessionID, command, context.abort)
+          const task = backend.runtime.withSetupProgress(message => {
+            if (disposed || context.abort?.aborted) return
+            // Only send the runtime's fixed phase labels. Installer logs can contain credentials.
+            const title = 'TrajViz Obs'
+            const update = context.metadata
+              ? context.metadata({ title: `${title} · ${message}` })
+              : ctx.client.tui?.showToast({ body: { title, message, variant: 'info', duration: 7000 },
+                query: { directory: ctx.directory }, signal: context.abort })
+            void Promise.resolve(update).catch(() => {})
+          }, () => runCommand(backend, context.sessionID, command, context.abort))
           jobs.add(task)
           try {
             const text = await task

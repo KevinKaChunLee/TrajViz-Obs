@@ -3,6 +3,7 @@ import { isRuntimeProbe, runtimeReply, runtimeState } from './testdata/runtime'
 import type { On, UiPane } from 'claude-code'
 import type { RefreshState } from '../types'
 import { LARGE_SESSION_TEXT, shouldRefresh, statusLine, TOO_LARGE_BYTES } from './lib/watch'
+import { liveStatus } from '../shared/statusline'
 import { SNAPSHOT } from './testdata/snapshot'
 
 const HOME = '/Users/me'
@@ -14,7 +15,7 @@ const STATE_JSON = JSON.stringify(runtimeState(VENV_PY))
 const DERIVED = `${HOME}/.claude/projects/-Users-me-p/abc.jsonl`
 const USAGE = { startedAt: 0, context: { window: 1_000_000, percent: 24 }, rateLimits: [] }
 const NOW = 1_761_150_000_000
-const LINE = 'ctx 24% · 196 tools 96% · 3 issues'
+const LINE = '🔴 × ctx 24% · cost — · 7 failed · ! edit loop · 4.8M tok · 196 tools'
 
 /** A second snapshot, told from the fixture by its step count. */
 const SECOND = { ...SNAPSHOT, counts: { ...SNAPSHOT.counts, assistant_steps: 350 } }
@@ -46,13 +47,29 @@ test('shouldRefresh: busy, too large, the debounce (and what is left of it), an 
   expect(shouldRefresh(0, IDLE, { size: 0, mtimeMs: 0 }, 0)).toEqual({ run: true })
 })
 
-test('statusLine: the engine context, the tool calls and their success, the issues', () => {
+test('the live summary uses current usage, recorded cost and a safe issue category', () => {
   expect(statusLine(SNAPSHOT, USAGE)).toBe(LINE)
-  // Without the engine's figure, TrajViz's; one issue is singular; an unknown rate is `—`.
-  const one = { ...SNAPSHOT, issues: SNAPSHOT.issues.slice(0, 1), tools: { ...SNAPSHOT.tools, calls: 49, success_rate: null } }
-  expect(statusLine(one, null)).toBe('ctx 71% · 49 tools — · 1 issue')
-  expect(statusLine({ ...SNAPSHOT, issues: [] }, { ...USAGE, context: { window: 1_000_000 } })).toBe('ctx 71% · 196 tools 96% · 0 issues')
-  expect(statusLine({ ...SNAPSHOT, counts: { ...SNAPSHOT.counts, issues: 37 } }, USAGE)).toContain('37 issues')
+  const snap = { ...SNAPSHOT, engine_usage: { cost: { usd: 1.42 } }, tools: { ...SNAPSHOT.tools, failed: 2 },
+    issues: [{ ...SNAPSHOT.issues[0]!, title: 'private file or command', category: 'blind_retry' }] }
+  expect(liveStatus(snap, 30).text).toBe('× ctx 71% · $1.42 · 2 failed')
+  expect(liveStatus(snap, 34).text).toBe('× ctx 71% $1.42 2× ! blind retry')
+  expect(statusLine(snap, null, 44, false)).toBe('× ctx 71% · $1.42 · 2 failed · ! blind retry')
+  expect(statusLine(snap, { ...USAGE, cost: { usd: 0.003 } })).toContain('~<$0.01')
+  expect(statusLine(snap, USAGE)).not.toContain('private')
+  expect(statusLine({ ...snap, issues: [], counts: { ...snap.counts, issues: 37 } }, USAGE)).toContain('37 issues')
+  expect(liveStatus(snap).tone).toBe('error')
+  const failure = { ...snap.timeline[0]!, errors: 1, turn: 1 }
+  const recovered = { ...snap, timeline: [failure, { ...failure, turn: 2, errors: 0 }] }
+  expect(liveStatus(recovered).tone).toBe('normal')
+  expect(liveStatus(recovered).text).toContain('2 failed')
+  expect(liveStatus({ ...snap, timeline: [failure] }).tone).toBe('error')
+  const clean = { ...snap, tools: { ...snap.tools, failed: 0 }, context: { ...snap.context, current_pct: 80 } }
+  expect(liveStatus(clean).tone).toBe('normal')
+  const high = { ...clean, context: { ...clean.context, current_pct: 81 } }
+  expect(statusLine(high, null)).toContain('🟠 ! ctx 81%')
+  expect(statusLine(high, null, 80, false)).not.toContain('🟠')
+  expect(liveStatus({ ...clean, context: { ...clean.context, current_pct: 80.1 } }).tone).toBe('warning')
+  for (const width of [0, 8, 16, 22, 42, 56, 80]) expect(liveStatus(snap, width).text.length).toBeLessThanOrEqual(width)
 })
 
 type Host = {
@@ -134,13 +151,13 @@ for (const suffix of ['.jsonl', '.jsonl.zst', '.jsonl.zstd', '.manifest.txt', '.
   const snapshot = { ...SNAPSHOT, transcript: { ...SNAPSHOT.transcript, path: source } }
   const h = host(on, [snapshot], source)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  await obs($, `--session ${source}`)
+  await obs($, `pane --session ${source}`)
   h.panes = [OBS_PANE]
   h.ran.length = 0
   await turnEnds($, h)
   expect(h.ran).toEqual([])
-  expect(h.toasts).toContain('obs: imported sessions use manual refresh; press r in the pane after updating the capture.')
-  await obs($, `--session ${source}`)
+  expect(h.toasts).toEqual([])
+  await obs($, `pane --session ${source}`)
   expect(h.ran.filter(argv => argv[3] === 'snapshot')).toHaveLength(1)
   expect(h.ran.find(argv => argv[3] === 'snapshot')).toContain(source)
 })
@@ -278,6 +295,7 @@ test('the settling check retries a missing first transcript and stops after one 
 test('the trailing refresh is decided afresh when it fires: watch off by then runs nothing; statusline on draws the line', { options: { statusline: true } }, async ($, on) => {
   const h = host(on, [SNAPSHOT, SECOND])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($, 'statusline on')
   await turnEnds($, h)
   expect(h.ran).toHaveLength(1)
   expect(h.statuses).toEqual([LINE])
@@ -286,13 +304,13 @@ test('the trailing refresh is decided afresh when it fires: watch off by then ru
   h.stat = { size: 2_000, mtimeMs: NOW + 1_000 }
   await h.clock.advance(1_000)
   await turnEnds($, h)
-  expect(await obs($, 'statusline off')).toBe('statusline off')
+  expect(await obs($, 'statusline off')).toBe('Status line: Off')
   await h.clock.advance(2_000)
   expect(h.ran).toHaveLength(1)
   expect(h.statuses).toEqual([LINE, undefined])
 
   // On again, a turn inside the next window, and the trailing refresh runs and draws the line.
-  expect(await obs($, 'statusline on')).toBe('statusline on')
+  expect(await obs($, 'statusline on')).toBe('Status line: On')
   await h.clock.advance(3_000)
   await turnEnds($, h)
   expect(h.ran).toHaveLength(2)
@@ -322,19 +340,57 @@ test('with the pane closed, watch alone runs nothing; watch off leaves an open p
   expect(await obs($, 'watch maybe')).toBe('Usage: /obs watch [on|off]')
 })
 
+test('status stays dormant until first use and explicit opt-out survives further snapshots and reload', async ($, on) => {
+  const h = host(on, [SNAPSHOT])
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($, 'help')
+  await turnEnds($, h)
+  expect(h.ran).toEqual([])
+  expect(h.statuses).toEqual([])
+  await obs($, 'overview')
+  await h.clock.settle()
+  expect(h.statuses.at(-1)).toBe(LINE)
+  await obs($, 'statusline off')
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($, 'overview')
+  await h.clock.settle()
+  expect(h.statuses.at(-1)).toBeUndefined()
+  h.ran.length = 0
+  await turnEnds($, h)
+  expect(h.ran).toEqual([])
+})
+
 test('statusline on runs the snapshot after a turn and pins the summary line', { options: { statusline: true } }, async ($, on) => {
   const h = host(on, [SNAPSHOT])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($, 'statusline on')
   await turnEnds($, h)
   expect(h.ran.map(r => r[3])).toEqual(['snapshot'])
   expect(h.statuses).toEqual([LINE])
   // Off clears the line; on draws it again from the latest snapshot without a run.
-  expect(await obs($, 'statusline off')).toBe('statusline off')
+  expect(await obs($, 'statusline off')).toBe('Status line: Off')
   expect(h.statuses).toEqual([LINE, undefined])
-  expect(await obs($, 'statusline on')).toBe('statusline on')
+  expect(await obs($, 'statusline on')).toBe('Status line: On')
   expect(h.statuses).toHaveLength(3)
   expect(h.statuses[2]).toBe(LINE)
   expect(h.ran).toHaveLength(1)
+})
+
+test('saved overview and pinned pane never replace the live status line or change what watch reads', async ($, on) => {
+  const path = '/saved/other.jsonl'
+  const saved = { ...SECOND, transcript: { ...SECOND.transcript, path }, tools: { ...SECOND.tools, calls: 789 } }
+  const h = host(on, [SNAPSHOT, saved, saved, { ...SNAPSHOT, tools: { ...SNAPSHOT.tools, calls: 42 } }], path)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($, 'overview')
+  await h.clock.settle()
+  await obs($, 'overview --session other')
+  await obs($, 'pane --session other')
+  await h.clock.settle()
+  expect(h.statuses).toEqual([LINE])
+  h.panes = [OBS_PANE]
+  await turnEnds($, h)
+  expect(h.ran.at(-1)).toContain(DERIVED)
+  expect(h.statuses.at(-1)).toContain('42 tools')
 })
 
 test('manual overview and pane refresh keep the enabled status line current, including an empty result', { options: { statusline: true } }, async ($, on) => {
@@ -387,7 +443,7 @@ test('setup finishes while restoring live usage is blocked, and a later off togg
   await gate.started
   try {
     expect(await setup).toContain('is set up')
-    expect(await obs($, 'statusline off')).toBe('statusline off')
+    expect(await obs($, 'statusline off')).toBe('Status line: Off')
   } finally {
     gate.release()
     await h.clock.settle()
@@ -420,7 +476,8 @@ test('session reload redraws a configured status line without waiting for live u
   const h = host(on, [SNAPSHOT])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($, 'overview')
-  await obs($, 'statusline off')
+  await h.clock.settle()
+  h.statuses.length = 0
   const blocked = blockUsage(h)
   const reload = $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await blocked.started
@@ -483,7 +540,7 @@ test('turning the status line off while its usage read is blocked keeps it clear
   const drawing = obs($, 'statusline on')
   await gate.started
   try {
-    expect(await obs($, 'statusline off')).toBe('statusline off')
+    expect(await obs($, 'statusline off')).toBe('Status line: Off')
     expect(h.statuses).toEqual([undefined])
   } finally {
     gate.release()
@@ -518,18 +575,19 @@ test('/clear completes while a status-line usage read is blocked and prevents it
 test('statusline off while a run is in flight: the finished run leaves the line cleared', { options: { statusline: true } }, async ($, on) => {
   const h = host(on, [SNAPSHOT])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($, 'statusline on')
   // The stat answers 5 s late and the snapshot 5 s after that: the run is under way for 10 s.
   h.delayMs = 5_000
   await turnEnds($, h)
   expect(h.ran).toEqual([])
   await h.clock.advance(5_000)
   expect(h.ran.map(r => r[3])).toEqual(['snapshot'])
-  expect(await obs($, 'statusline off')).toBe('statusline off')
+  expect(await obs($, 'statusline off')).toBe('Status line: Off')
   expect(h.statuses).toEqual([undefined])
   await h.clock.advance(5_000)
   // The run finished and stored its snapshot (`statusline on` draws it without a run), but drew no line.
   expect(h.statuses).toEqual([undefined])
-  expect(await obs($, 'statusline on')).toBe('statusline on')
+  expect(await obs($, 'statusline on')).toBe('Status line: On')
   expect(h.statuses).toEqual([undefined, LINE])
   expect(h.ran).toHaveLength(1)
 })
@@ -537,6 +595,7 @@ test('statusline off while a run is in flight: the finished run leaves the line 
 test('above 32 MB the watch degrades to manual and says so once', { options: { statusline: true } }, async ($, on) => {
   const h = host(on, [SNAPSHOT])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($, 'statusline on')
   h.stat = { size: TOO_LARGE_BYTES + 1, mtimeMs: NOW }
   await turnEnds($, h)
   await h.clock.advance(5_000)
@@ -552,10 +611,11 @@ test('above 32 MB the watch degrades to manual and says so once', { options: { s
 test('statusline off while the stat of a too-large session is in flight: the large-session line is not pinned', { options: { statusline: true } }, async ($, on) => {
   const h = host(on, [SNAPSHOT])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($, 'statusline on')
   h.stat = { size: TOO_LARGE_BYTES + 1, mtimeMs: NOW }
   h.delayMs = 5_000
   await turnEnds($, h)
-  expect(await obs($, 'statusline off')).toBe('statusline off')
+  expect(await obs($, 'statusline off')).toBe('Status line: Off')
   await h.clock.advance(5_000)
   expect(h.statuses).toEqual([undefined])
   // The toast is still said, once.
@@ -567,6 +627,7 @@ test('an empty refresh replaces the previous pane data and clears its status lin
   const empty = { schema_version: 1, empty: true, reason: 'no_steps', transcript: { path: DERIVED } }
   const h = host(on, [SNAPSHOT, empty])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($, 'statusline on')
   await turnEnds($, h)
   expect(await paneSteps($, 311)).toBe(true)
   h.stat = { size: 0, mtimeMs: NOW + 10_000 }
@@ -590,6 +651,7 @@ test('/clear during a watch child cannot republish the old session or its deboun
   })
   on('classic.SessionStart', () => ({}))
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await obs($, 'statusline on')
   await $.classic.SessionStart({ source: 'startup', transcript_path: DERIVED, session_id: 'abc' })
   h.delayMs = 5_000
   await turnEnds($, h)

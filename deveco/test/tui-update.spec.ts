@@ -26,6 +26,7 @@ async function fixture(initial: unknown, result: LocalUpdateResult = { state: 'a
   const applied = spyOn(LocalCheckoutUpdater.prototype, 'apply').mockResolvedValue({ state: 'updated', text: 'Fixture updated' })
   restores.push(() => checked.mockRestore(), () => applied.mockRestore())
   let status = initial, modal: Dialog | undefined, confirmations = 0, calls = 0
+  const notices: string[] = []
   const commands: Parameters<Api['keymap']['registerLayer']>[0]['commands'] = []
   const api = {
     client: { session: { status: async (input: { directory: string }, options: { signal: AbortSignal; throwOnError: boolean }) => {
@@ -36,14 +37,14 @@ async function fixture(initial: unknown, result: LocalUpdateResult = { state: 'a
     state: { path: { directory: '/fixture/project' } },
     keymap: { registerLayer: (layer: { commands: typeof commands }) => { commands.push(...layer.commands); return () => {} } },
     lifecycle: { onDispose: (dispose: () => void) => restores.push(dispose) },
-    ui: { toast() {}, dialog: { replace: (render: () => unknown) => { render() }, clear: () => { modal = undefined } },
+    ui: { toast({ message }: { message: string }) { notices.push(message) }, dialog: { replace: (render: () => unknown) => { render() }, clear: () => { modal = undefined } },
       DialogAlert: (dialog: Dialog) => { modal = dialog },
       DialogConfirm: (dialog: Dialog & { initialActive: string }) => { expect(dialog.initialActive).toBe('cancel'); confirmations++; modal = dialog },
     },
   } as unknown as Api
   await tui(api)
   return { run: (slash = 'obs-update') => commands.find(command => command.slashName === slash)!.run(),
-    dialog: () => modal, confirmations: () => confirmations, calls: () => calls, status: (value: unknown) => { status = value }, applied }
+    notices, dialog: () => modal, confirmations: () => confirmations, calls: () => calls, status: (value: unknown) => { status = value }, applied }
 }
 
 test('the version check displays short revisions and preserves the full plan for approval', async () => {
@@ -81,6 +82,16 @@ test('native updates reject busy or unrecognized session states before confirmat
     expect(h.applied).not.toHaveBeenCalled()
     restores.splice(0).reverse().forEach(restore => restore())
   }
+})
+
+test('cancelling the native confirmation acknowledges the decision without applying changes', async () => {
+  const h = await fixture({})
+  h.run()
+  await until(() => h.confirmations() === 1)
+  h.dialog()!.onCancel()
+  expect(h.notices).toContain('Cancelled — no changes made')
+  expect(h.dialog()).toBeUndefined()
+  expect(h.applied).not.toHaveBeenCalled()
 })
 
 test('a native confirmation rechecks idle status before dispatching the updater', async () => {

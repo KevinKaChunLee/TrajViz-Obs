@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { parseUpdateNoticeState, updateNoticeDue, type UpdateNotice } from './update-notice.js'
+import { parseUpdateNoticeState, reminderDue, updateNoticeDue, type UpdateNotice } from './update-notice.js'
 
 type Options = {
   directory: string
@@ -51,8 +51,8 @@ export async function checkFileUpdateNotice({ directory, key, signal, check, now
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(CHECK_TIMEOUT_MS)])
     const notice = await check(deadline).catch(() => undefined)
     if (signal.aborted || now() - startedAt >= LEASE_SLOT_MS) return
-    const result = !deadline.aborted && notice?.id !== state?.shown ? notice : undefined
-    const next = parseUpdateNoticeState({ checkedAt, shown: result?.id ?? state?.shown })
+    const result = !deadline.aborted && notice && reminderDue(state, notice.id, checkedAt) ? notice : undefined
+    const next = parseUpdateNoticeState(result ? { checkedAt, shown: result.id, shownAt: checkedAt } : { ...state, checkedAt })
     if (!next) return
     await writeFile(temp, JSON.stringify(next), { mode: 0o600, flag: 'wx' })
     await rename(temp, file)
