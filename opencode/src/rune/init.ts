@@ -12,19 +12,21 @@ import {
   resultNavigation, safeText, statusLine, TABS, type PageRequest,
 } from '../tui-model.js'
 import { renderPane } from './pane.js'
-import { execute, keyFor, rpc, update, type Job, type Origin } from './transport.js'
+import { execute, keyFor, refreshLive, rpc, update, type Job, type Origin } from './transport.js'
 
 type Result = CommandResult & PageRequest
 type State = {
   tab: number; errorsOnly: boolean; target?: Parameters<typeof followTarget>[2]; snapshot?: CommandResult['snapshot']
   initialized?: boolean; job?: Job; controller?: AbortController; progress?: string; error?: string
-  last?: Result; version?: number; timer?: ReturnType<typeof setTimeout>; draft?: string
+  last?: Result; version?: string; childRevision?: number; timer?: ReturnType<typeof setTimeout>; draft?: string
 }
+const snapshotVersion = (s: Session, v: State) => s.messagesVersion + '/' + (v.childRevision ?? 0)
 const button = (text: string, onPress: () => void, props: UiButtonProps = {}) =>
   ui.button({ text, size: 'small', onPress, ...props })
 const row = (children: UiNode[]) => ui.row({ w: 'full', align: 'center', gap: 5, wrap: true }, children)
 const note = (text: string, color: ui.Color = 'text-weak') =>
   ui.text(safeText(text), { w: 'full', color, size: 12, wrap: true, selectable: true })
+const commandText = (raw: string) => raw.trim().replace(/^\/obs(?:\s+|$)/i, '')
 
 export = plugin.defineWindow(ctx => {
   const sessions = ctx.GetService('Sessions'), server = ctx.GetService('Server')
@@ -61,6 +63,22 @@ export = plugin.defineWindow(ctx => {
     for (const { job } of states.values()) {
       if (job?.runID === runID && job.forking && !job.signal.aborted && job.current()) return job.origin
     }
+  }, (s, id) => {
+    // The parent's messagesVersion does not advance on a child's own tool calls.
+    // A child can already be in the last snapshot or newly known to Desktop.
+    const v = states.get(keyFor(s))
+    if (!v?.snapshot || v.snapshot.empty || v.target || !watch.Get()) return
+    if (!v.snapshot.agents.some(agent => agent.id === id)) {
+      const seen = new Set<string>()
+      let cursor: string | undefined = id
+      while (cursor && cursor !== s.id && !seen.has(cursor)) {
+        seen.add(cursor)
+        cursor = sessions.Get(cursor, s.serverId)?.parentId
+      }
+      if (cursor !== s.id) return
+    }
+    v.childRevision = (v.childRevision ?? 0) + 1
+    scheduled(s)
   })
 
   function gesture(s: Origin, feature: string) {
@@ -132,7 +150,7 @@ export = plugin.defineWindow(ctx => {
   }
   function scheduled(s: Session) {
     const v = states.get(keyFor(s))
-    if (!v || !current(s) || !watch.Get() || v.target || !v.snapshot || v.version === s.messagesVersion) return
+    if (!v || !current(s) || !watch.Get() || v.target || !v.snapshot || v.version === snapshotVersion(s, v)) return
     clearTimeout(v.timer)
     v.timer = setTimeout(() => {
       const active = routed()
@@ -163,7 +181,7 @@ export = plugin.defineWindow(ctx => {
   function start(raw: string, refreshing = false, back?: PageRequest, ask = false) {
     const s = routed()
     if (!s) { toast.Info('Open a session first.'); return false }
-    const args = raw.trim().replace(/^\/obs(?:\s+|$)/i, '') || 'overview'
+    const args = raw || 'overview'
     const parsed = parseArgs(args), { sub, flags, positional } = parsed
     const invalid = validateArguments(args, parsed)
     if (invalid) { toast.Error(invalid); return false }
@@ -205,7 +223,7 @@ export = plugin.defineWindow(ctx => {
     const input: RunInput = { sessionID: s.id, args, runID: job.runID }
     if (s.providerId && s.modelId) input.model = { providerID: s.providerId, id: s.modelId, ...(s.variant ? { variant: s.variant } : {}) }
     if (refreshing) input.paneSnapshot = true
-    const version = s.messagesVersion
+    const version = snapshotVersion(s, v)
     task.spawn(async () => {
       try {
         if (ask && !await job.confirm(ASK_ISSUE.title, ASK_ISSUE.message, 'Ask AI')) {
@@ -213,7 +231,10 @@ export = plugin.defineWindow(ctx => {
         }
         signal.throwIfAborted()
         if (!job.current()) return
-        const result: CommandResult = sub === 'update' ? { text: await update(ctx, job, !!flags.check) } : await execute(server, job, input)
+        // Keep the first load (potentially a long setup) and saved selections
+        // on the command path. Subsequent live refreshes need just one read.
+        const result: CommandResult = refreshing && v.snapshot && !v.target ? await refreshLive(server, job)
+          : sub === 'update' ? { text: await update(ctx, job, !!flags.check) } : await execute(server, job, input)
         signal.throwIfAborted()
         if (!job.current()) return
         if (result.snapshot) {
@@ -252,7 +273,7 @@ export = plugin.defineWindow(ctx => {
 
   ctx.AddCommand({
     id: 'obs', title: 'TrajViz Obs', description: 'Inspect this session or run /obs help',
-    section: 'session', slash: { name: 'obs', arguments: true }, requiresSession: true, run: raw => { start(raw ?? '') },
+    section: 'session', slash: { name: 'obs', arguments: true }, requiresSession: true, run: raw => { start(commandText(raw ?? '')) },
   })
   ctx.AddComposerPill({
     id: 'status', show: props => {
@@ -312,7 +333,7 @@ export = plugin.defineWindow(ctx => {
           key: 'obs-tab-' + i, variant: v.tab === i ? 'contrast' : 'ghost', pressed: v.tab === i, help: (i + 1) + ' · ' + name,
         }))
         const submit = () => {
-          const args = editor.Text().trim().replace(/^\/obs(?:\s+|$)/i, '')
+          const args = commandText(editor.Text())
           const tab = TABS.findIndex(name => name.toLowerCase() === args.toLowerCase())
           if (tab >= 0) pick(tab)
           else if (!run(args)) return
@@ -334,7 +355,7 @@ export = plugin.defineWindow(ctx => {
         if (v.target) shortcuts['0'] = () => start('')
         else shortcuts.w = () => start('watch')
         TABS.forEach((_, i) => { shortcuts[String(i + 1)] = () => pick(i) })
-        const needle = editor.Text().trim().replace(/^\/obs\s*/i, '')
+        const needle = commandText(editor.Text())
         const suggestions = needle && !needle.includes(' ') ? SUBCOMMANDS.filter(c => c.startsWith(needle) && c !== needle).slice(0, 4) : []
         // Keep focus on a stable parent when the keyed scroll area changes.
         // Native frames leave command-field keystrokes to the editor.

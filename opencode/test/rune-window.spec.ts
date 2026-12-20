@@ -7,8 +7,11 @@ import type { CommandResult, RunInput } from '../src/rpc.js'
 const source = readFileSync(new URL('../dist/gui/init.js', import.meta.url), 'utf8')
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 function signal() {
-  const listeners: Function[] = []
-  return { Connect(fn: Function) { listeners.push(fn) }, Fire(...args: unknown[]) { listeners.forEach(fn => fn(...args)) }, Version: () => 0 }
+  const listeners = new Set<Function>()
+  return {
+    Connect(fn: Function) { listeners.add(fn); return { Disconnect: () => listeners.delete(fn) } },
+    Fire(...args: unknown[]) { listeners.forEach(fn => fn(...args)) }, Version: () => 0,
+  }
 }
 
 // Exercise the actual published entry with just the two modules exposed by the host.
@@ -30,7 +33,9 @@ function windowHost() {
   const results: CommandResult[] = [], requests: RunInput[] = [], methods: string[] = [], notices: string[] = []
   const dialogs: Record<string, any> = {}, prefs = new Map<string, boolean>()
   let open = '', text = '', focus = '', panel: any, command: any, pill: any
-  const sessions = { Routed: () => session, Changed: signal(), RoutedChanged: signal() }
+  const events = signal()
+  const sessions = { Routed: () => session, Changed: signal(), RoutedChanged: signal(),
+    Get: (id: string) => id === 'ses_child' ? { parentId: 'ses_main' } : undefined }
   const editor = { Changed: signal(), Version: () => 0, Text: () => text,
     SetText(value: string) { text = value; editor.Changed.Fire(value) } }
   const services = {
@@ -39,11 +44,12 @@ function windowHost() {
       Close() { const id = open; open = ''; dialogs[id]?.onDismiss?.() },
     },
     Server: {
-      Connected: signal(), OnEvent: signal,
+      Connected: signal(), OnEvent: (type: string) => type === 'rpc.trajviz-obs.' ? events : signal(),
       async RpcAsync(_: string, method: string, input: RunInput) {
         methods.push(method)
         if (method === 'start') requests.push(input)
-        const output = method === 'poll' ? { state: 'finished', result: results.shift() } : {}
+        const output = method === 'poll' ? { state: 'finished', result: results.shift() }
+          : method === 'snapshot' ? results.shift()?.snapshot : {}
         return { ok: true, json: { output } }
       },
     },
@@ -68,6 +74,9 @@ function windowHost() {
   const find = (title: string) => items().find(n => n.text === title)
   return {
     requests, results, methods, command, prefs, notices, editor, items, find, focus: () => focus,
+    changed(sessionID: string, serverId = 'local') {
+      events.Fire({ type: 'rpc.trajviz-obs.changed', serverId, directory: '/project', data: { sessionID } })
+    },
     press: (text: string) => find(text).onPress(),
     submit(value: string) { editor.SetText(value); items().find(n => n.kind === 'field').onSubmit() },
     pill: () => pill.show({ sessionId: session.id }), dialog: () => open,
@@ -113,13 +122,16 @@ test.each([['run.json', '134678909812345678901234', 'run.json'], ['ses_sa', 'ses
   'saved panel retains the correct target for %s across refreshes and refuses live auto-fix', async (selector, id, expected) => {
     const h = windowHost()
     h.results.push({ text: '', snapshot: SNAPSHOT, sessionID: id }, { text: '', snapshot: SNAPSHOT, sessionID: id })
-    h.command.run('pane --session ' + selector)
+    h.command.run('/obs pane --session ' + selector)
     await h.settle()
     expect(h.pill()).toBeUndefined()
     h.press('Refresh')
     await h.settle()
     expect(h.requests[1]!.args).toContain(expected)
-    h.submit('auto_fix')
+    h.submit('/obs /obs auto_fix')
+    expect(h.requests).toHaveLength(2)
+    expect(h.notices.at(-1)).toContain("Unknown subcommand '/obs'")
+    h.submit('/obs auto_fix')
     expect(h.requests).toHaveLength(2)
     expect(h.notices.at(-1)).toContain('live session')
     h.results.push({ text: '', snapshot: SNAPSHOT })
@@ -175,21 +187,45 @@ test('a restored visible panel seeds one snapshot even without an initial focus 
   expect(h.pill()).toBeDefined()
 })
 
-test('Desktop 2.6.5 summary events refresh the routed run, coalesce changes and obey Watch off', async () => {
+test('Watch coalesces summary events without retaining jobs and stops when disabled', async () => {
   const h = windowHost()
-  h.results.push({ text: '', snapshot: SNAPSHOT }, { text: '', snapshot: SNAPSHOT })
+  h.results.push({ text: '', snapshot: SNAPSHOT },
+    { text: '', snapshot: { ...SNAPSHOT, context: { ...SNAPSHOT.context, current_pct: 93 } } })
   h.command.run('')
   await h.settle()
   h.turn()
   h.turn()
   await new Promise(resolve => setTimeout(resolve, 550))
   await h.settle()
-  expect(h.requests.map(r => r.paneSnapshot)).toEqual([undefined, true])
+  expect(h.requests.map(r => r.paneSnapshot)).toEqual([undefined])
+  expect(h.methods.filter(method => method === 'snapshot')).toHaveLength(1)
+  expect(h.pill().label).toContain('93%')
   h.press('Watch on')
   h.turn()
   await new Promise(resolve => setTimeout(resolve, 550))
   await h.settle()
-  expect(h.requests).toHaveLength(2)
+  expect(h.methods.filter(method => method === 'snapshot')).toHaveLength(1)
+  expect(h.requests).toHaveLength(1)
+})
+
+test('Watch follows only the linked children on the active server without needing a new parent message', async () => {
+  const h = windowHost()
+  const snapshot = { ...SNAPSHOT, agents: [{ ...SNAPSHOT.agents[0]!, id: 'ses_known' }] }
+  h.results.push({ text: '', snapshot }, { text: '', snapshot }, { text: '', snapshot })
+  h.command.run('')
+  await h.settle()
+  for (const id of ['ses_known', 'ses_child']) {
+    h.changed(id)
+    h.changed(id)
+    await new Promise(resolve => setTimeout(resolve, 550))
+    await h.settle()
+  }
+  expect(h.methods.filter(method => method === 'snapshot')).toHaveLength(2)
+  h.changed('ses_child', 'other-server')
+  h.changed('ses_unrelated')
+  await new Promise(resolve => setTimeout(resolve, 550))
+  await h.settle()
+  expect(h.methods.filter(method => method === 'snapshot')).toHaveLength(2)
 })
 
 test('cross-tab keyboard actions keep a stable focus target outside the command field', async () => {

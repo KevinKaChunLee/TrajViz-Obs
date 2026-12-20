@@ -58,16 +58,18 @@ function toolSelection(row: Row): string {
   return line(step(row.step), clip(command, 80), hint)
 }
 
+// Summarize each ranking separately so a full latency list never crowds out the others.
+const ranking = (title: string, rows: Row[] | undefined, value: (r: Row) => string) =>
+  rows?.length ? line(title, ...rows.map(r => `#${fmtInt(number(r.index))} ${value(r)}`)) : ''
+const costRanking = (rows?: Row[]) => ranking('Highest cost', rows, r => costText(typeof r.usd === 'number'
+  ? { usd: r.usd, source: r.source === 'estimate' ? 'estimate' : undefined } : undefined, 4))
+
 function hotspots(data: Patterns['hotspots']): string[] {
   if (Array.isArray(data)) return data.map(row => line(text(row.file), quantity(number(row.touches), 'touch', 'touches')))
-  // Summarize each ranking separately so a full latency list never crowds out the others.
-  const ranking = (title: string, rows: Row[] | undefined, value: (r: Row) => string) =>
-    rows?.length ? line(title, ...rows.map(r => `#${fmtInt(number(r.index))} ${value(r)}`)) : ''
   return [
     ranking('Slowest', data.slowest, r => fmtSecs(number(r.duration))),
     ranking('Most tokens', data.heaviest?.filter(r => r.role !== 'user'), r => fmtCompact(number(r.tokens_total))),
-    ranking('Highest cost', data.costliest, r => costText(typeof r.usd === 'number'
-      ? { usd: r.usd, source: r.source === 'estimate' ? 'estimate' : undefined } : undefined, 4)),
+    costRanking(data.costliest),
     ranking('Lowest cache read', data.lowest_cache_read, r => fmtPct(percent(r.cache_ratio))),
     ranking('Context growth', data.top_growth, r => typeof r.growth === 'number' ? `+${fmtCompact(r.growth)}` : '—'),
   ].filter(Boolean)
@@ -141,6 +143,12 @@ export function patternSections(snap: Snapshot): PatternSection[] {
     ? 'No recurring problems or unusual spikes in the recorded data.'
     : 'No recurring problems or unusual spikes found.')
   if (limited) lines.push('Missing evidence · /obs view data_quality')
+  // Native step prices are only in the snapshot, outside the engine's hotspots view.
+  const prices = snap.patterns.hotspots
+  if (!Array.isArray(prices)) {
+    const costs = costRanking(prices.costliest?.filter(r => (number(r.usd) ?? -1) >= 0))
+    if (costs) lines.push(costs)
+  }
   if (snap.availability?.hotspots?.status !== 'unavailable') lines.push('Step rankings · /obs view hotspots')
   if (lines.length) sections.push({
     title: unavailable ? 'Patterns unavailable' : limited ? 'Partial data' : sections.length ? 'Explore' : 'Patterns',

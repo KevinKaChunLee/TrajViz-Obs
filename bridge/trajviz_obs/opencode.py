@@ -160,8 +160,14 @@ def _tool(part: dict, sid: str, mid: str) -> dict:
         error_type = error_type or error.get("type")
     time = _dict(part.get("time"))
     state["time"] = {"start": time.get("ran"), "end": time.get("completed")}
-    if "content" in state:
+    if isinstance(state.get("content"), (str, list)):
         state["output"] = _content_text(state["content"])
+    # The generic parser normalizes absent results to "" and arguments to {}.
+    # Preserve the distinction between a known empty search and missing data.
+    if state.get("output") is None:
+        state["metadata"] = {**_dict(state.get("metadata")), "_output_observed": False}
+    if state.get("input") is None:
+        state["metadata"] = {**_dict(state.get("metadata")), "_input_observed": False}
     exit_code = _dict(state.get("metadata")).get("exit")
     if _number(exit_code) and exit_code != 0:
         # V2 shell tools complete successfully as host operations even when

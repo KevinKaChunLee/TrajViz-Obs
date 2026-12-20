@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
-import { execute, rpc, update } from '../src/rune/transport.js'
+import { SNAPSHOT } from '../../hooks/testdata/snapshot.js'
+import { execute, refreshLive, rpc, update } from '../src/rune/transport.js'
 
 const origin = { id: 'ses_main', directory: '/project', serverId: 'local' }
 const runID = '5f37d8f7-6f7e-4254-935f-44d9af37b7be'
@@ -17,6 +18,7 @@ afterEach(() => {
 function host(...responses: unknown[]) {
   const calls: [string, object, boolean][] = [], prompts: string[][] = [], progress: string[] = []
   const controller = new AbortController()
+  const listeners = new Set<(event: object) => void>()
   const actions = { current: true, approve: () => true }
   const job = {
     origin, runID, signal: controller.signal, forking: false, current: () => actions.current,
@@ -24,9 +26,13 @@ function host(...responses: unknown[]) {
     progress: (line: string) => progress.push(line),
   }
   const server = {
+    OnEvent: () => ({ Connect(fn: (event: object) => void) {
+      listeners.add(fn)
+      return { Disconnect: () => listeners.delete(fn) }
+    } }),
     async RpcAsync(id: string, method: string, input: object, scope: object) {
       expect(id).toBe('trajviz-obs')
-      expect(scope).toEqual({ server: origin.serverId, directory: origin.directory, timeout: 60 })
+      expect(scope).toEqual({ server: origin.serverId, directory: origin.directory, timeout: method === 'snapshot' ? 300 : 60 })
       calls.push([method, input, job.forking])
       if (method === 'cancel') return { ok: true, json: { output: { cancelled: true } } }
       const result = await responses.shift()
@@ -36,8 +42,39 @@ function host(...responses: unknown[]) {
     },
   } as unknown as Parameters<typeof execute>[0]
   const run = (args = request.args) => execute(server, job, { ...request, args })
-  return { calls, prompts, progress, actions, controller, job, server, run, methods: () => calls.map(c => c[0]) }
+  return { calls, prompts, progress, actions, controller, job, server, run, listeners, methods: () => calls.map(c => c[0]) }
 }
+
+test('live refresh uses one uncached snapshot read and scopes progress to its server, workspace and run', async () => {
+  const h = host(SNAPSHOT)
+  const result = refreshLive(h.server, h.job)
+  const event = { type: 'rpc.trajviz-obs.progress', serverId: origin.serverId, directory: origin.directory }
+  const data = { runID, text: 'Reading history' }
+  for (const fire of h.listeners) {
+    fire({ ...event, data, serverId: 'another' })
+    fire({ ...event, data, directory: '/another' })
+    fire({ ...event, data: { ...data, runID: 'unrelated' } })
+    fire({ ...event, data: { data } })
+    fire({ ...event, data: { runID, text: 'Preparing snapshot' } })
+  }
+  expect((await result).snapshot).toEqual(SNAPSHOT)
+  h.controller.abort()
+  expect(h.progress).toEqual(['Reading history', 'Preparing snapshot'])
+  expect(h.listeners.size).toBe(0)
+  expect(h.calls).toEqual([['snapshot', { sessionID: origin.id, progressID: runID }, false]])
+})
+
+test('cancelling a live read releases the pane before the reply and cancels only that snapshot', async () => {
+  let finish!: (response: object) => void
+  const h = host(new Promise(resolve => { finish = resolve }))
+  const result = refreshLive(h.server, h.job)
+  h.controller.abort()
+  await expect(result).rejects.toThrow()
+  expect(h.listeners.size).toBe(0)
+  expect(h.methods()).toEqual(['snapshot', 'cancel'])
+  expect(h.calls[1]![1]).toEqual({ runID })
+  finish({ empty: true })
+})
 
 test.each(['planning', 'approval', 'declined'])('Rune discards the paid plan on session change or refusal · %s', async when => {
   const h = host({ accepted: true }, finished(plan))

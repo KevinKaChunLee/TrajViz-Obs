@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from agent_trajviz.insight.metrics import step_duration_excluding_spawn
 
 from trajviz_obs.compat import load_run
 from trajviz_obs.pattern_insights import bilingual_insights, pattern_insights
@@ -89,6 +90,27 @@ def test_unreliable_error_text_does_not_imply_identical_errors():
     assert pattern_insights(trace(), built=built)[0]["title"] == "Failures clustered"
 
 
+@pytest.mark.parametrize("inputs", ["unavailable", "partial", "observed"])
+def test_capture_needs_observed_inputs_for_retries_and_outputs_for_matching_errors(inputs):
+    run = trace(2)
+    for step in run.steps:
+        step["tool_calls"] = [{"input": {}, "metadata": {"_otel": {"fields": {"tool_inputs": inputs}}}}]
+    built = {"issues": view([{"source_id": "antipattern:blind_retry:0", "steps": [0, 1]}]),
+             "failure_patterns": view([{"steps": [0, 1]}]),
+             "error_clusters": view({"reliable": False}, "unavailable"),
+             "failure_chains": view({"chains": [{"steps": [0, 1]}]})}
+    item, = pattern_insights(run, built=built)
+    assert item["title"] == ("Unchanged retries" if inputs == "observed" else "Failures clustered")
+
+
+def test_retry_does_not_assign_another_agents_failures_to_the_same_call():
+    run = trace(4)
+    for step in run.steps[:2]:
+        step["agent"] = "child"
+    built = {"issues": view([{"source_id": "antipattern:blind_retry:0", "steps": [0, 1, 2, 3]}])}
+    assert pattern_insights(run, built=built) == []
+
+
 def test_longest_single_tool_time_and_positive_measurements_only():
     run = trace()
     built = {"step_durations": timings(1, 2, 3, 10, None, 0, -1)}
@@ -101,6 +123,31 @@ def test_longest_single_tool_time_and_positive_measurements_only():
     run.steps[3]["tool_calls"] = [{"time_start": 1000, "time_end": 9500}]
     item, = pattern_insights(run, built=built)
     assert item["title"] == "Long tool call" and "8.5s" in item["evidence"]
+
+
+def test_skip_delegation_and_nested_calls_when_explaining_adjusted_step_time():
+    run = trace(4)
+    calls = [{"tool_name": "subagent", "duration_ms": 9000}]
+    run.steps[3].update(duration=19, tool_calls=calls)
+    seconds = step_duration_excluding_spawn(run.steps[3])
+    assert seconds == 10
+    built = {"step_durations": timings(1, 1, 1, seconds)}
+    item, = pattern_insights(run, built=built)
+    assert item["title"] == "Slow step"
+    calls.append({"duration_ms": 8000, "metadata": {"pi_nested_parent_id": "outer"}})
+    item, = pattern_insights(run, built=built)
+    assert item["title"] == "Slow step"
+    calls.append({"tool_name": "bash", "duration_ms": 6000})
+    item, = pattern_insights(run, built=built)
+    assert item["title"] == "Long tool call" and "6.0s" in item["evidence"]
+
+
+@pytest.mark.parametrize("source", [{"timing_source": "model_request"}, {"_otel": {"kind": "model_request"}}])
+def test_model_request_timings_do_not_include_tools(source):
+    run = trace(4)
+    run.steps[3].update(source, tool_calls=[{"tool_name": "bash", "duration_ms": 9000}])
+    item, = pattern_insights(run, built={"step_durations": timings(1, 1, 1, 10)})
+    assert item["title"] == "Slow model request" and "10.0s" in item["evidence"]
 
 
 def test_separate_estimates_from_provider_costs_and_suppress_tiny_spikes():

@@ -391,6 +391,39 @@ def test_incomplete_assistant_keeps_usage_and_timing_unknown(tmp_path):
     assert "Total Tokens" in step["_metrics_unavailable_fields"]
 
 
+@pytest.mark.parametrize(("result", "empty"), [
+    ({}, False), ({"content": None}, False), ({"output": None}, False),
+    ({"content": None, "output": "match"}, False), ({"content": []}, True), ({"output": ""}, True),
+])
+def test_search_streak_requires_recorded_empty_results(tmp_path, result, empty):
+    from trajviz_obs.pattern_insights import pattern_insights
+
+    messages = [assistant(str(i), created=i * 1700, completed=i * 1700 + 1300, content=[{
+        "type": "tool", "id": str(i), "name": "grep",
+        "state": {"status": "completed", "input": {"pattern": str(i)}, **result},
+    }]) for i in range(3)]
+    path = tmp_path / "search.json"
+    path.write_text(json.dumps(native(messages=messages)))
+    run = load_run(str(path))
+    assert bool(run.view("fruitless_streaks").data) == empty
+    assert [finding["title"] for finding in pattern_insights(run)] == (["Searches stalled"] if empty else [])
+
+
+@pytest.mark.parametrize(("arguments", "expected"), [
+    ({}, "Failures clustered"), ({"input": {"command": "pwd"}}, "Unchanged retries"),
+])
+def test_failed_calls_need_observed_arguments_to_be_ranked_as_retries(tmp_path, arguments, expected):
+    from trajviz_obs.pattern_insights import pattern_insights
+
+    messages = [assistant(str(i), created=i * 1700, completed=i * 1700 + 1300, content=[{
+        "type": "tool", "id": str(i), "name": "shell",
+        "state": {"status": "error", "error": "failed", **arguments},
+    }]) for i in range(3)]
+    path = tmp_path / "retry.json"
+    path.write_text(json.dumps(native(messages=messages)))
+    assert [finding["title"] for finding in pattern_insights(load_run(str(path)))] == [expected]
+
+
 @pytest.mark.parametrize("status", ["pending", "running", "streaming"])
 def test_unfinished_native_tool_outcome_stays_unknown_in_upstream_nullable_views(tmp_path, status):
     message = assistant(completed=None, content=[{
@@ -524,7 +557,7 @@ def test_structured_native_tool_error_has_a_readable_message_and_retains_full_ev
     run = load_run(str(path))
     call = run.steps[0]["tool_calls"][0]
     assert call["error"] == error["message"] and call["error_type"] == "tool.execution"
-    assert call["metadata"] == {"existing": "preserved", "_trajviz_obs_native_error": error}
+    assert call["metadata"] == {"existing": "preserved", "_trajviz_obs_native_error": error, "_output_observed": False}
     code, snapshot = run_cli(["snapshot", "--transcript", str(path)])
     assert code == 0
     issue = next(row for row in snapshot["issues"] if row["kind"] == "error")

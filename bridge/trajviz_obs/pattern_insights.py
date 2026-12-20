@@ -12,7 +12,8 @@ from statistics import median
 from typing import Any, NamedTuple
 
 from agent_trajviz import Trajectory
-from agent_trajviz.insight.metrics import tool_call_duration_ms
+from agent_trajviz.insight.metrics import tool_call_stats_duration_ms
+from agent_trajviz.insight.telemetry_quality import is_otel_step, tool_field_observed
 
 from .native_quality import context_identity, project_view
 from .opencode import _number
@@ -89,7 +90,7 @@ def _groups(agents, indices, minimum=2):
             yield sorted(group)
 
 
-def _behavior(views, agents):
+def _behavior(views, agents, steps):
     # A single tool error can also appear as a cluster and a chain. Prefer the
     # most specific explanation. Never echo commands, paths or raw error bodies.
     for issue in _rows(views.get("issues")):
@@ -100,6 +101,14 @@ def _behavior(views, agents):
         detector = source.split(":", 2)[1]
         for group in _groups(agents, ids):
             if detector == "blind_retry":
+                # The detector compares normalized inputs across the whole trace.
+                # Missing arguments can both normalize to {}, and another agent
+                # may account for all failures in a mixed-agent run.
+                if len(group) != len(ids) or any(
+                    not tool_field_observed(call, "tool_inputs")
+                    for i in group for call in _rows(steps[i].get("tool_calls"))
+                ):
+                    continue
                 yield _Finding("retry", group, ("Unchanged retries", "重复提交相同调用"),
                        (f"One failed call and its retries spanned {len(group)} steps.",
                         f"同一调用失败后反复重试，涉及 {len(group)} 个步骤。"),
@@ -155,10 +164,6 @@ def _behavior(views, agents):
 
     for key in ("failure_patterns", "failure_chains"):
         cluster = key == "failure_patterns"
-        reliability = views.get("error_clusters")
-        if cluster and isinstance(reliability, dict) and reliability.get("reliable") is False:
-            # Some hosts normalize unrelated errors to the same string.
-            continue
         for row in _rows(views.get(key), None if cluster else "chains"):
             ids = row.get("steps")
             for group in _groups(agents, ids if isinstance(ids, list) else ()):
@@ -248,8 +253,17 @@ def _measurements(views, agents, steps, costs):
         peak, i = max(samples)
         typical = median(n for n, _ in samples)
         if metric == "time" and peak >= max(5, typical * 3):
-            # Tool calls may overlap. Do not sum them or infer model time.
-            durations = (tool_call_duration_ms(t) for t in _rows(steps[i].get("tool_calls")))
+            # The duration chart measures model requests separately from their tools.
+            step = steps[i]
+            if step.get("timing_source") == "model_request" or is_otel_step(step):
+                yield _Finding("time", [i], ("Slow model request", "模型请求耗时突增"),
+                       (f"{peak:.1f}s vs this agent’s median of {typical:.1f}s.",
+                        f"耗时 {peak:.1f} 秒，该智能体的中位数为 {typical:.1f} 秒。"),
+                       ("Compare response length and latency with nearby requests to the same model.",
+                        "对比同一模型前后请求的回复长度和延迟。"), peak - typical)
+                continue
+            # Step durations exclude delegation waits. Nested calls overlap their parent.
+            durations = (tool_call_stats_duration_ms(t) for t in _rows(step.get("tool_calls")))
             longest = max((ms / 1000 for ms in durations if _number(ms)), default=0)
             if peak / 2 <= longest <= peak:
                 yield _Finding("time", [i], ("Long tool call", "工具调用耗时较长"),
@@ -296,11 +310,16 @@ def bilingual_insights(run: Trajectory, *, built=None, costs=None) -> dict[str, 
         built = {k: project_view(run, v) for k, v in run.views(only=_VIEWS).items()}
     views = {k: v.data for k, v in built.items() if k in _VIEWS
              and (v.availability or {}).get("status") != "unavailable"}
+    # Missing outputs and some hosts' normalized errors can collapse unrelated
+    # failures to the same string. Consecutive failures remain observable.
+    clusters = views.get("error_clusters")
+    if "error_clusters" in built and (not isinstance(clusters, dict) or clusters.get("reliable") is not True):
+        views.pop("failure_patterns", None)
     steps = {s["index"]: s for s in run.steps if type(s.get("index")) is int and s["index"] >= 0}
     # Claude children can share a session. OpenCode children can share an agent name.
     agents = {i: (s.get("session_id"), s.get("agent")) for i, s in steps.items()
               if s.get("role") == "assistant" and not s.get("is_compaction_checkpoint")}
-    candidates = [*_behavior(views, agents),
+    candidates = [*_behavior(views, agents, steps),
                   *_measurements(views, agents, steps, step_costs(run) if costs is None else costs)]
     candidates.sort(key=lambda f: (_PRIORITY.index(f.kind), -f.magnitude, -len(f.steps), -f.steps[-1]))
     result: dict[str, list[dict]] = {"en": [], "zh": []}

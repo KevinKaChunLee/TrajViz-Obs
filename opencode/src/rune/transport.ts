@@ -1,5 +1,6 @@
 import type { CommandResult, JobPoll, RunInput } from '../rpc.js'
 import type { LocalUpdatePoll, LocalUpdateResult } from '../shared/local-update.js'
+import { record } from '../collect.js'
 import { fixReview } from '../fix-review.js'
 import { parseArgs } from '../shared/args.js'
 import { clean, display, localQuestion, localSummary } from '../update-review.js'
@@ -14,7 +15,7 @@ export async function rpc<T>(server: ServerService, origin: Origin, method: stri
   for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted()
     const res = await server.RpcAsync<{ output?: T; message?: string; type?: string }>('trajviz-obs', method, input,
-      { server: origin.serverId, directory: origin.directory, timeout: 60 })
+      { server: origin.serverId, directory: origin.directory, timeout: method === 'snapshot' ? 300 : 60 })
     signal?.throwIfAborted()
     if (res.ok && res.json?.output !== undefined) return res.json.output
     if (res.json?.type !== 'rpc.unavailable' || attempt >= 6) {
@@ -37,6 +38,39 @@ export type Job = {
 async function approve(job: Job, title: string, body: string, label: string) {
   const current = () => !job.signal.aborted && job.current()
   return current() && await job.confirm(title, body, label) && current()
+}
+
+// Watch can refresh hundreds of times in one session. Read the snapshot
+// directly so these requests never consume the server's retained command IDs.
+export async function refreshLive(server: ServerService, job: Job): Promise<CommandResult> {
+  const { origin, runID, signal } = job
+  signal.throwIfAborted()
+  const type = 'rpc.trajviz-obs.progress'
+  const listener = server.OnEvent<unknown>(type, { server: origin.serverId }).Connect(event => {
+    if (event.type !== type || event.serverId !== origin.serverId ||
+        (event.directory && event.directory !== origin.directory) || signal.aborted || !job.current()) return
+    const payload = record(event.data)
+    const { runID: id, text } = payload.runID == null ? record(payload.data) : payload
+    if (id === runID && typeof text === 'string') job.progress(display(text))
+  })
+  // RpcAsync doesn't accept an AbortSignal. Release the pane immediately
+  // even when the connection drops before the server acknowledges cancel.
+  let cancel!: () => void
+  const stopped = new Promise<never>((_, reject) => {
+    cancel = () => {
+      reject(signal.reason)
+      void rpc(server, origin, 'cancel', { runID }).catch(() => {})
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+  })
+  try {
+    const read = rpc<NonNullable<CommandResult['snapshot']>>(server, origin, 'snapshot',
+      { sessionID: origin.id, progressID: runID }, signal)
+    return { text: '', snapshot: await Promise.race([read, stopped]) }
+  } finally {
+    listener.Disconnect()
+    signal.removeEventListener('abort', cancel)
+  }
 }
 
 export async function execute(server: ServerService, job: Job, input: RunInput): Promise<CommandResult> {

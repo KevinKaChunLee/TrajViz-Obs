@@ -43,19 +43,24 @@ async function fork(server: ServerService, origin: Origin, requestID: string, cu
 }
 
 /** Only the window holding a pending, approved apply may create its fork. */
-export function connectEvents(ctx: WindowContext, pending: (runID: string) => Origin | undefined): void {
+export function connectEvents(ctx: WindowContext, pending: (runID: string) => Origin | undefined,
+  childChanged?: (session: Session, childID: string) => void): void {
   const server = ctx.GetService('Server'), sessions = ctx.GetService('Sessions')
   const captures = new Set<string>(), forks = new Set<string>()
   const prefix = 'rpc.trajviz-obs.'
   server.OnEvent<unknown>(prefix, { server: '*' }).Connect(async event => {
-    if (event.type !== prefix + 'capture' && event.type !== prefix + 'fork') return
+    if (event.type !== prefix + 'capture' && event.type !== prefix + 'fork' && event.type !== prefix + 'changed') return
     const payload = record(event.data)
     const { sessionID, requestID, runID } = payload.sessionID == null ? record(payload.data) : payload
-    if (typeof sessionID !== 'string' || !sessionID.startsWith('ses') || typeof requestID !== 'string' ||
-        !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(requestID)) return
+    if (typeof sessionID !== 'string' || !sessionID.startsWith('ses')) return
     const routed = sessions.Routed()
     if (!routed?.directory || routed.serverId !== event.serverId ||
         (event.directory && event.directory !== routed.directory)) return
+    if (event.type === prefix + 'changed') {
+      if (sessionID !== routed.id) childChanged?.(routed, sessionID)
+      return
+    }
+    if (typeof requestID !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(requestID)) return
     const origin = { id: sessionID, serverId: routed.serverId, directory: routed.directory }
     const current = () => matches(sessions.Routed(), routed)
     try {

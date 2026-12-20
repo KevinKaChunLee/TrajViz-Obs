@@ -216,6 +216,28 @@ describe('native pane data', () => {
     }
   })
 
+  test('Patterns keeps native step prices in the footer, separate from ranked findings', () => {
+    const snap = structuredClone(SNAPSHOT)
+    snap.engine_usage = { cost: { usd: 23.45 } }
+    snap.patterns.hotspots = {
+      costliest: [{ index: 8, usd: 1.42 }, { index: 5, usd: .003, source: 'estimate' },
+        { index: 0, usd: 0 }, { index: 3, usd: null }],
+    }
+    const finding = { title: 'Slow step', evidence: 'Long wait.', action: 'Inspect timing.', steps: [7] }
+    for (const insights of [[], [finding]]) {
+      snap.patterns.insights = insights
+      for (const layout of ['text', 'terminal', 'desktop'] as const) {
+        const view = sections(snap, 3, 36, layout)
+        const footer = view[insights.length]!
+        expect(footer.title).toBe(insights.length ? 'Explore' : 'Patterns')
+        expect(footer.lines).toContain('Highest cost · #8 $1.42 · #5 ~$0.0030 · #0 $0.00')
+        expect(view.flatMap(s => s.citations ?? [])).toEqual(insights.length ? [7] : [])
+      }
+    }
+    snap.patterns.hotspots = {}
+    expect(sections(snap, 3, 36).flatMap(s => s.lines).join(' ')).not.toContain('Highest cost')
+  })
+
   test('Patterns separates an empty ranking from restricted or unavailable evidence', () => {
     const snap = structuredClone(SNAPSHOT)
     snap.patterns.insights = []
