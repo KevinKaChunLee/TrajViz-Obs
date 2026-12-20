@@ -31,7 +31,7 @@ const plugin: HostPlugin = async (ctx, rawOptions = {}) => {
     tool: {
       obs: {
         description: 'Inspect the current DevEco Code session using TrajViz. Read-only diagnostics and a local browser dashboard; no extra model calls. Use command "help" for options.',
-        args: { command: z.string().max(8192).optional().describe('overview, dashboard, issues, issue_export, health, agents, context, timeline, view, brief, json, sessions, doctor, update --check, or help') },
+        args: { command: z.string().max(8192).optional().describe('overview, dashboard, issues, issue_export, health, patterns, agents, context, timeline, view, brief, json, sessions, doctor, update --check, or help') },
         async execute(args, context) {
           if (disposed) return 'TrajViz Obs is unloading. Restart DevEco Code.'
           const command = typeof args.command === 'string' ? args.command : ''

@@ -76,7 +76,7 @@ To remove the Git installation, run `pi remove git:github.com/rshu/TrajViz-Obs`;
 | Check or install plugin updates | `/obs update --check`, `/obs update` |
 | List every command and option | `/obs help all` |
 
-On **3 · Issues**, use **j/k** to select a finding, **[** or **]** to change the cited step, **e** to inspect it, **i** for one-off AI fix suggestions, and **a** to preview an eligible fix. **4 · Patterns** ranks steps by duration, token use and recorded cost. **7 · Timeline** shows recent steps newest first. Press **e** to toggle errors only or **g**, a step number and **Enter** to inspect a step.
+On **3 · Issues**, use **j/k** to select a finding, **[** or **]** to change the cited step, **e** to inspect it, **i** for one-off AI fix suggestions, and **a** to preview an eligible fix. **4 · Patterns** and `/obs patterns` explain recurring behavior and unusual spikes, with cited steps and a next check. Use `/obs view hotspots` for raw rankings. **7 · Timeline** shows recent steps newest first. Press **e** to toggle errors only or **g**, a step number and **Enter** to inspect a step.
 
 | Pane action | Keys |
 | --- | --- |

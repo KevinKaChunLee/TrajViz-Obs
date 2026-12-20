@@ -14,7 +14,7 @@ import { clip, displayText, failureSummary, fmtCompact, fmtInt, fmtPct, fmtTime,
 import { isEmpty } from '../lib/snapshot'
 import { toggleWatch, writePaneTab } from '../lib/state'
 import { reportTelemetry, telemetryConsentAtStart, type OutcomeTracker } from '../lib/telemetry'
-import { clearInspection, inspectionMode, issueLink, issuesBody, previewShortcut, revealTop, timelineBody, type Inspection } from './inspection'
+import { clearInspection, inspectionMode, issueLink, issuesBody, previewShortcut, revealTop, showStep, timelineBody, type Inspection } from './inspection'
 import { patternSections } from '../../shared/patterns'
 import {
   ContextBlock,
@@ -228,14 +228,20 @@ function toolsBody({ els, snap, columns }: Body): RenderElement {
 }
 
 /** Tab 4: curated pattern summaries that wrap in a narrow dock. */
-function patternsBody({ els, snap }: Body): RenderElement {
-  const { Box, Text } = els
+function patternsBody($: EngineInterface, b: Body): RenderElement {
+  const { Box, Button, Text } = b.els
+  const sections = patternSections(b.snap)
+  const first = sections.find(s => s.citations?.length)
   return (
     <Box flexDirection="column" gap={1}>
-      {patternSections(snap).map(s => (
+      {sections.map((s, rank) => (
         <Box flexDirection="column">
-          <Text weight="semibold">{s.title}</Text>
+          <Text weight="semibold" wrap="wrap">{s.title}</Text>
           {s.lines.map(line => <Text wrap="wrap">{line}</Text>)}
+          {s.citations?.length ? <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
+            {s.citations.map((step, i) => <Button key={`pattern:${rank}:${step}`} label={`Step ${step}`} plain
+              {...(s === first && i === 0 ? { hotkey: 'e' } : {})} onPress={() => showStep($, b, step, -1, s.citations)} />)}
+          </Box> : null}
         </Box>
       ))}
     </Box>
@@ -291,7 +297,7 @@ function tabBody($: EngineInterface, tab: number, b: Body): RenderElement {
     case 3:
       return issuesBody($, b)
     case 4:
-      return patternsBody(b)
+      return patternsBody($, b)
     case 5:
       return agentsBody(b)
     case 6:

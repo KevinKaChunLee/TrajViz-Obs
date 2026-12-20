@@ -41,6 +41,20 @@ describe('result pages', () => {
     expect(pages.add({ data: { rows_total: 2, inline: { data: [1, 2] } }, text: 'JSON' })).toBe(false)
   })
 
+  test('patterns caches complete paragraphs with their evidence, action and original rank', () => {
+    const pages = new ViewPages()
+    const second = '2. Long wait · Step 5\n   60s above median.\n   Next · Inspect timing.'
+    const series = '1. Repeated failures · Steps 0, 2\n   Two failures.\n   Next · Check input.\n\n' + second
+    const data = { view: { id: 'hotspots' }, rows_total: 2, inline: { series }, page: { unit: 'rows', offset: 0, count: 2, total: 2 } }
+    const text = 'Patterns\n' + series + '\n\nRaw hotspots · rerun with --json'
+    expect(pages.add({ data, text })).toBe(true)
+    expect(pages.read('patterns')!.text).toBe(text)
+    const args = 'patterns --limit 1 --offset 1'
+    const page = pages.read(args)!
+    expect(page.text).toBe('Patterns\n' + second + '\n\nFindings 2–2 of 2\n\nRaw hotspots · rerun with --json')
+    expect(resultPage(args, page.data)?.label).toBe('Findings 2–2 of 2')
+  })
+
   test('displayed pages stop at the last complete row when formatting expands a wide table', () => {
     const heading = 'field'.repeat(24)
     const rows = Array.from({ length: 400 }, (_, index) => `| ${index} | ${'v'.repeat(75)} |`)
@@ -182,6 +196,45 @@ describe('native pane data', () => {
     snapshot.phases = []
     expect(latestPhaseLabel(snapshot)).toBeNull()
     expect(sections(snapshot, 0, 60).flatMap(section => section.lines).some(line => line.startsWith('Latest phase:'))).toBe(false)
+  })
+
+  test('Patterns keeps the ranked evidence, action and distinct valid steps together in all layouts', () => {
+    const snap = structuredClone(SNAPSHOT)
+    snap.patterns.insights = [{
+      title: 'Repeated\nsearches', evidence: '3 attempts.', action: 'Narrow the search.',
+      steps: [0, -2, 7, 7, 0.2, 18, 30],
+    }]
+    snap.patterns.tool_selection = [{ step: 0, command: 'cat file' }]
+    for (const layout of ['text', 'terminal', 'desktop'] as const) {
+      const view = sections(snap, 3, 36, layout)
+      expect(view[0]).toEqual({
+        title: '1. Repeated searches', lines: ['3 attempts.', '→ Narrow the search.'], citations: [0, 7, 18],
+      })
+      const body = view.flatMap(s => s.lines).join('\n')
+      expect(body).toContain('/obs view hotspots')
+      expect(body).not.toMatch(/cat file|Tool sequences|Most tokens/)
+    }
+  })
+
+  test('Patterns separates an empty ranking from restricted or unavailable evidence', () => {
+    const snap = structuredClone(SNAPSHOT)
+    snap.patterns.insights = []
+    snap.availability = {}
+    const view = () => sections(snap, 3, 44)[0]!
+    expect(view().lines).toContain('No recurring problems or unusual spikes found.')
+    snap.availability.token_usage = { status: 'partial', fields: Object.fromEntries(
+      ['total', 'input', 'cache_read', 'cache_write'].map(field => ['tokens.' + field, { status: 'observed' }]),
+    ) }
+    expect(view().title).toBe('Patterns')
+    snap.availability.step_durations = { status: 'unavailable' }
+    expect(view().title).toBe('Partial data')
+    snap.availability = {}
+    snap.availability.failure_patterns = { status: 'unavailable' }
+    expect(view().title).toBe('Partial data')
+    expect(view().lines.join(' ')).toContain('/obs view data_quality')
+    for (const name of Object.keys(snap.patterns)) snap.availability[name] = { status: 'unavailable' }
+    expect(view().title).toBe('Patterns unavailable')
+    expect(view().lines.join(' ')).not.toMatch(/No recurring|hotspots/)
   })
 
   test('Patterns ranks known costs and tokens without leaking raw detector fields in any layout', () => {

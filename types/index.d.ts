@@ -134,6 +134,8 @@ export type Swimlane = {
 
 /** Top 8 per pattern, top 5 per hotspot. Cost ranks use native message prices when available. */
 export type Patterns = {
+  /** Ranked observations. Older cached snapshots contain only the detector rows below. */
+  insights?: { title: string; evidence: string; action: string; steps: number[] }[]
   tool_sequences: Record<string, unknown>[]
   failure_patterns: Record<string, unknown>[]
   error_clusters: Record<string, unknown>[] | { reliable: boolean; clusters: Record<string, unknown>[] }

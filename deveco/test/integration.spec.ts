@@ -220,6 +220,13 @@ test.skipIf(!python)('real bridge produces DevEco trajectory diagnostics from na
   expect((snapshot.trajviz as { format: string }).format).toBe('deveco')
   expect((snapshot.counts as { assistant_steps: number }).assistant_steps).toBe(1)
   expect(h.reads()).toBe(1)
+  const patterns = await runCommand(h.backend, 'ses_main', 'patterns')
+  expect(patterns).toContain('No clear patterns')
+  expect(patterns).toContain('Raw hotspots')
+  const raw = JSON.parse(await runCommand(h.backend, 'ses_main', 'patterns --json'))
+  expect(raw.view.id).toBe('hotspots')
+  expect(Array.isArray(raw.inline.data)).toBe(true)
+  expect(h.reads()).toBe(3) // each command captures one live session
 })
 
 

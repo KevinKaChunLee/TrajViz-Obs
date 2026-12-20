@@ -6,7 +6,7 @@ import type { CommandResult, RunInput } from './rpc.js'
 import type { EmptySnapshot } from './types.js'
 import { RuntimeUnavailable, atomicFile, exists } from './runtime.js'
 import { autoFix } from './shared/auto-fix.js'
-import { nextCue } from './shared/display.js'
+import { nextCue, patternsText } from './shared/display.js'
 import { commandHelp } from './shared/help.js'
 import { attributionText, type AttributionDoc } from './shared/diagnostics.js'
 import { doctorArgs, doctorText, doctorUnavailable, type DoctorDoc } from './shared/doctor.js'
@@ -134,6 +134,8 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     if (typeof page === 'string') return rejected(page)
     const source = await session(), id = sub === 'view' ? positional[0] : TABS[sub]
     const args = ['view', ...source.argv]
+    const patterns = sub === 'patterns' && flags.json === undefined
+    if (patterns) args.push('--patterns')
     if (id) args.push(id)
     for (const option of sub === 'view' ? positional.slice(1) : []) args.push('--option', option)
     // A terminal may page locally through one bounded bridge response. Keep the
@@ -145,6 +147,7 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     const doc = await run<EmptySnapshot | Catalog | View>(args, 120_000)
     if (empty(doc)) return usageOutcome({ text: EMPTY, sessionID: source.sessionID }, 'empty')
     if ('views' in doc) return { text: [`${doc.views.length} TrajViz views`, ...doc.views.map(v => `${v.id} · ${v.title}${Object.keys(v.options).length ? ` (${Object.keys(v.options).join(', ')})` : ''}`), ...(!selector && !flags.json && doc.views.length ? [nextCue('view')] : [])].join('\n'), data: doc, sessionID: source.sessionID }
+    if (patterns && doc.inline.series) return { text: patternsText(doc.inline.series), path: doc.path, data: doc, sessionID: source.sessionID, tab: sub }
     const next = doc.rows_total && !selector && !flags.json && (sub === 'timeline' || sub === 'issues') ? [nextCue(sub)] : []
     return { text: [`${doc.view.title} · ${doc.rows_total} rows`, ...(doc.notice ? [doc.notice] : []), doc.inline.data === undefined ? doc.inline.table ?? doc.inline.series ?? '' : json(doc.inline.data), `Full view: ${doc.path}`, ...next].join('\n'), path: doc.path, data: doc, sessionID: source.sessionID, tab: sub === 'view' || sub === 'health' ? undefined : sub }
   }

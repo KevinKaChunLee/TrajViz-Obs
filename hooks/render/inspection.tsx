@@ -13,7 +13,7 @@ import { issueColor, issueTitle, type Els } from './widgets'
 import { confirmKeys, fixPreview } from './confirmation'
 
 type Approval = { action: 'Ask AI' | 'Apply fix'; args: string; generation: number }
-type Detail = ({ kind: 'step'; step: number } | { kind: 'ai' | 'fix'; step?: never }) & {
+type Detail = ({ kind: 'step'; step: number; patternSteps?: number[] } | { kind: 'ai' | 'fix'; step?: never; patternSteps?: never }) & {
   text?: string; approval?: Approval; instruction?: string; pending?: string
 }
 type Selection = { source: string; issue: number; detail?: Detail; page?: number; errorsOnly?: boolean }
@@ -129,8 +129,8 @@ async function inspect($: EngineInterface, props: Props, index: number, detail: 
   if (args) void runDetail($, props, entry, args, generation)
 }
 
-function showStep($: EngineInterface, props: Props, step: number, issue = -1): Promise<void> {
-  return inspect($, props, issue, { kind: 'step', step })
+export function showStep($: EngineInterface, props: Props, step: number, issue = -1, patternSteps?: number[]): Promise<void> {
+  return inspect($, props, issue, { kind: 'step', step, patternSteps })
 }
 
 export function issueLink($: EngineInterface, props: Props, index: number): RenderElement {
@@ -156,15 +156,16 @@ function detailBody($: EngineInterface, props: Props, index: number, detail: Det
   const { Box, Button, Text } = props.els
   const { step } = detail
   const issue = props.snap.issues[index]
-  const citations = issue?.steps ?? []
-  const position = step === undefined ? -1 : citations.indexOf(step)
-  const prev = step === undefined ? undefined : issue ? citations[position - 1] : step > 0 ? step - 1 : undefined
+  const citations = detail.patternSteps ?? issue?.steps
+  const position = step === undefined ? -1 : citations?.indexOf(step) ?? -1
+  const prev = step === undefined ? undefined : citations ? citations[position - 1] : step > 0 ? step - 1 : undefined
   const last = props.snap.timeline.at(-1)?.step
-  const next = step === undefined ? undefined : issue ? citations[position + 1] : last !== undefined && step < last ? step + 1 : undefined
-  const back = () => {
+  const next = step === undefined ? undefined : citations ? citations[position + 1] : last !== undefined && step < last ? step + 1 : undefined
+  const back = async () => {
     if (issue) return showIssue($, props, index)
     const selected = currentSelection(props)
     props.inspection.current = selected && { ...selected, detail: undefined }
+    if (detail.patternSteps) await writePaneTab($, 4)
     $.ui.invalidate('ui.render')
     revealTop($)
   }
@@ -193,7 +194,7 @@ function detailBody($: EngineInterface, props: Props, index: number, detail: Det
   const copy = detail.instruction ?? detail.text
   return <Box flexDirection="column">
     <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
-      <Button key="back" label={issue ? `Issue ${issueNumber(issue, index) ?? ''}`.trimEnd() : 'Recent'} hotkey="b" plain onPress={back} />
+      <Button key="back" label={issue ? `Issue ${issueNumber(issue, index) ?? ''}`.trimEnd() : detail.patternSteps ? 'Patterns' : 'Recent'} hotkey="b" plain onPress={back} />
       {copy ? <Button key={detail.instruction ? 'copy-instruction' : 'copy-result'} label={detail.instruction ? 'Copy instruction' : 'Copy result'} hotkey="c" plain onPress={async press => {
         if (!props.pinned && props.snap.transcript.session_id !== await $.session.id()) return
         if (currentSelection(props)?.detail !== detail) return
@@ -201,8 +202,8 @@ function detailBody($: EngineInterface, props: Props, index: number, detail: Det
         const copied = detail.instruction ? 'Instruction copied. No files changed.' : 'Result copied.'
         $.ui.toast(result?.isCopied ? copied : 'Clipboard unavailable. Select and copy the text manually.')
       }} /> : null}
-      {prev !== undefined ? <Button key="step-prev" label={`Step ${prev}`} hotkey="[" plain onPress={() => showStep($, props, prev, index)} /> : null}
-      {next !== undefined ? <Button key="step-next" label={`Step ${next}`} hotkey="]" plain onPress={() => showStep($, props, next, index)} /> : null}
+      {prev !== undefined ? <Button key="step-prev" label={`Step ${prev}`} hotkey="[" plain onPress={() => showStep($, props, prev, index, detail.patternSteps)} /> : null}
+      {next !== undefined ? <Button key="step-next" label={`Step ${next}`} hotkey="]" plain onPress={() => showStep($, props, next, index, detail.patternSteps)} /> : null}
     </Box>
     {detail.instruction ? fixPreview(props.els, detail.text ?? '') :
       detail.text ? <Text wrap="wrap">{detail.text}</Text> :

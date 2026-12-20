@@ -248,8 +248,25 @@ def _json_page(rows: list[dict], limit: int, offset: int) -> list[dict]:
     return page
 
 
+def _patterns(rows: list[dict], *, limit: int, offset: int) -> str:
+    """One paragraph per finding. Terminal clients page these as whole units."""
+    if not rows:
+        return "No clear patterns in the recorded steps yet."
+    page = rows[offset:offset + limit]
+    if not page:
+        return f"No findings at this offset · {len(rows)} total"
+    paragraphs = []
+    for rank, row in enumerate(page, offset + 1):
+        steps = row["steps"]
+        citation = (" · " + ("Step " if len(steps) == 1 else "Steps ") + ", ".join(map(str, steps))) if steps else ""
+        paragraphs.append(f"{rank}. {row['title']}{citation}\n   {row['evidence']}\n   Next · {row['action']}")
+    if len(page) < len(rows):
+        paragraphs.append(f"Findings {offset + 1}–{offset + len(page)} of {len(rows)}")
+    return "\n\n".join(paragraphs)
+
+
 def view_payload(run: Trajectory, view_id: str, options: dict, *, limit: int, offset: int, out_dir: Path,
-                 inline_json: bool, json_rows: bool = False, live: bool = False) -> dict:
+                 inline_json: bool, json_rows: bool = False, live: bool = False, patterns: bool = False) -> dict:
     """One view (*options* already coerced): written whole to ``out_dir/<id>.json``, a page of it inline (at most
     :data:`INLINE_STDOUT_BYTES` on stdout)."""
     _options_help(view_id)
@@ -262,7 +279,13 @@ def view_payload(run: Trajectory, view_id: str, options: dict, *, limit: int, of
     protect_run_outputs(run, [path])
     out_dir.mkdir(parents=True, exist_ok=True)
     size = _write_json(path, view.to_dict())
-    rows = _rows(view_id, view.data)
+    if patterns:
+        # Only the inline presentation changes. Keep hotspots.json and every JSON reader compatible.
+        from .pattern_insights import pattern_insights
+
+        rows = pattern_insights(run)
+    else:
+        rows = _rows(view_id, view.data)
     unit, total = "row", len(rows)
     shown: int | None = None
     if json_rows:
@@ -272,7 +295,10 @@ def view_payload(run: Trajectory, view_id: str, options: dict, *, limit: int, of
         inline = {"data": view.data}
     else:
         key = "series"
-        if view.kind == "chart" and view_id in _SPARKS:
+        if patterns:
+            def render(n: int) -> str:
+                return _patterns(rows, limit=n, offset=offset)
+        elif view.kind == "chart" and view_id in _SPARKS:
             group, fields = _SPARKS[view_id]
             labels = {}
             if view_id in {"token_usage", "step_durations"} and len(view.data.get("agents", [])) > 1:
@@ -298,11 +324,12 @@ def view_payload(run: Trajectory, view_id: str, options: dict, *, limit: int, of
                 return render_table(rows, view_id=view_id, limit=n, offset=offset)
         text, shown = _fit(render, total, limit=limit, offset=offset, unit=unit, path=path)
         inline = {key: text}
-    availability = dict(view.availability) if view.availability is not None else None
+    availability = dict(view.availability) if view.availability is not None and not patterns else None
     status = (availability or {}).get("status")
     notice = ("Evidence unavailable; an empty view does not mean no activity." if status == "unavailable" else
               "Partial evidence; values describe the observed subset." if status == "partial" else None)
-    return {"view": {"id": view.id, "title": view.title, "kind": view.kind, "description": view.description},
+    return {"view": {"id": view.id, "title": "Patterns" if patterns else view.title,
+                     "kind": view.kind, "description": view.description},
             "path": str(path), "bytes": size, "rows_total": len(rows), "inline": inline,
             **({"page": {"unit": unit + "s", "offset": offset, "count": shown, "total": total}}
                if shown is not None else {}),
@@ -408,6 +435,7 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     output.add_argument("--json", action="store_true",
                         help="The view's data inline when its file is at most 256 KB (and it fits in 200 KB on stdout).")
     output.add_argument("--json-rows", action="store_true", help=argparse.SUPPRESS)
+    output.add_argument("--patterns", action="store_true", help=argparse.SUPPRESS)
 
     p = sub.add_parser("json", help="Export view data and a reloadable TrajViz trajectory.")
     _session_args(p)
@@ -469,6 +497,8 @@ def _step(args: argparse.Namespace) -> dict:
 
 @register("view")
 def _view(args: argparse.Namespace) -> dict:
+    if args.patterns and args.view_id != "hotspots":
+        raise BridgeError("bad_option", "--patterns requires the hotspots view.")
     if args.view_id is None:
         return {"views": catalog()}
     _options_help(args.view_id)
@@ -487,7 +517,8 @@ def _view(args: argparse.Namespace) -> dict:
                 raise BridgeError("request_capture_scope", "View output must be outside the private capture root.")
     return view_payload(run, args.view_id, coerce_options(args.view_id, raw, run), limit=args.limit,
                         offset=args.offset, out_dir=_artifacts(args) / "views", inline_json=args.json,
-                        json_rows=args.json_rows, live=args.kind == "current" and args.session_id is None)
+                        json_rows=args.json_rows, patterns=args.patterns,
+                        live=args.kind == "current" and args.session_id is None)
 
 
 @register("json")

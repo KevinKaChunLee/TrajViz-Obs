@@ -70,7 +70,7 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
   }
 
   function inspect(action: Diagnostic) {
-    const title = action === 'obs' ? 'TrajViz Obs · Session' : 'TrajViz Obs · Dashboard'
+    const title = action === 'obs' ? 'TrajViz Obs · Session' : action === 'obs-patterns' ? 'TrajViz Obs · Patterns' : 'TrajViz Obs · Dashboard'
     perform(async () => {
       const id = current(), directory = api.state.path.directory
       if (!id || !directory) return show(title, 'Open a session and complete a response first.')
@@ -162,6 +162,7 @@ export async function tui(api: TuiApi, config?: Record<string, unknown>): Promis
 
   const unregister = api.keymap.registerLayer({ commands: [
     { name: 'trajviz.obs', namespace: 'palette', title: 'TrajViz Obs: Session overview', slashName: 'obs', run: () => inspect('obs') },
+    { name: 'trajviz.obs.patterns', namespace: 'palette', title: 'TrajViz Obs: Session patterns', slashName: 'obs-patterns', run: () => inspect('obs-patterns') },
     { name: 'trajviz.obs.dashboard', namespace: 'palette', title: 'TrajViz Obs: Open dashboard', slashName: 'obs-dashboard', run: () => inspect('obs-dashboard') },
     { name: 'trajviz.obs.dashboard-stop', namespace: 'palette', title: 'TrajViz Obs: Stop dashboard', slashName: 'obs-dashboard-stop', run: () => inspect('obs-dashboard-stop') },
     { name: 'trajviz.obs.cancel', namespace: 'palette', title: 'TrajViz Obs: Cancel inspection', slashName: 'obs-cancel', run: () => {

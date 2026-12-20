@@ -54,6 +54,34 @@ def test_issues_table_prioritizes_explanations_without_changing_json(run_cli, fi
     assert run_cli([*argv, "--json-rows"])[1]["inline"]["data"] == saved
 
 
+def test_patterns_page_whole_findings_and_preserve_raw_hotspots(run_cli, fixture_session, tmp_artifacts, monkeypatch):
+    from trajviz_obs import pattern_insights
+
+    argv = ["view", "--transcript", str(fixture_session), "--artifacts", str(tmp_artifacts)]
+    raw = run_cli([*argv, "hotspots"])[1]
+    assert "table" in raw["inline"]
+    saved = Path(raw["path"]).read_bytes()
+    findings = [
+        {"title": "Repeated failures", "evidence": "Two failed calls.", "action": "Check the input.", "steps": [0, 2]},
+        {"title": "Long wait", "evidence": "60s above median.", "action": "Inspect timing.", "steps": [5]},
+    ]
+    monkeypatch.setattr(pattern_insights, "pattern_insights", lambda run: findings)
+    command = [*argv, "--patterns", "hotspots"]
+    code, page = run_cli([*command, "--limit", "1", "--offset", "1"])
+    assert code == 0 and page["rows_total"] == 2
+    assert page["page"] == {"unit": "rows", "offset": 1, "count": 1, "total": 2}
+    assert page["inline"]["series"] == "2. Long wait · Step 5\n   60s above median.\n   Next · Inspect timing.\n\nFindings 2–2 of 2"
+    both = run_cli(command)[1]["inline"]["series"]
+    assert "Steps 0, 2" in both and "Check the input.\n\n2." in both
+    assert "No findings at this offset" in run_cli([*command, "--offset", "4"])[1]["inline"]["series"]
+    findings.clear()
+    assert "No clear patterns" in run_cli(command)[1]["inline"]["series"]
+    assert Path(page["path"]).read_bytes() == saved
+    assert run_cli([*argv, "hotspots", "--json"])[1]["inline"]["data"] == json.loads(saved)["data"]
+    assert run_cli([*argv, "--patterns", "steps"])[0] == 1
+    assert run_cli([*command, "--json"])[0] != 0
+
+
 def test_cli_export_defaults_to_a_reloadable_trajectory_and_can_skip_it(run_cli, fixture_session, tmp_path):
     common = ["json", "--transcript", str(fixture_session), "--view", "health"]
     full, only = tmp_path / "full", tmp_path / "views"

@@ -116,7 +116,7 @@ export function Diagnostics(props: { snapshot: Snapshot | EmptySnapshot; tab: nu
     const snap = facts()
     const issues = !!snap?.issues.length && ['Top issues', 'Issues'].includes(section.title)
     const body = () => {
-      if (section.stepAt) return <TerminalSteps nav={props.nav} section={section} color={props.color} />
+      if (section.stepAt || section.citations?.length) return <TerminalSteps nav={props.nav} section={section} color={props.color} />
       if (issues) return <TerminalIssues nav={props.nav} overview={props.tab === 0} total={snap?.counts.issues} color={props.color} spaced />
       if (snap && section.title === 'Health') return <Health snapshot={snap} color={props.color} />
       if (snap?.agents.length && section.title === 'Agents') return <Agents snapshot={snap} color={props.color} />

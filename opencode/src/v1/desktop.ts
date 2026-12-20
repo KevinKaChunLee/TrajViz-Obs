@@ -23,6 +23,7 @@ const help = [
   'Start here:',
   '- /obs for session health, metrics and top issues',
   '- /obs overview for the same summary',
+  '- /obs patterns for the finding count and first cited steps',
   '- /obs issue_export to list issue IDs and save issues.json',
   '- /obs dashboard to open the local dashboard',
   '- /obs dashboard stop to close it',
@@ -32,7 +33,7 @@ const help = [
   '- /obs help <command> for details or /obs help all for this list',
   'Desktop sends one chat request. Use the terminal for local tabs.',
 ].join('\n')
-const actions = ['', 'issue_export', 'dashboard', 'dashboard stop', 'telemetry', 'enable_telemetry', 'disable_telemetry']
+const actions = ['', 'patterns', 'issue_export', 'dashboard', 'dashboard stop', 'telemetry', 'enable_telemetry', 'disable_telemetry']
 const commands = new Set([...actions, 'overview', 'help'])
 const desktopActions = actions.map(action => action ? '`/obs ' + action + '`' : '`/obs` or `/obs overview`').join(' · ')
 
@@ -241,6 +242,17 @@ function display(result: CommandResult, args: string, backend: Backend) {
   }
   const snap = result.snapshot
   if (!snap || snap.empty) return 'TrajViz Obs · Complete an assistant response first, then run /obs.'
+  if (args === 'patterns') {
+    // Desktop relays this through chat. Keep findings and their evidence local.
+    const findings = snap.patterns?.insights
+    if (!findings?.length) return 'TrajViz Obs · No clear patterns in the recorded steps yet.'
+    const steps = findings[0]!.steps.map(countOf).filter(step => step !== null).slice(0, 3)
+    return [
+      'TrajViz Obs · ' + quantity(findings.length, 'finding'),
+      ...(steps.length ? ['Top finding · ' + (steps.length === 1 ? 'Step ' : 'Steps ') + steps.join(', ')] : []),
+      'Run /obs dashboard for details or /obs patterns in the terminal to see the evidence and next actions.',
+    ].join('\n')
+  }
   const health = (snap.health ?? []).flatMap(row => desktopHealth(snap, row))
   const issues = snap.issues ?? []
   const count = snap.availability?.issues?.status === 'unavailable' ? null : countOf(snap.counts.issues) ?? issues.length
@@ -274,7 +286,7 @@ const desktop: Plugin = async input => {
     async config(config) {
       config.command ??= {}
       if (config.command.obs) return
-      config.command.obs = { description: 'TrajViz Obs (uses chat) · summary, dashboard, issue_export or telemetry', template }
+      config.command.obs = { description: 'TrajViz Obs (uses chat) · summary, patterns, dashboard, issue_export or telemetry', template }
       registered = true
     },
     async 'command.execute.before'(request, output) {
@@ -311,7 +323,7 @@ const desktop: Plugin = async input => {
               signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
             }).catch(() => {})
           }, () => backend.withSources(false, () =>
-            runCommand(backend, { sessionID: request.sessionID, args, runID: randomUUID() }, signal)))
+            runCommand(backend, { sessionID: request.sessionID, args: args === 'patterns' ? 'overview' : args, runID: randomUUID() }, signal)))
           outcome = commandUsageOutcome(result)
           text = display(result, args, backend)
         } catch (error) {

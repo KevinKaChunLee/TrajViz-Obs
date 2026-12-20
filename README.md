@@ -75,7 +75,7 @@ Add the terminal plugin to `~/.config/deveco/tui.json`. Use the absolute path fr
 }
 ```
 
-Restart DevEco Code and complete a response. Run `/obs` for local diagnostics or `/obs-dashboard` to open the dashboard without a model call. Use `/obs-dashboard-stop` to close it. See the [DevEco Code guide](deveco/README.md) for the separate agent tool and private request capture.
+Restart DevEco Code and complete a response. Run `/obs` for local diagnostics, `/obs-patterns` for the top finding or `/obs-dashboard` to open the dashboard without a model call. Use `/obs-dashboard-stop` to close it. See the [DevEco Code guide](deveco/README.md) for the separate agent tool and private request capture.
 
 ### Pi
 
@@ -138,7 +138,9 @@ In **OpenCode Desktop 2.6.5**, click a tab or enter a command in the panel. Choo
 | Return to the live session | **0** |
 | Return to the prompt, close the pane | **Esc**, **x** |
 
-On **3 · Issues**, use **j/k** to select a finding in the terminal, **e** to inspect a cited step, **i** to ask AI for a fix and **a** to preview an eligible change. OpenCode 1 offers manual guidance. On **4 · Patterns**, check slow steps and token or cost spikes. On **7 · Timeline**, press **e** for errors only. Use `/obs step N` to inspect any step.
+On **3 · Issues**, use **j/k** to select a finding in the terminal, **e** to inspect a cited step, **i** to ask AI for a fix and **a** to preview an eligible change. OpenCode 1 offers manual guidance. On **7 · Timeline**, press **e** for errors only. Use `/obs step N` to inspect any step.
+
+**4 · Patterns** and `/obs patterns` highlight repeated behavior and unusual jumps in time, tokens or cost. Each finding shows the evidence, the steps to inspect and what to check next. For raw step rankings, use `/obs view hotspots`.
 
 In OpenCode and Pi terminals, **b/n** page backward and forward, and **c** copies the result or dashboard URL. Claude Code uses **b/n** for timeline pages. Its fullscreen view reserves Tab for controls, so use **1–7** there.
 
@@ -146,7 +148,7 @@ For **OpenCode 1 Desktop**, use the [shorter chat command list](opencode/README.
 
 | Task | Command |
 | --- | --- |
-| Inspect diagnostics | `/obs issues`, `/obs agents`, `/obs view` |
+| Inspect diagnostics | `/obs issues`, `/obs patterns`, `/obs agents`, `/obs view` |
 | Inspect any recorded step, starting at 0 | `/obs step N` |
 | Export issues and fix suggestions | `/obs issue_export` or `/obs issue_export -o review.json` |
 | Inspect recorded workflow evidence | `/obs attribution` |
@@ -200,6 +202,7 @@ The dashboard opens in Simplified Chinese. Use **EN | 中** to switch languages.
 
 - **Overview → Summary** shows health, issues and issue JSON export. Expand **Detailed fix suggestions** to see what to inspect, change and verify. Open **Chart guide** for examples. Click a token bar for its breakdown or a duration bar to jump to the step. Use **True wall-clock** below the execution timeline to include idle time.
 - **Overview → Deep Dive** shows timing, token, efficiency, tool, and model metrics. Click a step number in the latency, token-load, lowest cache-read, context-growth, or Per-Message Diagnostics tables to open it in **Workflow**.
+- **Patterns** ranks up to six findings. Click a step number to inspect it in Workflow, or expand the tables for the underlying observations.
 - **Workflow** offers **Cards** for scanning and **Expanded** for full step content. In [DevEco traces](deveco/README.md#follow-an-agent-call-in-workflow), select a delegation under **Step into** and use **Step out** to return to its exact call. **Mark step** saves your place.
 - **Prompt Evolution** shows how a prompt changes between steps. Transcript-based estimates are labeled separately from recorded requests.
 

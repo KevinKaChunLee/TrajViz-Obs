@@ -18,6 +18,21 @@ function fixture() {
   return { calls, backend }
 }
 
+test('patterns returns ranked findings as text with raw hotspots available as JSON', async () => {
+  const series = '2. Long wait · Step 5\n   60s above median.\n   Next · Inspect timing.'
+  const calls: string[][] = []
+  const backend = { inspect: async (_session: string, sub: string, argv: string[]) => {
+    calls.push([sub, ...argv])
+    return { path: '/views/hotspots.json', rows_total: 2, inline: argv.includes('--patterns') ? { series } : { data: [{ step: 5 }] } }
+  } } as unknown as Backend
+  const text = await runCommand(backend, 'ses_current', 'patterns --limit 1 --offset 1')
+  expect(text).toBe('Patterns\n' + series + '\n\nRaw hotspots · rerun with --json')
+  expect(calls[0]).toEqual(['view', 'hotspots', '--limit', '1', '--offset', '1', '--patterns'])
+  const raw = await runCommand(backend, 'ses_current', 'patterns --json')
+  expect(JSON.parse(raw).inline.data).toEqual([{ step: 5 }])
+  expect(calls[1]).toEqual(['view', 'hotspots', '--limit', '25', '--offset', '0', '--json-rows'])
+})
+
 test('large views fit whole rows and preserve pagination, notices, and the saved path', async () => {
   const rows = ['界'.repeat(11_000), '界'.repeat(11_000), 'small']
   const backend = { inspect: async () => ({

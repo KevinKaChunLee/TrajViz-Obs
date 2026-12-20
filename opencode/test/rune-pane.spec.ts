@@ -48,6 +48,20 @@ function pane(tab: number, snap = structuredClone(SNAPSHOT), options: Partial<Op
   }
 }
 
+test('the Rune Patterns pane opens cited steps in the viewed session', () => {
+  const snap = structuredClone(SNAPSHOT)
+  snap.patterns.insights = [
+    { title: 'Repeated searches', evidence: '3 attempts.', action: 'Narrow the search.', steps: [0, 142] },
+  ]
+  const view = pane(3, snap, { live: false, width: 300 })
+  expect(view.text).toContain('1. Repeated searches')
+  expect(view.text).toContain('→ Narrow the search.')
+  expect(view.text).not.toContain('Tool sequences')
+  view.press('Step 0')
+  view.press('Step 142')
+  expect(view.commands).toEqual(['step 0', 'step 142'])
+})
+
 test('the Rune overview fits docked and expanded widths, and gives the verdict and top issue priority', () => {
   const snap = structuredClone(SNAPSHOT)
   snap.auto_fix_comparison = { status: 'improved', summary: 'Flagged steps 5 → 2' }

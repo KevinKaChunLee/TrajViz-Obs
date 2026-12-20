@@ -152,21 +152,25 @@ def _coverage(steps):
     return {"source": "native", "basis": "source_records", "capture_complete": None, "fields": fields}
 
 
-def _hotspot_context_steps(steps):
-    """Use one temporary identity per continuous context window when ranking growth."""
+def context_identity(step):
+    """Group calls that share a prompt history, including across OpenCode mode changes."""
     from agent_trajviz.insight.metrics import effective_agent
 
+    session = step.get("session_id") or ""
+    # Claude children can share their parent's session ID.
+    child = step.get("agent") if step.get("is_sub_agent") and "parent_agent_id" in step else ""
+    return session, child or (effective_agent(step) if not session else "")
+
+
+def _hotspot_context_steps(steps):
+    """Use one temporary identity per continuous context window when ranking growth."""
     if not any(step.get("is_compaction_checkpoint") or step.get("role") == "compaction" for step in steps):
         return steps
     windows: dict[tuple[str, str], int] = defaultdict(int)
     ids = {}
     projected = []
     for step in steps:
-        session = step.get("session_id") or ""
-        # Claude children may share the parent's session id. OpenCode mode
-        # changes in one native session still use the same context window.
-        child = step.get("agent") if step.get("is_sub_agent") and "parent_agent_id" in step else ""
-        conversation = (session, child or (effective_agent(step) if not session else ""))
+        conversation = context_identity(step)
         if step.get("is_compaction_checkpoint") or step.get("role") == "compaction":
             # Isolate the checkpoint itself as well as the new context window.
             windows[conversation] += 1

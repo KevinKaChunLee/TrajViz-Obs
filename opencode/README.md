@@ -75,6 +75,7 @@ In `~/.config/opencode/opencode.json` or your existing `opencode.jsonc`, add thi
 **Desktop 1.x uses chat.** Each command adds a turn and may incur model charges. Obs computes results locally and sends a short response through your selected model. Later snapshots include these turns.
 
 - `/obs` shows health metrics, peak context, compactions, tool failures and up to three issue categories with affected steps.
+- `/obs patterns` shows the finding count and the first finding’s step numbers. Open the local dashboard for the evidence.
 - `/obs issue_export` lists issue numbers, categories and steps in chat. It saves the detailed `issues.json` locally and shows its location under `~/.cache` or `$XDG_CACHE_HOME`.
 - `/obs telemetry` shows the current setting, queued events and delivery status. Use `/obs disable_telemetry` or `/obs enable_telemetry` to change the setting.
 
@@ -181,7 +182,9 @@ After reviewing the preview in the terminal, press **Enter** or **y** to approve
 
 On **3 · Issues**, use **j/k** in the terminal to select a finding, **←/→** to change the cited step, **e** to inspect it and **i** for a one-off AI question. Press **a** to preview an eligible fix in 2.x or review manual guidance in 1.x. On Desktop 2.6.5, click a step number, **Ask AI** or **Preview fix** on the finding.
 
-On **4 · Patterns**, compare slow steps, token use and recorded costs. **7 · Timeline** shows the latest steps first. In the terminal, press **e** to filter errors or **t** for the full timeline. Desktop offers both controls. Use `/obs step N` for any step.
+**4 · Patterns** and `/obs patterns` explain repeated behavior and resource spikes. Select a cited step on Desktop, or use **←/→** and **e** in the terminal. For raw rankings, run `/obs view hotspots`.
+
+**7 · Timeline** shows the latest steps first. In the terminal, press **e** to filter errors or **t** for the full timeline. Desktop offers both controls. Use `/obs step N` for any step.
 
 Use `/obs dashboard --html session.html` to save an offline copy. Add `--dark` for dark charts, or `--inline-plotly` to a live dashboard command to make its browser HTML exports work offline.
 

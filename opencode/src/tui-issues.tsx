@@ -3,6 +3,7 @@ import { createMemo, createSignal, For, Show } from 'solid-js'
 import type { Tone } from './presentation.js'
 import { issueActions, issueDetails, issueSteps, safeText, type Section } from './tui-model.js'
 import { autoFixId, issueLabel } from './shared/display.js'
+import { patternSections } from './shared/patterns.js'
 import type { Issue, Snapshot } from './types.js'
 
 export type IssueCursor = { key: string; step?: number }
@@ -17,11 +18,18 @@ export function issueNavigation(input: {
   canFix?(): boolean
   reviewOnly?(issue: Issue, step?: number): void
   initial?: IssueCursor
+  initialCitation?: number
   initialErrorsOnly?: boolean
   resetScroll?(): void
 }) {
   const [errorsOnly, setErrorsOnly] = createSignal(!!input.initialErrorsOnly)
   const [selection, select] = createSignal<IssueCursor | undefined>(input.initial)
+  const [citation, selectCitation] = createSignal(input.initialCitation)
+  const citations = createMemo(() => {
+    const snap = input.tab() === 3 ? input.snapshot() : undefined
+    return snap ? [...new Set(patternSections(snap).flatMap(s => s.citations ?? []))] : []
+  })
+  const activeStep = () => citations().find(step => step === citation()) ?? citations()[0]
   const rows = createMemo(() => input.snapshot()?.issues.map((issue, index) => ({
     issue, index, key: JSON.stringify([input.snapshot()?.transcript.session_id, issue.kind, issue.title, issue.steps[0]]),
     steps: issueSteps(issue),
@@ -40,6 +48,15 @@ export function issueNavigation(input: {
     input.selectTab(2)
   }
   function handle(key: string) {
+    const step = activeStep()
+    if (step !== undefined) {
+      const steps = citations()
+      if (key === 'e') input.run('step ' + step)
+      else if (key === 'left' || key === 'right') {
+        selectCitation(steps[(steps.indexOf(step) + (key === 'left' ? -1 : 1) + steps.length) % steps.length])
+      } else return false
+      return true
+    }
     if (input.tab() === 6 && key === 'e') {
       setErrorsOnly(value => !value)
       input.resetScroll?.()
@@ -63,7 +80,7 @@ export function issueNavigation(input: {
     else return false
     return true
   }
-  return { rows, current, choose, handle, run: input.run, selection, errorsOnly, manual: !!input.reviewOnly }
+  return { rows, current, choose, handle, run: input.run, selection, errorsOnly, citations, activeStep, manual: !!input.reviewOnly }
 }
 
 type TerminalActions = {
@@ -81,10 +98,19 @@ export function TerminalSteps(props: TerminalActions & { section: Section }) {
     </Show>
     <For each={props.section.lines}>{(line, i) => {
       const step = () => props.section.stepAt?.[i()]
-      return <Show when={step() !== undefined} fallback={<text fg={props.color('neutral')}>{line}</text>}>
+      return <Show when={step() !== undefined} fallback={<text fg={props.color('neutral')} wrapMode="word">{line}</text>}>
         <text fg={props.color(props.section.stepTone?.[i()] ?? 'info')} onMouseDown={() => props.nav.run('step ' + step())}>{line}</text>
       </Show>
     }}</For>
+    <Show when={props.section.citations?.length}>
+      <box flexDirection="row" columnGap={1} flexWrap="wrap" flexShrink={0}>
+        <For each={props.section.citations}>{step =>
+          <text fg={props.color('info')} onMouseDown={() => props.nav.run('step ' + step)}>
+            {props.nav.activeStep() === step ? `[e Step ${step}]${props.nav.citations().length > 1 ? ' ←→' : ''}` : `[Step ${step}]`}
+          </text>
+        }</For>
+      </box>
+    </Show>
   </>
 }
 

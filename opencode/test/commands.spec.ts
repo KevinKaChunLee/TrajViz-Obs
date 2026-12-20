@@ -278,6 +278,16 @@ describe('OpenCode obs command contract', () => {
     }
   })
 
+  test('patterns paginates findings and labels the original raw file', async () => {
+    const series = '2. Long wait · Step 5\n   60s above median.\n   Next · Inspect timing.'
+    const { execute, calls } = fixture({ view: { view: { id: 'hotspots', title: 'Patterns' }, path: '/views/hotspots.json', rows_total: 2, inline: { series } } })
+    const result = await execute('patterns --limit 1 --offset 1')
+    expect(result.text).toBe('Patterns\n' + series + '\n\nRaw hotspots · rerun with --json')
+    expect(calls[0]!.argv.slice(-6)).toEqual(['--patterns', 'hotspots', '--limit', '1', '--offset', '1'])
+    await execute('view hotspots')
+    expect(calls[1]!.argv).not.toContain('--patterns')
+  })
+
   test('diagnostic shortcuts and full views preserve paging, options and selection', async () => {
     for (const [sub, view] of Object.entries({ issues: 'issues', health: 'health', patterns: 'hotspots', agents: 'agents', context: 'context_pressure', timeline: 'workflow' })) {
       const { execute, calls } = fixture({ view: { view: { id: view, title: 'View title' }, path: '/tmp/view.json', rows_total: 3, inline: { table: 'Full evidence' } } })

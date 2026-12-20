@@ -164,6 +164,26 @@ describe('Pi diagnostics presentation', () => {
     expect(harness().pane.render(0)).toEqual([])
   })
 
+  test('Patterns shows one action per finding and inspects step zero without changing tabs', () => {
+    const snap = snapshot()
+    snap.patterns.insights = [
+      { title: 'Repeated searches', evidence: '3 attempts.', action: 'Narrow the search.', steps: [0, 7, 18] },
+      { title: 'Long wait', evidence: '1m20s.', action: 'Inspect the slow tool.', steps: [18] },
+    ]
+    const { pane, state, actions } = harness({ snapshot: snap, tab: 3 })
+    const calls: number[] = []
+    actions.step = n => calls.push(n)
+    const result = plain(pane.render(56))
+    expect(result).toContain('1. Repeated searches')
+    expect(result).toContain('→ Narrow the search.')
+    expect(result).toContain('Steps 0, 7, 18 · g Go to step')
+    expect(result.match(/g Go to step/g)).toHaveLength(1)
+    expect(result).not.toContain('Tool sequences')
+    for (const key of ['g', '0', '\r']) pane.handleInput(key)
+    expect(calls).toEqual([0])
+    expect(state.tab).toBe(3)
+  })
+
   test('Patterns renders ranked spending and readable recovery steps without JSON', () => {
     const snap = snapshot()
     snap.patterns.hotspots = { heaviest: [{ index: 2, tokens_total: 44000 }],

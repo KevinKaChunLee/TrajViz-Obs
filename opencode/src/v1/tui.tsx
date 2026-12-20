@@ -154,7 +154,7 @@ const plugin: TuiPluginModule = {
       const capture = typeof flags['session-id'] === 'string' ? ' ' + quoteOption('session-id', flags['session-id']) : ''
       return ' ' + quoteOption('session', result.path ?? flags.session) + capture
     }
-    type Position = { cursor?: IssueCursor; errorsOnly?: boolean }
+    type Position = { cursor?: IssueCursor; citation?: number; errorsOnly?: boolean }
     type Origin = Position & { pinID?: string; back?(): void; page?: PageRequest; pages?: ViewPages }
     const results = new Map<string, { result: CommandResult; args: string; pages?: ViewPages; page?: PageRequest }>()
     function show(result: CommandResult, args: string, initialTab = 0, expanded = false, origin?: Origin, reopen = false, cachedPage?: DisplayResult) {
@@ -186,13 +186,13 @@ const plugin: TuiPluginModule = {
       if (!reopen && settings.openBrowser) open()
       const Result = () => {
         const size = useTerminalDimensions()
-        const position = () => ({ cursor: nav.selection(), errorsOnly: nav.errorsOnly() })
+        const position = () => ({ cursor: nav.selection(), citation: nav.activeStep(), errorsOnly: nav.errorsOnly() })
         const back = () => {
           const saved = { ...position(), pinID: origin?.pinID }
           return () => show(result, args, tab(), full(), saved, true)
         }
         const nav = issueNavigation({
-          snapshot: () => facts, tab, selectTab: select, initial: origin?.cursor,
+          snapshot: () => facts, tab, selectTab: select, initial: origin?.cursor, initialCitation: origin?.citation,
           initialErrorsOnly: origin?.errorsOnly, resetScroll: () => scroll?.scrollTo(0),
           // OpenCode 1 cannot fork in another worktree. Offer read-only
           // guidance from this snapshot, never dispatch auto_fix or --apply.

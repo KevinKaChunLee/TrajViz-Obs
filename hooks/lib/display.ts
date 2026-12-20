@@ -1,6 +1,11 @@
 // Pure presentation helpers shared by Claude Code, OpenCode and Pi.
 export const UNKNOWN = '—'
 
+/** The ranked findings are a reading aid. The exported view stays in TrajViz's raw format. */
+export function patternsText(series: string): string {
+  return `Patterns\n${series}\n\nRaw hotspots · rerun with --json`
+}
+
 type Finding = { issue_id?: number | null; auto_fix_id?: number | null; title: string }
 
 /** Only a matching, typed approval target can offer an action. Never use an array index. */

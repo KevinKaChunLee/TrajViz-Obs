@@ -422,9 +422,10 @@ def presentation(kind: str, upstream: dict[str, Any]) -> dict[str, Any]:
     native_css = (upstream.get("css") or "").replace("@media (prefers-color-scheme: dark)", "@media not all")
     explorer_css = (EXPLORER_CSS + '\n.obs-prompt-internal {display:none!important;}\n.obs-prompt-toolbar {min-width:0!important;flex-wrap:wrap!important;}\n.obs-prompt-toolbar > * {min-width:0;}') if kind == "insight" else ""
     if kind == "insight":
+        from .dashboard_patterns import PATTERNS_CSS
         from .workflow_navigation_ui import NAVIGATION_CSS
 
-        explorer_css += "\n" + NAVIGATION_CSS
+        explorer_css += "\n" + NAVIGATION_CSS + PATTERNS_CSS
     result = {**upstream, "css": f'{native_css}\n{css}\n{explorer_css}'}
     if kind == "insight" and isinstance(result.get("head"), str):
         result["head"] = translation_head(result["head"])
@@ -438,12 +439,14 @@ def configure_insight(app: gr.Blocks, *, dark: bool = False, inline_plotly: bool
     from agent_trajviz.insight.ui import upload
 
     from .dashboard_chart_runtime import adapt_chart_runtime
+    from .dashboard_patterns import mount_patterns
     from .dashboard_step_charts import mount_step_chart_scope
     from .dashboard_tokens import mount_token_detail
     from .native_quality import project_dashboard_session
 
     adapt_chart_runtime(app)
     chart_revision = mount_step_chart_scope(app)
+    mount_patterns(app)
     mount_token_detail(app, chart_revision)
     if dark:
         _set_dark_theme(app)
