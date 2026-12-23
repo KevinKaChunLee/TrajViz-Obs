@@ -6,7 +6,7 @@ import { resultNavigation, type PageRequest } from '../../shared/result-page.js'
 import { autoFixId, CANCELLED, issueNumber } from '../../hooks/lib/display.js'
 import { Backend } from './backend.js'
 import { loadOptions } from './config.js'
-import { runCommand, type CommandResult } from './commands.js'
+import { AUTO_FIX_STARTED, runCommand, startPiAutoFix, type CommandResult } from './commands.js'
 import { Usage, usageFeature, type Outcome } from './telemetry.js'
 import { PiPromptCapture, registerPromptCapture } from './prompt-capture.js'
 import { FramedComponent, ObsPane, paneMargin, renderOverview, safeText, type PaneState } from './ui.js'
@@ -109,7 +109,7 @@ export class Controller {
   private pendingNotice?: UpdateNotice
   private reloadAbort?: AbortController
   private readonly localLoadedAt = Date.now()
-  constructor(readonly backend: Backend, ctx: ExtensionContext, hostVersion = VERSION, private readonly updateOptions: () => UpdateOptions = () => ({}), private readonly startFix?: (prompt: string) => Promise<void> | void) {
+  constructor(readonly backend: Backend, ctx: ExtensionContext, hostVersion = VERSION, private readonly updateOptions: () => UpdateOptions = () => ({}), private readonly startFix?: (prompt: string, ctx: ExtensionCommandContext) => Promise<void> | void) {
     this.ctx = ctx
     this.state = { tab: 0, watch: backend.options.watch !== false }
     this.status = backend.options.statusline !== false
@@ -202,6 +202,7 @@ export class Controller {
     if (this.closed) return { text: 'Obs is unloading. Restart Pi or /reload.', outcome: 'cancelled' }
     const parsed = parseArgs(input)
     const started = performance.now(), feature = usageFeature(input)
+    const surface = ctx.mode === 'tui' ? 'terminal' : 'headless'
     const rejected = (text: string): CommandResult => {
       if (feature) this.track(feature, 'rejected', performance.now() - started)
       return { text, outcome: 'rejected' }
@@ -224,7 +225,11 @@ export class Controller {
       this.draw()
     }
     try {
-      const result = await this.backend.runtime.withSetupProgress(text => {
+      // Capture the repair prompt while the brief is loaded, then start the worker
+      // after the capture lock is released. newSession() shuts this controller down,
+      // and that shutdown waits for the same lock.
+      let workerPrompt: string | undefined
+      let result = await this.backend.runtime.withSetupProgress(text => {
         if (this.active !== active || active.signal.aborted) return
         this.state.setup = text
         progress(text)
@@ -240,8 +245,23 @@ export class Controller {
           localLoadedAt: this.localLoadedAt,
           confirm: direct && ctx.hasUI && (ctx.mode === 'tui' || typeof ctx.ui.confirm === 'function') ? (question, signal) => this.confirm(ctx, question, signal) : undefined,
         }) : Promise.resolve(rejected('Plugin updates require the direct /obs update command.')),
-        startFix: this.startFix,
+        startFix: async prompt => { workerPrompt = prompt },
       }, this.usage)))
+      if (workerPrompt && !result.outcome) {
+        try {
+          await (this.startFix ?? startPiAutoFix)(workerPrompt, ctx as ExtensionCommandContext)
+        } catch (error) {
+          result = { text: error instanceof Error ? error.message : String(error), outcome: 'rejected' }
+        }
+      }
+      // newSession() shuts this controller down and invalidates ctx. Keep a started auto-fix result.
+      if (this.closed) {
+        if (parsed.sub === 'auto_fix' && !result.outcome) {
+          if (feature) this.usage.report({ feature, outcome: 'success', durationMs: performance.now() - started, surface })
+          return result
+        }
+        return { text: 'Session changed. Run the command again.', outcome: 'cancelled' }
+      }
       active.signal.throwIfAborted()
       if (session !== ctx.sessionManager.getSessionId()) return { text: 'Session changed. Run the command again.', outcome: 'cancelled' }
       const selected = typeof parsed.flags.session === 'string' && parsed.flags.session !== ctx.sessionManager.getSessionId()
@@ -275,7 +295,7 @@ export class Controller {
       const outcome = active.signal.aborted ? 'cancelled' : 'error'
       const text = active.signal.aborted ? 'Obs command cancelled.' : error instanceof Error ? error.message : String(error)
       this.state.error = outcome === 'error' ? text : undefined
-      if (feature) this.track(feature, outcome, performance.now() - started)
+      if (feature && !this.closed) this.track(feature, outcome, performance.now() - started)
       return { text, outcome }
     } finally {
       if (this.active === active) this.active = undefined
@@ -504,6 +524,7 @@ export class Controller {
     const pending = this.execute(input, ctx, true)
     if (!['cancel', 'help', 'last', 'telemetry', 'telemetry_destination', 'enable_telemetry', 'disable_telemetry', 'watch', 'statusline'].includes(parseArgs(input).sub) && !alreadyActive) this.openProgress(ctx)
     const result = await pending
+    if (this.closed) return
     if (result.applyUpdate) {
       if (!ctx.isIdle() || ctx.hasPendingMessages()) { ctx.ui.notify('Pi started new work while checking the update. Wait for it to finish, then run /obs update again.', 'warning'); return }
       // End execute() and its revision before shutdown. Updates rewrite shared
@@ -617,7 +638,7 @@ export default function trajvizObs(pi: ExtensionAPI): void {
     return initializing ??= loadOptions(ctx.cwd).then(options => {
       if (generation !== current) throw new Error('Obs is unloading. Restart Pi or /reload.')
       const sourceInfo = () => pi.getCommands().find(command => command.name === 'obs' && command.source === 'extension')?.sourceInfo
-      controller = new Controller(new Backend(ctx.cwd, options), ctx, VERSION, () => ({ sourceInfo: sourceInfo(), currentSourceInfo: sourceInfo }), prompt => pi.sendUserMessage(prompt)); return controller
+      controller = new Controller(new Backend(ctx.cwd, options), ctx, VERSION, () => ({ sourceInfo: sourceInfo(), currentSourceInfo: sourceInfo })); return controller
     }).finally(() => { initializing = undefined })
   }
   const commands = [...SUBCOMMANDS, 'last', 'brief', 'cancel', 'enable_telemetry', 'disable_telemetry']

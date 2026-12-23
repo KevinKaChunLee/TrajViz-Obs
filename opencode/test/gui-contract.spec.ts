@@ -5,7 +5,6 @@ import type { OpenCodeClient, PluginInfo } from '@opencode/client'
 import { SNAPSHOT } from '../../hooks/testdata/snapshot.js'
 import { GuiController, type GuiOrigin } from '../src/gui-controller.js'
 import { parseArgs } from '../src/shared/args.js'
-import { fixCopyAction } from '../src/tui-model.js'
 import type { CommandResult, RunInput, UsageInteraction } from '../src/rpc.js'
 
 type Options = { signal?: AbortSignal; location?: { directory: string } }
@@ -142,7 +141,7 @@ describe('Desktop command coordination', () => {
       ])
       expect(h.rpc.events.on.mock.calls.map(([name]) => name)).toEqual(['fork'])
       expect(ui.jobs.get(job.id)?.text).toContain('Auto-fix started')
-      expect(fixCopyAction(ui.jobs.get(job.id))).toBeUndefined()
+      expect(ui.jobs.get(job.id)?.text).not.toContain('Repair')
     } finally { ui.dispose() }
   })
 
@@ -154,9 +153,8 @@ describe('Desktop command coordination', () => {
       await job.done
       const result = ui.jobs.get(job.id)!
       expect(hooks.confirm).not.toHaveBeenCalled()
-      expect(fixCopyAction(result)).toBeUndefined()
-      expect(fixCopyAction({ ...result, text: '(truncated)' })).toBeUndefined()
-      expect(fixCopyAction({ ...result, args: 'issue_export' })).toBeUndefined()
+      expect(result.text).toBe('Auto-fix started. Review the diff with Git when the worker finishes.')
+      expect(result.data).toBeUndefined()
     } finally { ui.dispose() }
   })
 
@@ -945,6 +943,7 @@ function desktop(options: Record<string, unknown> = {}, preferences: Preferences
   const notify = mock((_message: unknown) => {})
   const openExternal = mock((_url: string) => {})
   const dialogs = mock((_render: unknown) => ({ close: mock(() => {}) }))
+  const tabsOpen = mock((_session: { server: string; id: string }, _options?: { focus?: boolean }) => {})
   const model = { providerID: 'composer-provider', modelID: 'composer-model', variant: 'high' }
   const context = {
     id: 'trajviz-obs', signal: lifetime.signal, options,
@@ -957,6 +956,7 @@ function desktop(options: Record<string, unknown> = {}, preferences: Preferences
     sessions: { current }, screen: { current: () => current() ? { composer: { model: () => model, submit: () => { throw new Error('Obs must never submit an agent prompt') } } } : undefined },
     servers: { list: () => [sa.ref.id, sb.ref.id], get: (id: string) => id === sa.ref.id ? sa.ref : id === sb.ref.id ? sb.ref : undefined },
     layout: { open, close, state: (key: string, target: typeof sessionA) => visible.has(target.key + key) ? 'visible' : 'closed' },
+    tabs: { open: tabsOpen },
     system: { openExternal, copy: mock(async (_text: string) => {}) },
     ui: { Dialog: () => null, Button: () => null },
   }
@@ -970,7 +970,7 @@ function desktop(options: Record<string, unknown> = {}, preferences: Preferences
   const command = contributions.get('command')?.find(item => item.slash?.name === 'obs')
   if (!command?.run) throw new Error('Built Desktop bundle did not register /obs')
   return {
-    a, b, sa, sb, sessionA, sessionB, contributions, context, realm, observers, removed, open, close, confirm, notify, dialogs, openExternal, preferences, solid,
+    a, b, sa, sb, sessionA, sessionB, contributions, context, realm, observers, removed, open, close, confirm, notify, dialogs, tabsOpen, openExternal, preferences, solid,
     route: (next: typeof sessionA | undefined) => setCurrent(next),
     command: (args = '') => command.run!(args),
     dispose: () => { cleanup?.(); lifetime.abort(); root?.() },
@@ -1184,6 +1184,18 @@ describe('built Desktop GUI contract', () => {
       expect(reloaded.context.options).toEqual({ watch: false, statusline: false })
     } finally { reloaded.dispose() }
   })
+})
+
+test('Desktop auto-fix opens the worker session as its own tab', async () => {
+  const h = desktop()
+  const started = 'Auto-fix started in a new OpenCode session · ses_fork. Watch it there, then review the diff with Git when the worker finishes.'
+  h.a.rpc.run.mockResolvedValueOnce({ sessionID: h.sessionA.id, workerSessionID: 'ses_fork', text: started })
+  try {
+    await h.command('auto_fix')
+    expect(h.tabsOpen).toHaveBeenCalledWith({ server: h.sa.ref.id, id: 'ses_fork' }, { focus: true })
+    expect(h.notify.mock.calls.some(([value]) => JSON.stringify(value).includes('Auto-fix started'))).toBe(true)
+    expect((h.dialogs.mock.results[0]?.value as { close: ReturnType<typeof mock> }).close).toHaveBeenCalled()
+  } finally { h.dispose() }
 })
 
 test('bare /obs opens the live current Desktop panel and last restores the preceding result locally', async () => {

@@ -127,40 +127,34 @@ export class Backend {
       throw new Error('A current idle session is required to start auto-fix.')
     }
     const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) }
-    const local = await host.get({ sessionID }, options)
+    const parent = await host.get({ sessionID }, options)
     const directory = await realpath(this.ctx.location.directory)
-    if (local.id !== sessionID || !local.projectID || await realpath(local.location.directory) !== directory) {
+    if (parent.id !== sessionID || !parent.projectID || await realpath(parent.location.directory) !== directory) {
       throw new Error('The active session does not match the OpenCode server and project.')
     }
     const snapshot = this.pinned.getStore()?.get(sessionID) ?? this.sources.get(sessionID)
-    const updated = record(snapshot?.session.time).updated
-    const busy = (session: typeof local) => (session.time.busy ?? 0) > (session.time.idle ?? 0)
-    if (busy(local) || (updated !== undefined && local.time.updated !== updated)) {
+    const snapshotUpdated = record(snapshot?.session.time).updated
+    const busy = (session: typeof parent) => (session.time.busy ?? 0) > (session.time.idle ?? 0)
+    if (busy(parent) || (snapshotUpdated !== undefined && parent.time.updated !== snapshotUpdated)) {
       throw new Error('The session is busy or changed. Wait for it to finish and run /obs auto_fix again.')
     }
     const requestedAt = Date.now()
     const forkID = await this.forkFromUI(sessionID, runID, options.signal)
     if (forkID === sessionID) throw new Error('OpenCode did not return a distinct fork of this session.')
-    const valid = (session: typeof local) => session.id === forkID && session.fork?.sessionID === sessionID &&
-      session.projectID === local.projectID && session.time.created >= requestedAt
-    const child = { sessionID: forkID }
-    const current = await host.get(child, options)
-    if (!valid(current) || busy(current) || await realpath(current.location.directory) !== directory) {
+    const worker = await host.get({ sessionID: forkID }, options)
+    const sameCheckout = worker.id === forkID && worker.fork?.sessionID === sessionID &&
+      worker.projectID === parent.projectID && worker.time.created >= requestedAt &&
+      await realpath(worker.location.directory) === directory
+    if (!sameCheckout || busy(worker)) {
       throw new Error('The connected host could not verify the session fork.')
     }
     options.signal.throwIfAborted()
-    const promptFn = (host as { prompt?: (input: { sessionID: string; text: string }, options?: { signal?: AbortSignal }) => Promise<unknown> }).prompt
-    if (typeof promptFn !== 'function') throw new Error('This OpenCode build cannot start an auto-fix worker.')
+    const promptWorker = (host as { prompt?: (input: { sessionID: string; text: string }, options?: { signal?: AbortSignal }) => Promise<unknown> }).prompt
+    if (typeof promptWorker !== 'function') throw new Error('This OpenCode build cannot start an auto-fix worker.')
     try {
-      await promptFn.call(host, { sessionID: forkID, text: prompt }, options)
+      await promptWorker.call(host, { sessionID: forkID, text: prompt }, options)
     } catch (error) {
       throw new Error(error instanceof Error ? error.message : 'OpenCode refused the auto-fix worker prompt.')
-    }
-    const latest = await host.get({ sessionID }, options)
-    options.signal.throwIfAborted()
-    if (latest.id !== sessionID || latest.location.directory !== local.location.directory ||
-        latest.time.updated !== local.time.updated || busy(latest)) {
-      throw new Error('The original session changed while starting auto-fix. Run /obs auto_fix again.')
     }
     return forkID
   }

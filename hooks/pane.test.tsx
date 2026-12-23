@@ -81,6 +81,7 @@ function host(on: On, snapshots: unknown[], placed: UiOpenResult = { isPlaced: t
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'abc' }))
   on('session.cwd', () => ({ value: CWD }))
+  on('session.info', () => ({ value: { transcriptPath: DERIVED, state: { status: 'idle' } } }))
   on('session.usage', async (_, e) => {
     h.usageArgs.push(e)
     const block = h.usageBlock

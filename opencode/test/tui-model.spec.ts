@@ -4,7 +4,7 @@ import { PARTIAL_SNAPSHOT, UNKNOWN_SNAPSHOT, ZERO_SNAPSHOT } from '../../hooks/t
 import { TABS, commandDisplay, commandText, resultText, compact, duration, errorMessage, issueActions, latestPhaseLabel, metrics, percent, resultNavigation, resultPage, safeText, sections, statusLine, trend, withTarget } from '../src/tui-model.js'
 import { ViewPages } from '../src/tui-pages.js'
 import { analyzeSelection, parseArgs } from '../src/shared/args.js'
-import { canReopen, copyInTerminal, modelCopyAction } from '../src/tui-model.js'
+import { copyInTerminal, modelCopyAction } from '../src/tui-model.js'
 
 test('copied responses keep model formatting without UI headers, terminal sequences or private approval fields', () => {
   const reply = '| file | line |\n|---|---|\n| demo | 1 |\n\t\x1b[31mraw\x1b[0m'
@@ -20,7 +20,6 @@ test('copied responses keep model formatting without UI headers, terminal sequen
     expect(modelCopyAction({ args, pending: true, data: { text: 'pending' } })).toBeUndefined()
   }
   for (const args of ['auto_fix', 'auto_fix --issue 3']) {
-    expect(canReopen(args, {token:'secret'})).toBe(true)
     expect(modelCopyAction({ args, data: {reply, text:reply} })).toBeUndefined()
   }
   expect(copyInTerminal({copyToClipboardOSC52: () => false}, reply)).toContain('unavailable')

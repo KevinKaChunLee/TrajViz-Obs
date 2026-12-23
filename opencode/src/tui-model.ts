@@ -54,15 +54,6 @@ export function issueActions(issue: Issue, index: number, step: number | undefin
   }
 }
 
-export function privateRetry(_args: string) {
-  return false
-}
-
-/** Reopen final auto-fix status with other command results. */
-export function canReopen(_args: string, _data?: unknown) {
-  return true
-}
-
 /** Keep copied answers (including Markdown tables) separate from the
  * cost estimate, save location and rendered terminal layout. */
 export function modelCopyAction(job: { args: string; pending?: boolean; data?: unknown } | undefined) {
@@ -90,11 +81,6 @@ export function copyInTerminal(renderer: { copyToClipboardOSC52(text: string): b
     if (renderer.copyToClipboardOSC52(text)) return 'Copy request sent to your terminal.'
   } catch { /* The terminal may block clipboard access. */ }
   return 'Clipboard unavailable. Select the text in the terminal to copy it.'
-}
-
-/** Auto-fix no longer offers a copyable instruction or launch command. */
-export function fixCopyAction(_job: { args: string; data?: unknown; text: string; pending: boolean } | undefined): { label: string; value: string } | undefined {
-  return undefined
 }
 
 export function withTarget(args: string, selector: string): string {

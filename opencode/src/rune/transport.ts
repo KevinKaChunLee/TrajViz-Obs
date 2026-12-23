@@ -3,7 +3,6 @@ import type { LocalUpdatePoll, LocalUpdateResult } from '../shared/local-update.
 import { record } from '../collect.js'
 import { parseArgs } from '../shared/args.js'
 import { clean, display, localQuestion, localSummary } from '../update-review.js'
-import { privateRetry } from '../tui-model.js'
 
 export type Origin = Pick<Session, 'id' | 'directory' | 'serverId'>
 export const keyFor = (s: Origin) => JSON.stringify([s.serverId, s.directory, s.id])
@@ -91,8 +90,6 @@ export async function execute(server: ServerService, job: Job, input: RunInput):
   }
   signal.addEventListener('abort', cancel, { once: true })
   try {
-    // Retry text is private. It must never enter the server's poll cache.
-    if (privateRetry(input.args)) return await call<CommandResult>('run', input)
     const first = await dispatch(input)
     if (!first.confirmation) return first
     const { title, message, id } = first.confirmation

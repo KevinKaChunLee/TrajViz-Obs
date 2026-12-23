@@ -122,7 +122,7 @@ test('Rune retries only explicit registration delays and never replays an uncert
 
 test('Rune enables native forking while auto-fix starts a worker', async () => {
   const args = 'auto_fix --issue 3'
-  const started = { text: 'Auto-fix started · ses_fork. Review the diff with Git when the worker finishes.', sessionID: origin.id }
+  const started = { text: 'Auto-fix started in a new OpenCode session · ses_fork. Watch it there, then review the diff with Git when the worker finishes.', sessionID: origin.id, workerSessionID: 'ses_fork' }
   const h = host({}, finished(started))
   expect((await h.run(args)).text).toContain('Auto-fix started')
   expect(h.prompts).toEqual([])

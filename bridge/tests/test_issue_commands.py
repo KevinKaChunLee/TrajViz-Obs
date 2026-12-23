@@ -133,3 +133,41 @@ def test_auto_fix_rejects_removed_apply_retry_finish_and_cleanup_flags(run_cli, 
         code, doc = run_cli([*command, *extra])
         assert code != 0
         assert "prompt" not in doc
+
+
+def test_auto_fix_caps_more_than_eight_findings_and_help_mentions_the_cap(run_cli, command, monkeypatch):
+    from agent_trajviz.insight.issues import OverviewIssue
+
+    from trajviz_obs import issue_guidance
+
+    sources = [
+        "antipattern:oversized_output",
+        "fail:system:0",
+        "antipattern:stalled_plan",
+        "antipattern:bash_read",
+        "antipattern:fruitless",
+        "cascade:1",
+        "antipattern:blind_retry",
+        "antipattern:edit_thrash",
+        "antipattern:repeated_search",
+        "fail:1",
+        "antipattern:user_repeat",
+    ]
+    ranked = [OverviewIssue("antipattern", f"Finding {n}", "details", steps=(n,), source_id=source)
+              for n, source in enumerate(sources, 1)]
+    monkeypatch.setattr(issue_guidance, "prepare_overview_issues", lambda _: ranked)
+    code, plan = run_cli(command)
+    assert code == 0 and plan["issue_count"] == 8
+    assert [row["id"] for row in plan["issues"]] == list(range(1, 9))
+    assert any(row["category"] == "system_error" for row in plan["issues"])
+    assert any(row["category"] == "stalled_plan" for row in plan["issues"])
+    assert plan["text"] == "Auto-fix brief ready · first 8 of 11 findings; 3 later findings remain"
+    assert "#9 " not in plan["prompt"] and "#11 " not in plan["prompt"]
+    later = run_cli([*command, "--issue", "9"])[1]
+    assert later["issue"] == 9 and later["issue_count"] == 1
+    assert later["text"] == "Auto-fix brief ready · #9"
+    help_text = Path(__file__).resolve().parents[2].joinpath("shared", "help.ts").read_text()
+    assert "First 8 findings" in help_text
+    assert "--issue N targets one" in help_text
+    assert "first 8 ranked findings" in help_text
+    assert "Later findings remain" in help_text

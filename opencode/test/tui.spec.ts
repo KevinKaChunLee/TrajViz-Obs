@@ -66,7 +66,8 @@ function host(options: Record<string, unknown> = {}, onSession = true) {
     } },
     ui: {
       toast: { show: toast },
-      router: { current: () => onSession ? { type: 'session', sessionID } : { type: 'home' } },
+      router: { current: () => onSession ? { type: 'session', sessionID } : { type: 'home' }, navigate: mock((_destination: unknown) => {}) },
+      tabs: { focus: mock((_id: string) => true) },
       panel: { current: () => panel, open: (name: string) => { panel = { name, sessionID: 'ses_current' }; return true }, close: () => { panel = undefined } },
       dialog: { set: (_input: unknown) => {}, show: dialogShow, clear: dialogClear, confirm },
       model: { current: () => ({ providerID: 'test-provider', modelID: 'test-model', variant: 'high' }) },
@@ -75,7 +76,7 @@ function host(options: Record<string, unknown> = {}, onSession = true) {
   }
   const cleanup = setup(context as unknown as Plugin.Context)
   setupComplete = true
-  return { rpc, sessionGet, messageList, toast, confirm, dialogShow, dialogClear, cleanup, persisted, memory, plugin, installation, client: context.client,
+  return { rpc, sessionGet, messageList, toast, confirm, dialogShow, dialogClear, cleanup, persisted, memory, plugin, installation, client: context.client, tabs: context.ui.tabs, navigate: context.ui.router.navigate,
     switchSession: (id: string) => { sessionID = id },
     reconnect: (client: typeof context.client) => { context.client = client; nativeEvent({ details: { type: 'server.connected' } }) },
     listeners, unsubscribed, nativeEvent: (type: string) => nativeEvent({details:{type}}), command: (args: string) => Promise.resolve(command!(args)) }
@@ -804,5 +805,19 @@ test('bare /obs returns to the live current TUI panel, last restores a prior res
     await h.command('last')
     expect(h.rpc.run).toHaveBeenCalledTimes(2)
     expect(h.dialogShow).toHaveBeenCalledTimes(4)
+  } finally { h.cleanup() }
+})
+
+test('TUI auto-fix focuses the worker session', async () => {
+  const h = host()
+  try {
+    h.rpc.run.mockResolvedValueOnce({
+      sessionID: 'ses_current', workerSessionID: 'ses_fork',
+      text: 'Auto-fix started in a new OpenCode session · ses_fork. Watch it there, then review the diff with Git when the worker finishes.',
+    })
+    await h.command('auto_fix')
+    expect(h.tabs.focus).toHaveBeenCalledWith('ses_fork')
+    expect(h.dialogClear).toHaveBeenCalled()
+    expect(h.toast.mock.calls.some(([value]) => JSON.stringify(value).includes('Auto-fix started'))).toBe(true)
   } finally { h.cleanup() }
 })

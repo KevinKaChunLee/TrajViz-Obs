@@ -11,16 +11,13 @@ from agent_trajviz.insight.session import session_from_run
 
 from trajviz_obs.compat import load_run
 from trajviz_obs.dashboard_issues import _comparison_card, guided_issues_download, guided_issues_renderer
-from trajviz_obs.errors import BridgeError
 from trajviz_obs.fix_comparison import (
     _affected,
-    active_baseline,
     forget_fork,
     observe_retry,
     preview_warning,
     read_marker,
     record_baseline,
-    retry_prompt,
     summary,
 )
 from trajviz_obs.issue_guidance import instruction_for, issue_export
@@ -101,8 +98,8 @@ def test_preexisting_codex_fork_stays_readable(observed, tree, tmp_path, monkeyp
     assert not (tmp_path / ".trajviz-obs").exists()
 
 
-@pytest.mark.parametrize("format,host", [("claude_code", "claude"), ("pi", "pi"), ("opencode", "opencode")])
-def test_wrong_directory_warns_only_the_verified_fork(tree, tmp_path, monkeypatch, format, host):
+@pytest.mark.parametrize("format", ["claude_code", "pi", "opencode"])
+def test_wrong_directory_warns_only_the_verified_fork(tree, tmp_path, monkeypatch, format):
     run = SimpleNamespace(format=format, raw={"metadata": {"session_id": "fork"}},
                           steps=turn(0, output="secret " * 8000))
     issue = {"category": "oversized_output", "related_steps": [1]}
@@ -122,8 +119,6 @@ def test_wrong_directory_warns_only_the_verified_fork(tree, tmp_path, monkeypatc
     assert "对比已暂停" in _comparison_card(misplaced)
     for private in ["Read the log", str(tree), "secret", "checksum"]:
         assert private not in json.dumps(misplaced)
-    with pytest.raises(BridgeError, match="full launch command"):
-        active_baseline(run, host, "fork")
     for other in ["parent", "../fork", "", None]:
         run.raw["metadata"]["session_id"] = other
         assert observe_retry(run) is None
@@ -192,8 +187,6 @@ def test_partial_original_tool_evidence_warns_before_fork_and_never_prompts_for_
     warning = preview_warning(run, issue)
     assert "Compare the results manually" in warning
     assert warning in record_baseline(run, issue, "fork", tree)
-    with pytest.raises(BridgeError, match="Compare the results manually"):
-        retry_prompt(run, active_baseline(run, "pi", "fork"))
     report = observe_retry(run)
     assert report["status"] == "inconclusive" and report["reason"] == "missing_evidence"
     assert warning in summary(report) and "请手动对比" in _comparison_card(report)
@@ -204,10 +197,7 @@ def test_no_baseline_still_allows_cleanup_without_retrying_another_turn(tree):
     issue = {"category": "oversized_output", "related_steps": [95]}
     assert "No comparable" in preview_warning(run, issue)
     assert "No comparable" in record_baseline(run, issue, "fork", tree)
-    baseline = active_baseline(run, "pi", "fork")
-    assert baseline["turn"] == 0 and read_marker(tree.parent)["turn"] == 0
-    with pytest.raises(BridgeError, match="isolated"):
-        retry_prompt(run, baseline)
+    assert read_marker(tree.parent)["turn"] == 0
     report = observe_retry(run)
     assert report["reason"] == "no_baseline" and report["before_turn"] is None
     assert "Review leftover auto-fix copies with Git." in summary(report)
@@ -228,12 +218,10 @@ def test_retry_excerpt_is_single_line_bounded_and_redacted_before_clipping(tree)
 
 
 @pytest.mark.parametrize("prompt", ["Review sk-" + "A" * 85, "Check\x1b[2J logs", "x" * 190_001])
-def test_retry_refuses_sensitive_unsafe_or_oversized_text(tree, prompt):
+def test_marker_never_stores_sensitive_unsafe_or_oversized_prompt_text(tree, prompt):
     run = SimpleNamespace(format="pi", raw={"metadata": {"session_id": "fork"}},
                           steps=turn(0, prompt=prompt, output="big " * 10000))
     record_baseline(run, {"category": "oversized_output", "related_steps": [1]}, "fork", tree)
-    with pytest.raises(BridgeError, match="Review turn 1 manually"):
-        retry_prompt(run, active_baseline(run, "pi", "fork"))
     assert prompt not in (tree.parent / "auto-fix.json").read_text()
 
 
@@ -287,7 +275,6 @@ def test_mistyped_and_interrupted_retries_can_be_corrected_without_loosening_mat
     observed.steps.extend(turn(3, prompt="Read the log."))
     assert "differed" in summary(observe_retry(observed))
     assert "Review leftover auto-fix copies with Git." in summary(observe_retry(observed))
-    assert retry_prompt(observed, active_baseline(observed, "pi", "fork")) == "Read the log"
     observed.steps.extend(turn(6))
     observed.steps[-1]["finish"] = "aborted"
     assert observe_retry(observed)["reason"] == "incomplete"
@@ -319,8 +306,6 @@ def test_attachment_identity_is_not_inferred_from_text_or_mime_type(tree, attach
     assert "attachments" in warning and "private" not in warning
     note = record_baseline(run, {"category": "oversized_output", "related_steps": [1]}, "fork", tree)
     assert "attachments" in note
-    with pytest.raises(BridgeError, match="attachments"):
-        retry_prompt(run, active_baseline(run, "pi", "fork"))
     assert "private" not in (tree.parent / "auto-fix.json").read_text()
     run.steps.extend(turn(3))
     assert observe_retry(run)["reason"] == "attachments"

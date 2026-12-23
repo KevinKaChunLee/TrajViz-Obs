@@ -86,14 +86,20 @@ test('a fork failure never prompts a worker', async () => {
   expect(prompt).not.toHaveBeenCalled()
 })
 
-test('never start a worker on a busy session or after the source changed', async () => {
+test('never start a worker on a busy session', async () => {
   const { start, parent, fork, prompt } = await fixture()
   parent.time.busy = 10
   await expect(start()).rejects.toThrow('busy')
   expect(fork).not.toHaveBeenCalled()
+  expect(prompt).not.toHaveBeenCalled()
+})
+
+test('a parent timestamp bump after the worker prompt still succeeds', async () => {
+  const { start, parent, child, prompt } = await fixture()
   parent.time.idle = 11
   prompt.mockImplementation(async () => { parent.time.updated++ })
-  await expect(start()).rejects.toThrow('original session changed')
+  expect(await start()).toBe(child.id)
+  expect(prompt).toHaveBeenCalledTimes(1)
 })
 
 test('cancellation ignores late replies and OpenCode 1 never starts a worker', async () => {

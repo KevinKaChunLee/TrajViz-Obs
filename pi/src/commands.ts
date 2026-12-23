@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { readFile, realpath, stat, mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
+import type { ExtensionCommandContext, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { autoFixBrief } from '../../shared/auto-fix.js'
 import { attributionText, type AttributionDoc } from '../../shared/diagnostics.js'
 import { doctorArgs, doctorText, doctorUnavailable, type DoctorDoc } from '../../shared/doctor.js'
@@ -21,7 +21,29 @@ import type { UpdateResult } from './update.js'
 import { promptExplorerArgs } from '../../shared/prompt-capture.js'
 
 export type CommandResult = Result & Pick<UpdateResult, 'reload' | 'applyUpdate'> & { page?: PageRequest; table?: boolean; snapshot?: Snapshot | EmptySnapshot; pane?: boolean; url?: string; dashboardSessionID?: string }
-export type Actions = { watch(value?: boolean): boolean; statusline(value?: boolean): boolean; closePane(): void; last?(): Result | undefined; progress(text: string): void; confirm?: ModelConfirmation; update?(check: boolean, signal: AbortSignal): Promise<CommandResult>; startFix?(prompt: string): Promise<void> | void }
+export type Actions = { watch(value?: boolean): boolean; statusline(value?: boolean): boolean; closePane(): void; last?(): Result | undefined; progress(text: string): void; confirm?: ModelConfirmation; update?(check: boolean, signal: AbortSignal): Promise<CommandResult>; startFix?(prompt: string, ctx: ExtensionCommandContext): Promise<void> | void }
+export const AUTO_FIX_STARTED = 'Auto-fix started in a new Pi session. You are now in the worker session. Review the diff with Git when it finishes.'
+
+/** Open a fresh Pi session and send the repair prompt there. Switching back would abort that session, so the user stays in the worker. */
+export async function startPiAutoFix(prompt: string, ctx: ExtensionCommandContext): Promise<void> {
+  if (typeof ctx.newSession !== 'function') throw new Error('This Pi session cannot start a separate auto-fix worker.')
+  const parentSession = ctx.sessionManager.getSessionFile()
+  if (!parentSession) throw new Error('Auto-fix needs a saved, idle Pi session.')
+  let started = false
+  const result = await ctx.newSession({
+    parentSession,
+    withSession: async worker => {
+      started = true
+      worker.ui.notify(AUTO_FIX_STARTED, 'info')
+      // sendUserMessage waits for the repair turn. Start it without blocking /obs.
+      void worker.sendUserMessage(prompt).catch(error => {
+        worker.ui.notify(error instanceof Error ? error.message : String(error), 'error')
+      })
+    },
+  })
+  if (result.cancelled) throw new Error('Pi cancelled the auto-fix worker session.')
+  if (!started) throw new Error('Pi did not open the auto-fix worker session.')
+}
 
 const TABS: Record<string, string> = { issues: 'issues', health: 'health', patterns: 'hotspots', agents: 'agents', context: 'context_pressure', timeline: 'workflow' }
 const asFlag = (value: string | true | undefined) => typeof value === 'string' ? value : undefined
@@ -113,11 +135,11 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
     }
     if (!actions.startFix) return rejected('This Pi session cannot start an auto-fix worker.')
     try {
-      await actions.startFix(brief.prompt)
+      await actions.startFix(brief.prompt, ctx as ExtensionCommandContext)
     } catch (error) {
       return rejected(error instanceof Error ? error.message : String(error))
     }
-    return { text: 'Auto-fix started. Review the diff with Git when the worker finishes.', data: doc }
+    return { text: AUTO_FIX_STARTED }
   }
   if (sub === 'json' || sub === 'bundle' || sub === 'issue_export') {
     const selected = await source(), argv = [sub, ...selected.argv]

@@ -25,7 +25,7 @@ function firstScreen(host: Host): string {
     '  /obs sessions        Find a saved session',
     '  /obs analyze         Ask AI about this session',
     host === 'opencode1' ? '  /obs issue_export    Save findings and fixes'
-      : '  /obs auto_fix        Start a worker to repair findings',
+      : '  /obs auto_fix        Repair the first 8 findings',
     '  /obs doctor          Check setup without installing',
     '  /obs help label      See labeling options',
     '  /obs help <command>  Show usage and options',
@@ -75,7 +75,7 @@ function catalog(host: Host): Record<string, string[]> {
     'Export and review': [
       'issue_export [-o FILE.json]  List issue IDs and save suggestions',
       ...(v1 ? [] : [
-        'auto_fix [--issue N]       Start a worker to repair findings',
+        'auto_fix [--issue N]  First 8 findings; --issue N targets one',
       ]),
       'json [-o DIR] [--view ID]... [--views-only | --with-trajectory]',
       'bundle [-o PATH]           Save a ZIP of the session',
@@ -181,6 +181,9 @@ export function commandHelp(host: Host, topic?: string): string {
       '3 Issues · j/k select · e evidence · i ask AI · a ' + (host === 'opencode1' ? 'review guidance' : 'fix')],
     step: ['Steps start at 0. Use the number shown in Issues or Timeline.'],
     auto_fix: ['Starts a coding worker on the current checkout.',
+      'Bare /obs auto_fix includes the first 8 ranked findings.',
+      'Later findings remain. --issue N can target one of them.',
+      'OpenCode 2 opens the worker as its own session so you can watch it.',
       'The worker may edit instruction files and code. Dirty trees are allowed.',
       'It does not commit or push. Review the diff with Git afterwards.',
       '/obs fixes stays advice-only. /obs issue_export stays the read-only export.'],

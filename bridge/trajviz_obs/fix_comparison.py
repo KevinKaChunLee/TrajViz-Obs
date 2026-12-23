@@ -16,7 +16,6 @@ from agent_trajviz.insight.session import MAX_STEPS
 from agent_trajviz.insight.telemetry_quality import tool_field_observed
 from agent_trajviz.insight.tool_failure import tool_call_failed
 
-from .errors import BridgeError
 from .issue_guidance import instruction_for, issue_title
 from .native_quality import dashboard_field_observed, project_analysis
 from .native_records import local_command_text, text_content
@@ -334,42 +333,6 @@ def _misplaced(run) -> dict | None:
     return {"category": data["category"], "before_turn": data["turn"] or None, "before": None,
             "after_turn": None, "after_prompt_step": None, "after": None, "status": "inconclusive",
             "reason": "wrong_directory"}
-
-
-def active_baseline(run, host: str, session_id: str) -> dict:
-    """Only the host's current fork may request a prompt or worktree handoff."""
-    expected = "claude_code" if host == "claude" else host
-    try:
-        baseline = _baseline(run)
-        if (not baseline and run.format == expected and run.raw["metadata"]["session_id"] == session_id
-                and _misplaced(run)):
-            raise BridgeError("auto_fix", REASONS["wrong_directory"][0])
-    except _INVALID:
-        baseline = None
-    if not baseline or run.format != expected or baseline["fork_id"] != session_id:
-        raise BridgeError("auto_fix", "Open the forked session in its auto-fix worktree first.")
-    return baseline
-
-
-def retry_prompt(run, baseline: dict) -> str:
-    """Recover text on demand from verified inherited history, never from a saved report."""
-    count, source = baseline["turn_count"], baseline["turn"]
-    if not source:
-        raise BridgeError("auto_fix", REASONS["no_baseline"][0])
-    if not baseline["present"] or len(run.steps) > MAX_STEPS:
-        raise BridgeError("auto_fix", "Check the reviewed instruction and fork history before retrying.")
-    turns = _turns(run)
-    if len(turns) < count or _hash([key for key, _ in turns[:count]]) != baseline.get("prefix"):
-        raise BridgeError("auto_fix", REASONS["history_changed"][0])
-    turn = turns[source - 1][1]
-    if problem := _baseline_problem(turn, baseline["complete"], baseline["before"]):
-        raise BridgeError("auto_fix", REASONS[problem][0])
-    step = turn[0]
-    prompt = text_content(step.get("parts")).strip()
-    if (any(not c.isprintable() and c != "\n" for c in prompt)
-            or len(json.dumps(prompt)) > 190_000 or redact(prompt)[0] != prompt):
-        raise BridgeError("auto_fix", f"Cannot display this prompt safely and completely. Review turn {source} manually.")
-    return prompt
 
 
 def _compare(run, baseline: dict) -> dict:

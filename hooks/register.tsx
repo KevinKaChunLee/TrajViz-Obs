@@ -214,7 +214,7 @@ export const register: Register = (on, options) => {
   // dispatch so the answer is never held for it.
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
-    if (takeAutoFixWorker(e.agentId) && typeof e.answer === 'string' && e.answer.trim()) {
+    if (takeAutoFixWorker(e.agentId, await $.session.id()) && typeof e.answer === 'string' && e.answer.trim()) {
       $.ui.toast(e.answer.trim().slice(0, 240))
     }
     if (e.agentId === undefined) void onTurnComplete($, options)

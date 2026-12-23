@@ -174,7 +174,7 @@ After an assistant response, run `/obs` to open the seven tabs. Use `/obs overvi
 
 The [browser dashboard guide](https://github.com/rshu/TrajViz-Obs#browser-dashboard) covers per-step charts, Workflow, the execution timeline, and Deep Dive. For a saved session, use the stop command shown in the launch result. It includes the session selector and any capture session ID.
 
-Use `/obs issue_export [-o review.json]` to list issue numbers and save bilingual suggestions. In **OpenCode 2** terminal and Desktop, use `/obs auto_fix` or `/obs auto_fix --issue N` to start a worker on the current checkout. Dirty trees are allowed. OpenCode 1 stays on `/obs issue_export`.
+Use `/obs issue_export [-o review.json]` to list issue numbers and save bilingual suggestions. In **OpenCode 2** terminal and Desktop, use `/obs auto_fix` or `/obs auto_fix --issue N` to start a worker on the current checkout. OpenCode opens that worker as its own session so you can watch the repair. Dirty trees are allowed. OpenCode 1 stays on `/obs issue_export`.
 
 `/obs analyze` shows the current turn. Use `--new` or `--reset` to start a new thread, or `--once` for a single question outside the thread. In either terminal, press **c** on an analysis or fixes result to copy the answer. Press **l** in the pane to reopen the last result without a new call. Desktop 2.6.5 offers **Copy result** and **Last result**. After `/obs label`, use the displayed `/obs labels` command for a phase summary.
 

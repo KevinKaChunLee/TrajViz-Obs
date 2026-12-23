@@ -7,7 +7,7 @@ import { Obs, type CommandResult, type RunInput, type UsageInteraction } from '.
 import { analyzeSelection, parseArgs, passArgs } from './shared/args.js'
 import { needsSessionSource, pageArguments, validateArguments } from './command-args.js'
 import { usageFeature } from './usage-features.js'
-import { PAGED_COMMANDS, canReopen, modelCopyAction, privateRetry, commandDisplay, errorMessage as message, safeText, TABS } from './tui-model.js'
+import { PAGED_COMMANDS, modelCopyAction, commandDisplay, errorMessage as message, safeText, TABS } from './tui-model.js'
 import { updatePlugin } from './update.js'
 import { canCheckForUpdates, UPDATE_TOAST_MS } from './shared/update-notice.js'
 import { UpdateNotices, type UpdateNoticeStorage } from './update-notice.js'
@@ -22,9 +22,10 @@ export type GuiOrigin = {
   current?(): boolean
   location(): LocationRef | undefined
   server?: string
+  serverID?: string
 }
 export type GuiTarget = { id: string; selector?: string; captureSessionID?: string }
-export type GuiJob = { id: string; args: string; origin: GuiOrigin; target?: GuiTarget; keepCurrent?: boolean; text: string; tab?: number; unread?: boolean; started: number; pending: boolean; url?: string; path?: string; data?: unknown; snapshot?: Snapshot | EmptySnapshot }
+export type GuiJob = { id: string; args: string; origin: GuiOrigin; target?: GuiTarget; keepCurrent?: boolean; text: string; tab?: number; unread?: boolean; started: number; pending: boolean; url?: string; path?: string; data?: unknown; snapshot?: Snapshot | EmptySnapshot; workerSessionID?: string }
 type Refresh = { controller: AbortController; progressID: string; client: OpenCodeClient; location?: LocationRef; started: number; text?: string }
 export type GuiView = { selected?: GuiTarget; errorsOnly?: boolean; tab: number; snapshots: Record<string, Snapshot | EmptySnapshot>; errors: Record<string, string>; running?: string; latest?: string }
 export type GuiHooks = {
@@ -217,7 +218,7 @@ export class GuiController {
       throw error
     }
   }
-  start(origin: GuiOrigin, raw: string, model?: RunInput['model'], paneSnapshot?: true, retry?: (text: string) => void): { id: string; done: Promise<void> } {
+  start(origin: GuiOrigin, raw: string, model?: RunInput['model'], paneSnapshot?: true): { id: string; done: Promise<void> } {
     if (this.closed) throw new Error('TrajViz Obs is reloading.')
     const started = performance.now(), args = raw.trim(), parsed = parseArgs(args)
     const paging = PAGED_COMMANDS.includes(parsed.sub) ? pageArguments(parsed.flags) : undefined
@@ -234,9 +235,9 @@ export class GuiController {
     const job: GuiJob = { id, args, origin, text: `Running /obs ${args || 'overview'}…`, started, pending: true }
     this.jobs.set(id, job); this.active.set(id, { controller, client, ...(parsed.sub === 'update' ? { nativeUpdate: true as const } : {}) }); view.running = id
     this.hooks.changed()
-    return { id, done: this.execute(job, controller, client, model, paneSnapshot, retry) }
+    return { id, done: this.execute(job, controller, client, model, paneSnapshot) }
   }
-  private async execute(job: GuiJob, controller: AbortController, client: OpenCodeClient, model?: RunInput['model'], paneSnapshot?: true, retry?: (text: string) => void): Promise<void> {
+  private async execute(job: GuiJob, controller: AbortController, client: OpenCodeClient, model?: RunInput['model'], paneSnapshot?: true): Promise<void> {
     const { origin, args } = job, view = this.view(origin), signal = this.signal(controller), rpc = client.rpc(Obs)
     const started = performance.now(), feature = paneSnapshot ? undefined : usageFeature(args)
     const finishUsage = feature ? this.beginInteraction(origin, started) : undefined
@@ -294,14 +295,6 @@ export class GuiController {
           () => !this.closed && origin.client() === client && job.pending)
       }
       dispatched = true
-      if (privateRetry(args)) {
-        // Keep the prompt out of the server polling cache and the Desktop result history.
-        const result = await rpc.run(input, options)
-        this.checkClient(origin, client, signal)
-        if (!this.closed && origin.current?.() !== false) retry?.(result.text)
-        job.text = 'The retry is available only in the original dialog.'
-        return
-      }
       let result = await this.remote(job, client, input, options)
       const current = () => !this.closed && job.pending && origin.client() === client && origin.connected?.() !== false &&
         origin.current?.() !== false && (origin.id === 'home' || origin.location()?.directory === location.directory)
@@ -338,6 +331,7 @@ export class GuiController {
       if (tab >= 0) job.tab = tab
       job.text = display(visible.text, !!modelCopyAction({ args, data: visible.data }))
       job.url = result.url; job.path = result.path; job.data = visible.data; job.snapshot = result.snapshot
+      job.workerSessionID = result.workerSessionID
       if (this.target(origin).id === target.id && !job.keepCurrent) {
         if (parsed.sub === 'label' && result.path) void this.refresh(origin)
       }
@@ -352,7 +346,7 @@ export class GuiController {
       if (view.running === job.id) delete view.running
       const dismissed = this.dismissed.delete(job.id)
       if (!this.closed) {
-        if (!paneSnapshot && canReopen(args, job.data)) {
+        if (!paneSnapshot) {
           view.latest = job.id
           if (dismissed) {
             job.unread = true
@@ -411,7 +405,7 @@ export class GuiController {
   }
   progress(runID: string, text: string, client?: OpenCodeClient) {
     const job = this.jobs.get(runID)
-    if (job?.pending && !privateRetry(job.args) && (!client || this.active.get(runID)?.client === client)) {
+    if (job?.pending && (!client || this.active.get(runID)?.client === client)) {
       job.text = display(text); this.hooks.changed()
       return
     }

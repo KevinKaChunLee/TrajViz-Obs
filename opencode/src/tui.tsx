@@ -13,7 +13,7 @@ import { usageFeature } from './usage-features.js'
 import { CANCELLED, statusIcon, statusLineLabel } from './shared/display.js'
 import { terminalCopyAction } from './tui-copy.js'
 import { ViewPages } from './tui-pages.js'
-import { PAGED_COMMANDS, ASK_ISSUE, canReopen, copyInTerminal, modelCopyAction, privateRetry, withTarget, TABS, commandDisplay, resultText, localTime, metricName, watchLabel, duration, errorMessage as errorText, failures, overviewMetrics, tabLabel, quantity, resultNavigation, type PageRequest, safeText, sections, statusEnabled, type Section } from './tui-model.js'
+import { PAGED_COMMANDS, ASK_ISSUE, copyInTerminal, modelCopyAction, withTarget, TABS, commandDisplay, resultText, localTime, metricName, watchLabel, duration, errorMessage as errorText, failures, overviewMetrics, tabLabel, quantity, resultNavigation, type PageRequest, safeText, sections, statusEnabled, type Section } from './tui-model.js'
 import { agentFailureTone, comparisonTone, healthRowTone, metricTone, resultFragments, type Tone } from './presentation.js'
 import { issueNavigation, TerminalIssues, TerminalSteps } from './tui-issues.js'
 import { TerminalCharts, TerminalText, terminalPalette, chartLabel } from './tui-charts.js'
@@ -87,6 +87,14 @@ export function setup(context: Plugin.Context): () => void {
     return route.type === 'session' ? route.sessionID : context.ui.panel.current()?.sessionID
   }
   const notice = (message: string, error = false, duration?: number) => context.ui.toast.show({ ...(duration ? { duration } : {}), title: 'TrajViz Obs', message: safeText(message), variant: error ? 'error' : 'info' })
+  const openWorker = (sessionID: string) => {
+    if (context.ui.tabs?.focus(sessionID)) return true
+    if (typeof context.ui.router.navigate === 'function') {
+      context.ui.router.navigate({ type: 'session', sessionID })
+      return true
+    }
+    return false
+  }
   const updateNotices = new UpdateNotices(text => notice(text, false, UPDATE_TOAST_MS), { read: key => noticeStates.values[key], write: (key, value) => updateNoticeStates(draft => { draft.values[key] = value }) })
   const rpc = () => context.client.rpc(Obs)
   const reportInteraction = createInteractionReporter('terminal')
@@ -203,7 +211,7 @@ export function setup(context: Plugin.Context): () => void {
     stopChanged = rpc().events.on('changed', event => changed(event.data.sessionID))
     stopProgress = rpc().events.on('progress', event => {
       const job = state.jobs[event.data.runID]
-      if (job?.pending && !privateRetry(job.args)) update(draft => { draft.jobs[event.data.runID]!.text = displayResult(event.data.text) })
+      if (job?.pending) update(draft => { draft.jobs[event.data.runID]!.text = displayResult(event.data.text) })
       for (const request of refreshing.values()) {
         if (request.progressID !== event.data.runID || request.client !== client || request.controller.signal.aborted) continue
         request.text = displayResult(event.data.text)
@@ -254,8 +262,8 @@ export function setup(context: Plugin.Context): () => void {
   const Action = (props: { label: string; run(): void }): ReturnType<typeof Text> => <text fg={palette().tone('info')} onMouseDown={props.run}>{`[${props.label}]`}</text>
   const Text = (props: { children: string; muted?: boolean; tone?: Tone }) => <TerminalText palette={palette()} muted={props.muted} tone={props.tone}>{props.children}</TerminalText>
 
-  function showResult(runID: string, back?: PageRequest, retry?: () => string): void {
-    context.ui.dialog.show(() => <Result runID={runID} back={back} retry={retry} />)
+  function showResult(runID: string, back?: PageRequest): void {
+    context.ui.dialog.show(() => <Result runID={runID} back={back} />)
     context.ui.dialog.set({ size: 'large', centered: true })
   }
 
@@ -342,7 +350,7 @@ export function setup(context: Plugin.Context): () => void {
     })
   }
 
-  function Result(props: { runID: string; back?: PageRequest; retry?: () => string }) {
+  function Result(props: { runID: string; back?: PageRequest }) {
     const job = () => state.jobs[props.runID]
     let visible = true
     const copy = createMemo(() => terminalCopyAction(job()))
@@ -385,7 +393,7 @@ export function setup(context: Plugin.Context): () => void {
     const bodyText = createMemo(() => resultText(job(), width(), Bun.stringWidth) || 'Loading…')
     const bodyHeight = createMemo(() => {
       const maximum = Math.max(3, Math.floor(terminal().height * 0.8) - 11)
-      return snapshot() || page() || props.retry?.() ? maximum : dialogRows(bodyText(), width(), maximum)
+      return snapshot() || page() ? maximum : dialogRows(bodyText(), width(), maximum)
     })
     const livePane = () => {
       const current = job()
@@ -415,9 +423,7 @@ export function setup(context: Plugin.Context): () => void {
       <Text tone={job()?.pending ? 'info' : 'neutral'}>{chartLabel((job()?.pending ? statusIcon('pending') + ' ' : '') + 'TrajViz Obs · ' + (job()?.args || 'overview'), width() - Bun.stringWidth(elapsed())) + elapsed()}</Text>
       <scrollbox ref={scroll} height={bodyHeight()} scrollX={false} contentOptions={{gap:1}} onSizeChange={() => setWidth(Math.max(8,(scroll?.width ?? 26)-2))}>
         <Show when={page()?.previous || page()?.next}><Text muted>{page()!.label}</Text></Show>
-        <Show when={props.retry?.()} fallback={<TerminalText palette={palette()} fragments={resultFragments(bodyText(),job()?.snapshot,job()?.data)}/>}>
-          {text => <Text>{text()}</Text>}
-        </Show>
+        <TerminalText palette={palette()} fragments={resultFragments(bodyText(),job()?.snapshot,job()?.data)}/>
         <Show when={snapshot()}><TerminalCharts snapshot={snapshot()!} width={width()} palette={palette()} mode="overview" compact/></Show>
       </scrollbox>
       <box flexDirection="row" flexWrap="wrap" columnGap={2} rowGap={0}>
@@ -447,16 +453,14 @@ export function setup(context: Plugin.Context): () => void {
     }
     const finishUsage = feature ? beginInteraction(base, started) : undefined
     const runID = crypto.randomUUID()
-    // The retry prompt lives only in the open result, never in the reloadable UI store.
-    const retry = privateRetry(args) ? createSignal('') : undefined
     const controller = new AbortController()
     aborts.add(controller)
     jobs.set(runID, controller)
     update(draft => {
       draft.running[base] = runID
-      draft.jobs[runID] = { args, started, dialog: !retry && presentation === 'dialog', sessionID: base, text: `Running /obs ${args || 'overview'}…`, pending: true }
+      draft.jobs[runID] = { args, started, dialog: presentation === 'dialog', sessionID: base, text: `Running /obs ${args || 'overview'}…`, pending: true }
     })
-    if (presentation === 'dialog') showResult(runID, back, retry?.[0])
+    if (presentation === 'dialog') showResult(runID, back)
     let target = base
     let stopFork: (() => void) | undefined
     let generation: number | undefined
@@ -529,11 +533,6 @@ export function setup(context: Plugin.Context): () => void {
       dispatched = true
       let result: CommandResult = await peer.run(input, options)
       check()
-      if (retry) {
-        if (!disposed && active() === base) retry[1](safeText(result.text))
-        update(draft => { draft.jobs[runID]!.text = 'The retry is available only in the original dialog.' })
-        return
-      }
       if (result.confirmation) {
         let confirmed = false
         try {
@@ -564,12 +563,16 @@ export function setup(context: Plugin.Context): () => void {
       if (presentation === 'pane' && !keepCurrent) selectPaneTarget(base, target)
       update(draft => {
         if (result.snapshot && generations.get(target) === generation) { draft.snapshots[target] = result.snapshot; delete draft.errors[target] }
-        draft.jobs[runID] = { args, dialog: !retry && presentation === 'dialog', sessionID: base, ...(needsSource ? { targetID: target } : {}), tableSource: visible.tableSource, text: displayResult(visible.text, !!modelCopyAction({ args, data: visible.data })), pending: false, url: result.url, path: result.path, snapshot: result.snapshot, data: visible.data }
+        draft.jobs[runID] = { args, dialog: presentation === 'dialog', sessionID: base, ...(needsSource ? { targetID: target } : {}), tableSource: visible.tableSource, text: displayResult(visible.text, !!modelCopyAction({ args, data: visible.data })), pending: false, url: result.url, path: result.path, snapshot: result.snapshot, data: visible.data }
         if (result.tab && !keepCurrent && (draft.selected[base] ?? base) === target) { const tab = TABS.findIndex(name => name.toLowerCase() === result.tab?.toLowerCase()); if (tab >= 0) draft.tab = tab }
       })
       if (presentation === 'pane' && !result.snapshot) await refresh(target)
       if (parsed.sub === 'label' && result.path && selected(base) === target && !keepCurrent) await refresh(target)
       if (presentation === 'pane' && result.text && !result.snapshot) notice(result.text)
+      if (result.workerSessionID) {
+        if (presentation === 'dialog') context.ui.dialog.clear()
+        if (openWorker(result.workerSessionID) && presentation === 'dialog') notice(visible.text)
+      }
       if (result.url && context.options.openBrowser === true) void openURL(result.url)
     } catch (error) {
       if (!dispatched && feature) {
@@ -609,7 +612,7 @@ export function setup(context: Plugin.Context): () => void {
 
   function lastResult(base: string) {
     return Object.entries(state.jobs).reverse().find(([, job]) =>
-      job.dialog && job.sessionID === base && !job.pending && canReopen(job.args, job.data))?.[0]
+      job.dialog && job.sessionID === base && !job.pending)?.[0]
   }
   async function command(raw = '', followSelection = false): Promise<void> {
     let args = raw.trim().replace(/^\/obs(?:\s+|$)/, '')

@@ -36,10 +36,12 @@ function windowHost() {
   const events = signal()
   const sessions = { Routed: () => session, Changed: signal(), RoutedChanged: signal(),
     Get: (id: string) => id === 'ses_child' ? { parentId: 'ses_main' } : undefined }
+  const opened: { server?: string; sessionId?: string; focus?: boolean }[] = []
+  const tabs = { Open: (spec: { server?: string; sessionId?: string; focus?: boolean }) => { opened.push(spec); return spec.sessionId ?? null } }
   const editor = { Changed: signal(), Version: () => 0, Text: () => text,
     SetText(value: string) { text = value; editor.Changed.Fire(value) } }
   const services = {
-    Sessions: sessions, Dialog: {
+    Sessions: sessions, Tabs: tabs, Dialog: {
       Open: (id: string) => { open = id }, IsOpen: (id: string) => open === id, AnyOpen: () => !!open,
       Close() { const id = open; open = ''; dialogs[id]?.onDismiss?.() },
     },
@@ -73,7 +75,7 @@ function windowHost() {
   }
   const find = (title: string) => items().find(n => n.text === title)
   return {
-    requests, results, methods, command, prefs, notices, editor, items, find, focus: () => focus,
+    requests, results, methods, command, prefs, notices, editor, items, find, opened, focus: () => focus,
     changed(sessionID: string, serverId = 'local') {
       events.Fire({ type: 'rpc.trajviz-obs.changed', serverId, directory: '/project', data: { sessionID } })
     },
@@ -174,6 +176,17 @@ test('result paging keeps the selector and renders table data without Markdown d
   expect(h.requests[1]?.args).toBe('issues --limit 1 --session ses_saved --offset 1')
   expect(h.find('Step · 8')).toBeDefined()
   expect(h.find('Previous')).toBeDefined()
+})
+
+test('auto-fix opens the worker as its own Desktop session', async () => {
+  const h = windowHost()
+  const started = 'Auto-fix started in a new OpenCode session · ses_fork. Watch it there, then review the diff with Git when the worker finishes.'
+  h.results.push({ text: started, sessionID: 'ses_main', workerSessionID: 'ses_fork' })
+  h.command.run('auto_fix')
+  await h.settle()
+  expect(h.opened).toEqual([{ server: 'local', sessionId: 'ses_fork', focus: true }])
+  expect(h.notices.some(text => text.includes('Auto-fix started'))).toBe(true)
+  expect(h.dialog()).toBe('')
 })
 
 test('a restored visible panel seeds one snapshot even without an initial focus event', async () => {

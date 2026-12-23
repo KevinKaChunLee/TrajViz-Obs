@@ -5,10 +5,10 @@ import { link, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
+import type { ExtensionCommandContext, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { Runtime } from '../../opencode/src/runtime.js'
 import type { Backend, Source } from '../src/backend.js'
-import { runCommand, type Actions } from '../src/commands.js'
+import { AUTO_FIX_STARTED, runCommand, startPiAutoFix, type Actions } from '../src/commands.js'
 import { Usage, usageFeature, PLUGIN_VERSION } from '../src/telemetry.js'
 import { SNAPSHOT } from '../../hooks/testdata/snapshot.js'
 
@@ -537,7 +537,10 @@ test('auto_fix starts a worker only from a saved, idle Pi session', async () => 
   h.context.sessionManager.getSessionFile = () => 'saved.jsonl'
   h.context.isIdle = () => true
   h.context.hasPendingMessages = () => false
-  expect((await h.run('auto_fix')).text).toBe('Auto-fix started. Review the diff with Git when the worker finishes.')
+  const started = await h.run('auto_fix')
+  expect(started.text).toBe(AUTO_FIX_STARTED)
+  expect(started.data).toBeUndefined()
+  expect(JSON.stringify(started)).not.toContain(AUTO_FIX.prompt)
   expect(h.started).toEqual([AUTO_FIX.prompt])
   expect(h.calls.at(-1)?.slice(-4)).toEqual(['--host', 'pi', '--current-id', 'pi-controlled'])
   expect((await h.run('auto_fix --issue 2')).text).toContain('Auto-fix started')
@@ -546,6 +549,30 @@ test('auto_fix starts a worker only from a saved, idle Pi session', async () => 
     expect((await h.run(bad)).outcome).toBe('rejected')
   }
   expect(h.started).toHaveLength(2)
+})
+
+test('startPiAutoFix opens a parented worker session and sends the repair prompt there', async () => {
+  const sent: string[] = [], notices: string[] = [], switched: unknown[] = []
+  const original = {
+    sessionManager: { getSessionFile: () => '/tmp/original.jsonl' },
+    sendUserMessage: async (prompt: string) => { sent.push('original:' + prompt) },
+    newSession: async (options?: { parentSession?: string; withSession?: (ctx: unknown) => Promise<void> }) => {
+      switched.push(options?.parentSession)
+      await options?.withSession?.({
+        ui: { notify: (message: string) => { notices.push(message) } },
+        sendUserMessage: async (prompt: string) => { sent.push(prompt) },
+      })
+      return { cancelled: false }
+    },
+  }
+  await startPiAutoFix(AUTO_FIX.prompt, original as unknown as ExtensionCommandContext)
+  expect(switched).toEqual(['/tmp/original.jsonl'])
+  expect(sent).toEqual([AUTO_FIX.prompt])
+  expect(notices).toEqual([AUTO_FIX_STARTED])
+  await expect(startPiAutoFix(AUTO_FIX.prompt, { sessionManager: { getSessionFile: () => '/tmp/original.jsonl' } } as unknown as ExtensionCommandContext))
+    .rejects.toThrow('cannot start a separate auto-fix worker')
+  original.newSession = async () => ({ cancelled: true })
+  await expect(startPiAutoFix(AUTO_FIX.prompt, original as unknown as ExtensionCommandContext)).rejects.toThrow('cancelled')
 })
 
 test('auto_fix reports a refused worker and never starts without a brief', async () => {

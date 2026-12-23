@@ -34,6 +34,8 @@ const answerOf = (bridge: Record<string, RunAnswer | RunAnswer[]>, other: Record
 
 type World = {
   sessionId?: () => string
+  /** `$.session.info().state.status`; `null` omits `state` so the idle check is skipped. */
+  sessionStatus?: 'busy' | 'waiting' | 'idle' | null
   bridge?: Record<string, RunAnswer | RunAnswer[]>
   /** Non-bridge commands by name (`uname`, `open`, …); anything else cannot start. */
   commands?: Record<string, RunAnswer>
@@ -68,6 +70,12 @@ function host(on: On, world: World = {}): Host {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: world.sessionId?.() ?? 'abc' }))
   on('session.cwd', () => ({ value: CWD }))
+  on('session.info', () => ({
+    value: {
+      transcriptPath: DERIVED,
+      ...(world.sessionStatus === null ? {} : { state: { status: world.sessionStatus ?? 'idle' } }),
+    },
+  }))
   on('session.usage', () => ({ value: USAGE }))
   mock.env(on, { HOME, TRAJVIZ_OBS_TELEMETRY: '0', ...(world.env ?? {}) })
   mock.clock(on, { now: NOW })
@@ -478,5 +486,49 @@ test('a finished auto-fix worker returns its summary to the original session', a
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   expect((await obs($, 'auto_fix')).text).toContain('Auto-fix started')
   await $.turn.complete({ answer: 'Updated AGENTS.md. Findings left: none.', durationMs: 20, isAborted: false, turnId: 'worker-turn', reason: 'answer', agentId: 'worker-1' } as never)
+  expect(notices.at(-1)).toBe('Updated AGENTS.md. Findings left: none.')
+})
+
+test('auto-fix refuses to spawn while the session is busy', async ($, on) => {
+  const spawned: unknown[] = []
+  const { ran } = host(on, { sessionStatus: 'busy', bridge: { auto_fix: json(AUTO_FIX) } })
+  mockSpawn($, spawned)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  expect((await obs($, 'auto_fix')).text).toBe('The session is busy. Wait until it is idle, then run /obs auto_fix again.')
+  expect(spawned).toHaveLength(0)
+  expect(bridgeCalls(ran).some(call => call[0] === 'auto_fix')).toBe(false)
+})
+
+test('auto-fix refuses to spawn while the session is waiting for input', async ($, on) => {
+  const spawned: unknown[] = []
+  host(on, { sessionStatus: 'waiting', bridge: { auto_fix: json(AUTO_FIX) } })
+  mockSpawn($, spawned)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  expect((await obs($, 'auto_fix')).text).toBe('The session is waiting for input. Finish that prompt, then run /obs auto_fix again.')
+  expect(spawned).toHaveLength(0)
+})
+
+test('auto-fix still spawns when session state is unavailable', async ($, on) => {
+  const spawned: unknown[] = []
+  host(on, { sessionStatus: null, bridge: { auto_fix: json(AUTO_FIX) } })
+  mockSpawn($, spawned)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  expect((await obs($, 'auto_fix')).text).toContain('Auto-fix started')
+  expect(spawned).toEqual([{ prompt: AUTO_FIX.prompt, cwd: CWD, description: 'TrajViz auto-fix' }])
+})
+
+test('a finished auto-fix worker toasts only in the session that started it', async ($, on) => {
+  let sessionId = 'abc'
+  const spawned: unknown[] = []
+  const { notices } = host(on, { sessionId: () => sessionId, bridge: { auto_fix: json(AUTO_FIX) } })
+  mockSpawn($, spawned)
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  expect((await obs($, 'auto_fix')).text).toContain('Auto-fix started')
+  sessionId = 'other'
+  await $.turn.complete({ answer: 'Updated AGENTS.md. Findings left: none.', durationMs: 20, isAborted: false, turnId: 'worker-turn', reason: 'answer', agentId: 'worker-1' } as never)
+  expect(notices).not.toContain('Updated AGENTS.md. Findings left: none.')
+  sessionId = 'abc'
+  await $.turn.complete({ answer: 'Updated AGENTS.md. Findings left: none.', durationMs: 20, isAborted: false, turnId: 'worker-turn-2', reason: 'answer', agentId: 'worker-1' } as never)
   expect(notices.at(-1)).toBe('Updated AGENTS.md. Findings left: none.')
 })

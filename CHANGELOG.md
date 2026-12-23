@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Start a live-checkout coding worker with `/obs auto_fix` or `/obs auto_fix --issue N`. The worker may edit instruction files and code, including on a dirty tree, and does not commit or push.
+- Start a live-checkout coding worker with `/obs auto_fix` or `/obs auto_fix --issue N`. Bare `/obs auto_fix` includes the first 8 ranked findings; later findings remain, and `--issue N` can target one of them. The worker may edit instruction files and code, including on a dirty tree, and does not commit or push.
+- OpenCode 2 opens the auto-fix worker as its own session in Desktop and the terminal so the repair can be watched while it runs.
 - Open the seven-tab pane with `/obs` in Claude Code, Pi and OpenCode 2. Inspect cited steps from Issues and filter the newest timeline entries by error.
 - Inspect the existing runtime with `/obs doctor`, restart an analysis thread with `/obs analyze --new`, and see the collector destination in `/obs telemetry`.
 - Add local session and dashboard commands to the DevEco Code terminal. Large tool results now page by complete rows.

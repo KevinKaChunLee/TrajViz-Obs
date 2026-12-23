@@ -154,13 +154,19 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
   if (sub === 'auto_fix') {
     if (backend.isV1) return rejected('OpenCode 1 cannot start an auto-fix worker. Use /obs issue_export to review fixes manually.')
     const source = await session()
-    const argv = [sub, ...source.argv, '--host', 'opencode', '--current-id', source.sessionID, ...autoFixArgs(flags)]
-    const doc = await backend.runtime.run<Record<string, unknown>>(argv, signal, LONG_TIMEOUT)
+    const doc = await backend.runtime.run<Record<string, unknown>>(
+      ['auto_fix', ...source.argv, '--host', 'opencode', '--current-id', source.sessionID, ...autoFixArgs(flags)],
+      signal, LONG_TIMEOUT)
     if (doc.empty) return usageOutcome({ text: EMPTY, sessionID: source.sessionID }, 'empty')
+    const status = { ...doc }
+    delete status.prompt
     const brief = autoFixBrief(doc)
-    if (!brief) return { text: String(doc.text ?? 'No dashboard issues to fix.'), data: doc, sessionID: source.sessionID }
+    if (!brief) return { text: String(doc.text ?? 'No dashboard issues to fix.'), data: status, sessionID: source.sessionID }
     const forkID = await backend.startFixWorker(source.sessionID, brief.prompt, signal, input.runID)
-    return { text: `Auto-fix started · ${forkID}. Review the diff with Git when the worker finishes.`, data: doc, sessionID: source.sessionID }
+    return {
+      text: `Auto-fix started in a new OpenCode session · ${forkID}. Watch it there, then review the diff with Git when the worker finishes.`,
+      data: status, sessionID: source.sessionID, workerSessionID: forkID,
+    }
   }
   if (sub === 'json' || sub === 'bundle' || sub === 'issue_export') {
     const views = sub === 'json' ? flagValues(input.args, 'view') : []

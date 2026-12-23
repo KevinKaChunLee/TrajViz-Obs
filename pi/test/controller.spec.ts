@@ -6,6 +6,7 @@ import * as pi from '@earendil-works/pi-coding-agent'
 import { createEventBus, discoverAndLoadExtensions, SessionManager, type ExtensionCommandContext, type ExtensionContext, type Theme } from '@earendil-works/pi-coding-agent'
 import { stripTerminalSequences, visibleWidth, type Component } from '@earendil-works/pi-tui'
 import { Controller } from '../src/index.js'
+import { AUTO_FIX_STARTED } from '../src/commands.js'
 import { Backend } from '../src/backend.js'
 import { SNAPSHOT } from '../../hooks/testdata/snapshot.js'
 import type { Snapshot } from '../src/types.js'
@@ -460,6 +461,52 @@ describe('Pi output surfaces and overlays', () => {
     expect(h.started).toEqual([prompt])
     expect(calls[0]?.slice(-2)).toEqual(['--issue', '7'])
     expect(h.notifications.at(-1)).toContain('Auto-fix started')
+  })
+
+  test('auto-fix without a mock starter opens a worker session and leaves the original chat alone', async () => {
+    const h = await fixture()
+    const prompt = 'You are repairing TrajViz findings in the current project checkout.\n#7 Edit loop'
+    const sent: string[] = [], parents: (string | undefined)[] = []
+    Object.assign(h.context, {
+      isIdle: () => true, hasPendingMessages: () => false,
+      newSession: async (options?: { parentSession?: string; withSession?: (ctx: ExtensionCommandContext) => Promise<void> }) => {
+        parents.push(options?.parentSession)
+        await options?.withSession?.({
+          ui: { notify: (message: string) => { h.notifications.push(message) } },
+          sendUserMessage: async (text: string) => { sent.push(text) },
+        } as unknown as ExtensionCommandContext)
+        return { cancelled: false }
+      },
+    })
+    h.manager.getSessionFile = () => path.join(h.directory, 'parent.jsonl')
+    h.backend.runtime.run = async <T>() => ({ text: 'Auto-fix brief ready · 1 finding', prompt, issues: [{ id: 7, title: 'Edit loop' }], issue_count: 1, issue: 7 }) as T
+    const controller = new Controller(h.backend, h.context, '1.5.2'); controllers.push(controller)
+    await controller.command('auto_fix --issue 7', h.context)
+    expect(parents).toEqual([path.join(h.directory, 'parent.jsonl')])
+    expect(sent).toEqual([prompt])
+    expect(h.started).toEqual([])
+    expect(h.notifications.at(-1)).toBe(AUTO_FIX_STARTED)
+  })
+
+  test('auto-fix still reports success after newSession shuts the original controller down', async () => {
+    const h = await fixture()
+    const prompt = 'You are repairing TrajViz findings in the current project checkout.\n#7 Edit loop'
+    const controller = new Controller(h.backend, h.context, '1.5.2'); controllers.push(controller)
+    Object.assign(h.context, {
+      isIdle: () => true, hasPendingMessages: () => false,
+      newSession: async (options?: { parentSession?: string; withSession?: (ctx: ExtensionCommandContext) => Promise<void> }) => {
+        await controller.close()
+        await options?.withSession?.({
+          ui: { notify: (message: string) => { h.notifications.push(message) } },
+          sendUserMessage: async () => {},
+        } as unknown as ExtensionCommandContext)
+        return { cancelled: false }
+      },
+    })
+    h.manager.getSessionFile = () => path.join(h.directory, 'parent.jsonl')
+    h.backend.runtime.run = async <T>() => ({ text: 'Auto-fix brief ready · 1 finding', prompt, issues: [{ id: 7, title: 'Edit loop' }], issue_count: 1, issue: 7 }) as T
+    await controller.command('auto_fix --issue 7', h.context)
+    expect(h.notifications.at(-1)).toBe(AUTO_FIX_STARTED)
   })
 
   test('model confirmation owns the viewport and accepted calls restore a cancellable progress panel', async () => {

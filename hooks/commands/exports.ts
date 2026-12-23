@@ -1,7 +1,7 @@
 import type { CommandRunResult, EngineInterface } from 'claude-code'
 import { autoFixBrief } from '../../shared/auto-fix'
 import { autoFixArgs, flagValues, valueArgv } from '../lib/args'
-import { autoFixStarted, rememberAutoFixWorker } from '../lib/auto-fix-worker'
+import { autoFixIdleRefusal, spawnAutoFixWorker } from '../lib/auto-fix-worker'
 import { nextCue } from '../lib/display'
 import { runBridge } from '../lib/bridge'
 import { fmtBytes, fmtInt } from '../lib/format'
@@ -22,11 +22,11 @@ type BundleDoc = Written & { members: string[]; members_total: number; note?: st
 type SchemasDoc = Written & { files: string[] }
 type IssueDoc = Empty | Record<string, unknown> & { text?: string }
 
-type SpawnResult = { agentId?: string; deny?: string; model?: string }
-
 async function autoFix($: EngineInterface, ctx: CommandContext, argv: string[], id: string): Promise<string> {
   const changed = 'The active session changed. Run /obs auto_fix again.'
   if (id !== await $.session.id()) return changed
+  const idle = await autoFixIdleRefusal($)
+  if (idle) return idle
   const call = ['auto_fix', ...argv, '--host', 'claude', '--current-id', id, ...autoFixArgs(ctx.parsed.flags)]
   const doc = await withActionProgress($, ctx.interactiveSession ? 'Starting auto-fix…' : undefined,
     () => runBridge<IssueDoc>($, call, { timeoutMs: EXPORT_TIMEOUT_MS }))
@@ -34,13 +34,7 @@ async function autoFix($: EngineInterface, ctx: CommandContext, argv: string[], 
   const brief = autoFixBrief(doc)
   if (!brief) return typeof doc.text === 'string' ? doc.text : 'No dashboard issues to fix.'
   if (id !== await $.session.id()) return changed
-  const spawn = ($ as EngineInterface & { agent?: { spawn?: (input: { prompt: string; cwd?: string; description?: string }) => Promise<SpawnResult> } }).agent?.spawn
-  if (!spawn) return 'This Claude Code build cannot start an auto-fix worker.'
-  const cwd = await $.session.cwd()
-  const started = await spawn({ prompt: brief.prompt, cwd, description: 'TrajViz auto-fix' })
-  if (started?.deny) return started.deny
-  if (started?.agentId) rememberAutoFixWorker(started.agentId)
-  return autoFixStarted(started?.agentId)
+  return spawnAutoFixWorker($, brief.prompt, id)
 }
 
 /** `<n> <word>s`. */

@@ -14,7 +14,7 @@ import { parseArgs } from './shared/args.js'
 import { validateArguments } from './command-args.js'
 import { canCheckForUpdates } from './shared/update-notice.js'
 import { usageFeature } from './usage-features.js'
-import { ASK_ISSUE, COMPACT_TABS, fixCopyAction, modelCopyAction, privateRetry, errorMessage as errorText, resultNavigation, localTime, watchLabel, type PageRequest, safeText, TABS, statusEnabled, statusLine } from './tui-model.js'
+import { ASK_ISSUE, COMPACT_TABS, modelCopyAction, errorMessage as errorText, resultNavigation, localTime, watchLabel, type PageRequest, safeText, TABS, statusEnabled, statusLine } from './tui-model.js'
 import { elapsedLabel } from './activity.js'
 
 const PANEL = 'main'
@@ -172,7 +172,7 @@ export function setup(ctx: GuiContext): () => void {
     confirm,
   }, ctx.signal)
   const key = `${ctx.id}:${PANEL}`
-  const origin = (session: SessionRef): GuiOrigin => ({ key: session.key, id: session.id, client: () => session.server.client, connected: () => session.server.connected, current: () => ctx.sessions.current()?.key === session.key, location: () => session.location, server: session.server.name })
+  const origin = (session: SessionRef): GuiOrigin => ({ key: session.key, id: session.id, client: () => session.server.client, connected: () => session.server.connected, current: () => ctx.sessions.current()?.key === session.key, location: () => session.location, server: session.server.name, serverID: session.server.id })
   const read = <T,>(get: () => T): T => { revision(); return get() }
   const active = () => ctx.sessions.current()
   const showStatus = (source: GuiOrigin) => statusEnabled(settings().statusline, read(() => controller.snapshot(source)))
@@ -181,7 +181,7 @@ export function setup(ctx: GuiContext): () => void {
     if (session) return origin(session)
     const server = ctx.servers.list().map(id => ctx.servers.get(id)).find(server => server?.builtin)
     if (!server) throw new Error('Open a project or connect a server first.')
-    return { key: `${server.id}\nhome`, id: 'home', client: () => server.client, connected: () => server.connected, current: () => !active(), location: () => undefined, server: server.name }
+    return { key: `${server.id}\nhome`, id: 'home', client: () => server.client, connected: () => server.connected, current: () => !active(), location: () => undefined, server: server.name, serverID: server.id }
   }
   const openPane = (session?: SessionRef, feature: 'pane' | 'overview' = 'pane') => {
     const target = session ?? active()
@@ -206,13 +206,13 @@ export function setup(ctx: GuiContext): () => void {
     const model = ctx.screen.current()?.composer.model()
     return model ? { providerID: model.providerID, id: model.modelID, ...(model.variant === undefined ? {} : { variant: model.variant }) } : undefined
   }
-  function showResult(id: string, back?: PageRequest, retry?: () => string) {
+  function showResult(id: string, back?: PageRequest) {
     const args = controller.jobs.get(id)?.args ?? ''
     const sub = parseArgs(args).sub
     // A question can be several pages long. Keep the title to a single command.
     const title = ['analyze', 'auto_fix'].includes(sub) || args.length > 64 ? sub : args
-    ctx.dialogs.open(dialog => <ctx.ui.Dialog title={'TrajViz Obs · ' + (safeText(title) || 'Overview')} size="x-large">
-      <Result id={id} back={back} retry={retry} close={() => dialog.close()} />
+    return ctx.dialogs.open(dialog => <ctx.ui.Dialog title={'TrajViz Obs · ' + (safeText(title) || 'Overview')} size="x-large">
+      <Result id={id} back={back} close={() => dialog.close()} />
     </ctx.ui.Dialog>)
   }
   async function command(raw = '', session?: SessionRef, follow = false, accepted?: () => void): Promise<void> {
@@ -286,21 +286,25 @@ export function setup(ctx: GuiContext): () => void {
         showResult(running)
         return
       }
-      const retry = privateRetry(args) ? createSignal('') : undefined
-      const run = controller.start(source, args, selectedModel(), undefined, retry?.[1])
+      const run = controller.start(source, args, selectedModel())
       accepted?.()
-      showResult(run.id, undefined, retry?.[0])
+      const progress = showResult(run.id)
       await run.done
       const job = controller.jobs.get(run.id)
       if (job?.url && ctx.options.openBrowser === true) openURL(job.url)
+      if (job?.workerSessionID && source.serverID) {
+        progress.close()
+        ctx.tabs.open({ server: source.serverID, id: job.workerSessionID }, { focus: true })
+        notice(job.text)
+      }
     } catch (error) { notice(errorText(error), true) }
   }
 
-  function Result(props: { id: string; back?: PageRequest; retry?: () => string; close(): void }) {
+  function Result(props: { id: string; back?: PageRequest; close(): void }) {
     const job = () => read(() => controller.jobs.get(props.id))
     const elapsed = elapsedLabel(() => job()?.pending ? job()?.started : undefined)
     onCleanup(controller.observeResult(props.id))
-    const text = () => props.retry?.() || job()?.text || ''
+    const text = () => job()?.text || ''
     const page = () => resultNavigation(job()?.args ?? '', job()?.data, props.back)
     const go = (request?: PageRequest) => {
       const current = job()
@@ -325,7 +329,7 @@ export function setup(ctx: GuiContext): () => void {
       const current = job()
       if (!current || current.pending || !text()) return
       if (current.origin.current?.() === false) return notice('Return to the result’s session to copy it.')
-      const action = modelCopyAction(current) ?? fixCopyAction(current)
+      const action = modelCopyAction(current)
       if (current.url) void copy(current.url, 'Dashboard URL')
       else if (action) void copy(action.value, action.label)
       else void copy(text(), 'Result')
@@ -354,9 +358,6 @@ export function setup(ctx: GuiContext): () => void {
       <footer class="obs-result-actions obs-row">
         <Show when={job()?.pending}><ctx.ui.Button onClick={() => { const current = job(); if (current) void controller.cancel(current.origin) }}>Cancel</ctx.ui.Button></Show>
         <Show when={job()?.url}><ctx.ui.Button onClick={() => openURL(job()!.url!)}>Open dashboard</ctx.ui.Button><ctx.ui.Button onClick={() => { void copy(job()!.url!, 'Dashboard URL') }}>Copy URL</ctx.ui.Button></Show>
-        <Show when={fixCopyAction(job())}>{action =>
-          <ctx.ui.Button onClick={() => { void copy(action().value, action().label) }}>Copy {action().label.toLowerCase()}</ctx.ui.Button>
-        }</Show>
         <Show when={page()}>{current => <>
           <Show when={current().previous || current().next}><ctx.ui.Button disabled={!current().previous} aria-keyshortcuts="b" onClick={() => go(current().previous)}>Previous (b)</ctx.ui.Button></Show>
           <span class="obs-small obs-muted">{current().label}</span>

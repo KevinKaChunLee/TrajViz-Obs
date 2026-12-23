@@ -8,7 +8,7 @@ import type { CommandResult, RunInput } from '../rpc.js'
 import { parseArgs, SUBCOMMANDS } from '../shared/args.js'
 import { canCheckForUpdates, formatUpdateNotice, type UpdateNotice } from '../shared/update-notice.js'
 import {
-  ASK_ISSUE, canReopen, commandDisplay, errorMessage, fixCopyAction, modelCopyAction, privateRetry,
+  ASK_ISSUE, commandDisplay, errorMessage, modelCopyAction,
   resultNavigation, safeText, statusLine, TABS, type PageRequest,
 } from '../tui-model.js'
 import { renderPane } from './pane.js'
@@ -32,6 +32,7 @@ export = plugin.defineWindow(ctx => {
   const sessions = ctx.GetService('Sessions'), server = ctx.GetService('Server')
   const dialog = ctx.GetService('Dialog'), layout = ctx.GetService('Layout')
   const system = ctx.GetService('System'), toast = ctx.GetService('Toast')
+  const tabs = ctx.GetService('Tabs')
   const changed = ctx.CreateSignal(), editor = ctx.CreateEditor('')
   const states = new Map<string, State>()
   const routed = () => sessions.Routed()
@@ -111,7 +112,7 @@ export = plugin.defineWindow(ctx => {
       if (!item) return null
       const { sub } = parseArgs(item.args)
       const page = resultNavigation(item.args, item.data, item.back)
-      const action = modelCopyAction(item) ?? fixCopyAction({ ...item, pending: false })
+      const action = modelCopyAction(item)
       const controls = [button('Copy result', () => copy(item.text))]
       if (action) controls.push(button('Copy ' + action.label.toLowerCase(), () => copy(action.value)))
       const url = item.url
@@ -236,7 +237,10 @@ export = plugin.defineWindow(ctx => {
         const result: CommandResult = refreshing && v.snapshot && !v.target ? await refreshLive(server, job)
           : sub === 'update' ? { text: await update(ctx, job, !!flags.check) } : await execute(server, job, input)
         signal.throwIfAborted()
-        if (!job.current()) return
+        if (!job.current()) {
+          if (result.workerSessionID) tabs?.Open({ server: s.serverId, sessionId: result.workerSessionID, focus: true })
+          return
+        }
         if (result.snapshot) {
           if (!refreshing) { v.tab = 0; v.errorsOnly = false }
           v.snapshot = result.snapshot
@@ -252,11 +256,13 @@ export = plugin.defineWindow(ctx => {
         }
         if (pane) { v.error = result.text; return }
         const visible = { ...result, ...commandDisplay(result, 'desktop'), args, back }
-        if (canReopen(args, result.data)) v.last = visible
+        v.last = visible
         if (result.url && ctx.options.openBrowser === true && /^https?:\/\/[^\s]+$/i.test(result.url)) system.OpenExternal(result.url)
         if (result.text.startsWith('Cancelled')) toast.Info(result.text)
-        else if (privateRetry(args) || !dialog.AnyOpen()) show(visible)
+        else if (result.workerSessionID) toast.Info(visible.text)
+        else if (!dialog.AnyOpen()) show(visible)
         else if (v.last === visible) toast.Info('Result ready. Choose Last result or run /obs last.')
+        if (result.workerSessionID) tabs?.Open({ server: s.serverId, sessionId: result.workerSessionID, focus: true })
       } catch (error) {
         if (signal.aborted) { if (job.current()) toast.Info(sub === 'update' && !flags.check ? 'Stopped waiting. Run /obs update --check before retrying.' : 'Obs command cancelled.') }
         else if (job.current()) { v.error = errorMessage(error); toast.Error('TrajViz Obs', v.error) }

@@ -112,6 +112,7 @@ def _steps(issue: dict) -> list[int]:
 
 
 def _finding(issue: dict) -> dict:
+    """Copy ranked guidance only. Never include transcript excerpts or attachments."""
     guidance = issue["guidance"]["en"]
     return {
         "id": issue["id"],
@@ -124,17 +125,18 @@ def _finding(issue: dict) -> dict:
     }
 
 
+def _finding_block(finding: dict) -> str:
+    steps = ", ".join(str(step) for step in finding["related_steps"][:12]) or "none cited"
+    return "\n".join([
+        f"#{finding['id']} {finding['title']}",
+        f"Cited steps: {steps}",
+        f"Inspect: {finding['inspect']}",
+        f"Fix: {finding['fix']}",
+        f"Verify: {finding['verify']}",
+    ])
+
+
 def _prompt(findings: list[dict]) -> str:
-    blocks = []
-    for finding in findings:
-        steps = ", ".join(str(step) for step in finding["related_steps"][:12]) or "none cited"
-        blocks.append("\n".join([
-            f"#{finding['id']} {finding['title']}",
-            f"Cited steps: {steps}",
-            f"Inspect: {finding['inspect']}",
-            f"Fix: {finding['fix']}",
-            f"Verify: {finding['verify']}",
-        ]))
     prompt = "\n".join([
         "You are repairing TrajViz findings in the current project checkout.",
         "",
@@ -151,46 +153,70 @@ def _prompt(findings: list[dict]) -> str:
         "",
         "Findings:",
         "",
-        "\n\n".join(blocks),
+        "\n\n".join(_finding_block(finding) for finding in findings),
     ])
     if len(prompt) > _PROMPT_LIMIT:
         raise BridgeError("auto_fix", "The findings brief is too large. Use /obs auto_fix --issue N for one finding.")
     return prompt
 
 
-@register("auto_fix")
-def auto_fix(args: argparse.Namespace) -> dict:
+def _require_current_session(args: argparse.Namespace) -> None:
     if args.kind != "current" or args.session_id is not None or not args.current_id:
         raise BridgeError("auto_fix", "Auto-fix requires the current native session.")
     if args.issue is not None and (type(args.issue) is not int or args.issue < 1 or args.issue > 9_999_999):
         raise BridgeError("auto_fix", "Use a dashboard issue number from /obs issue_export.")
+
+
+def _load_report(args: argparse.Namespace):
     try:
         run = _load(args)
-        report = issue_export(run)
-    except EmptySession as exc:
-        return {"empty": True, "reason": exc.reason}
+        return run, issue_export(run)
     except OSError as exc:
         raise BridgeError("auto_fix", "Could not read the current session. Run /obs auto_fix again.") from exc
+
+
+def _eligible(report: dict, applied: str | None) -> list[dict]:
+    """Keep every ranked finding except a leftover instruction that is already installed."""
+    return [issue for issue in report["issues"] if issue["category"] != applied]
+
+
+def _select(candidates: list[dict], issue: int | None) -> tuple[list[dict], int]:
+    if issue is not None:
+        chosen = [row for row in candidates if row["id"] == issue]
+        if not chosen:
+            raise BridgeError("auto_fix", "Unknown issue. Use a dashboard issue number from /obs issue_export.")
+        return chosen, 0
+    remaining = max(0, len(candidates) - AUTO_FIX_CAP)
+    return candidates[:AUTO_FIX_CAP], remaining
+
+
+def _status(findings: list[dict], *, issue: int | None, remaining: int) -> str:
+    if issue is not None:
+        return f"Auto-fix brief ready · #{findings[0]['id']}"
+    count = len(findings)
+    if remaining:
+        later = f"{remaining} later finding{'' if remaining == 1 else 's'} remain"
+        return f"Auto-fix brief ready · first {count} of {count + remaining} findings; {later}"
+    return f"Auto-fix brief ready · {count} finding{'' if count == 1 else 's'}"
+
+
+@register("auto_fix")
+def auto_fix(args: argparse.Namespace) -> dict:
+    _require_current_session(args)
+    try:
+        run, report = _load_report(args)
+    except EmptySession as exc:
+        return {"empty": True, "reason": exc.reason}
     if report["truncated"]:
         raise BridgeError("auto_fix", "Only part of this session is visible. Review /obs issue_export manually.")
-    applied = applied_category(run)
-    candidates = [issue for issue in report["issues"] if issue["category"] != applied]
-    if args.issue is not None:
-        candidates = [issue for issue in candidates if issue["id"] == args.issue]
-        if not candidates:
-            raise BridgeError("auto_fix", "Unknown issue. Use a dashboard issue number from /obs issue_export.")
-    else:
-        candidates = candidates[:AUTO_FIX_CAP]
-    if not candidates:
+    selected, remaining = _select(_eligible(report, applied_category(run)), args.issue)
+    if not selected:
         return {"text": "No dashboard issues to fix."}
-    findings = [_finding(issue) for issue in candidates]
-    prompt = _prompt(findings)
-    count = len(findings)
-    scope = f"#{findings[0]['id']}" if args.issue is not None else f"{count} finding{'' if count == 1 else 's'}"
+    findings = [_finding(issue) for issue in selected]
     return {
-        "text": f"Auto-fix brief ready · {scope}",
-        "prompt": prompt,
+        "text": _status(findings, issue=args.issue, remaining=remaining),
+        "prompt": _prompt(findings),
         "issues": findings,
-        "issue_count": count,
+        "issue_count": len(findings),
         "issue": findings[0]["id"] if args.issue is not None else None,
     }

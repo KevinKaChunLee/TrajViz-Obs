@@ -188,12 +188,12 @@ Saved OTLP captures can contain several sessions. List them with `/obs sessions 
 
 **3 · Issues**, `/obs issues` and `/obs issue_export` use the same issue numbers for a given snapshot. The export saves step numbers and bilingual suggestions in `issues.json` without raw prompts or tool output. Use `-o` to choose a file. The dashboard’s JSON download includes evidence, so keep it private.
 
-In **Claude Code, Pi or OpenCode 2**, `/obs auto_fix` starts a coding worker on the current checkout.
+In **Claude Code, Pi or OpenCode 2**, `/obs auto_fix` starts a coding worker on the current checkout. Bare `/obs auto_fix` includes the first 8 ranked findings. Later findings remain; use `/obs auto_fix --issue N` to target one finding, including beyond the first 8.
 
 1. Select an `[auto-fix]` finding and press **a** or choose **Fix**. You can also run `/obs auto_fix` or `/obs auto_fix --issue 3`.
-2. Obs loads the current session, builds a bounded findings brief, and starts a worker beside the original conversation.
+2. Obs loads the current session, builds a findings brief of up to 8 issues, and starts a worker on that checkout.
 3. The worker inspects the cited steps and may edit `CLAUDE.md`, `AGENTS.md`, and other project files, including code. Uncommitted work is allowed. The worker does not commit or push.
-4. The original session shows **Auto-fix started** and later the worker’s summary. Review the diff with Git.
+4. Claude Code keeps the original conversation and shows **Auto-fix started**, then the worker summary. OpenCode 2 keeps the original conversation and opens the worker as its own session so you can watch the repair. Pi opens a new worker session and leaves the original chat unchanged; stay in the worker session until the repair finishes. Review the diff with Git.
 
 `/obs fixes` stays advice-only. `/obs issue_export` stays the read-only export. OpenCode 1 stays on `/obs issue_export`.
 

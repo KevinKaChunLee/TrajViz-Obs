@@ -1,4 +1,4 @@
-import { canReopen, fixCopyAction, modelCopyAction, safeText } from './tui-model.js'
+import { modelCopyAction, safeText } from './tui-model.js'
 
 type Result = { args: string; text: string; data?: unknown; pending?: boolean; url?: string }
 
@@ -11,7 +11,5 @@ export function terminalCopyAction(job: Result | undefined) {
     return { label: 'c Copy URL', value: url }
   const model = modelCopyAction(job)
   if (model) return { label: model.label === 'Labels command' ? 'c Copy labels command' : 'c Copy', value: model.value }
-  const fix = fixCopyAction({ ...job, pending: false })
-  if (fix) return { label: 'c Copy ' + fix.label.toLowerCase(), value: fix.value }
-  if (canReopen(job.args, job.data) && text.trim()) return { label: 'c Copy', value: safeText(text) }
+  if (text.trim()) return { label: 'c Copy', value: safeText(text) }
 }

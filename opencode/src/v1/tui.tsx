@@ -16,7 +16,7 @@ import { parseArgs, quoteOption } from '../shared/args.js'
 import { commandUsageOutcome } from '../telemetry.js'
 import { issueNavigation, type IssueCursor } from '../tui-issues.js'
 import {
-  ASK_ISSUE, PAGED_COMMANDS, TABS, canReopen, commandDisplay, copyInTerminal, errorMessage, localTime,
+  ASK_ISSUE, PAGED_COMMANDS, TABS, commandDisplay, copyInTerminal, errorMessage, localTime,
   metrics, modelCopyAction, resultNavigation, resultText, safeText, statusEnabled, watchLabel, withTarget, type DisplayResult, type PageRequest,
 } from '../tui-model.js'
 import { currentSession, registerCommands, terminalHost } from './host.js'
@@ -376,7 +376,7 @@ const plugin: TuiPluginModule = {
           if (pages.add(result)) origin = { ...origin, pages }
           else if (origin?.pages) origin = { back: origin.back }
         }
-        if (!result.snapshot && !active.busy && canReopen(args, result.data)) {
+        if (!result.snapshot && !active.busy) {
           results.delete(id)
           results.set(id, { result, args, pages: origin?.pages, page: origin?.page })
           if (results.size > 8) results.delete(results.keys().next().value!)

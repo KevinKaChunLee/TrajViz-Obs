@@ -62,7 +62,7 @@ To remove the Git installation, run `pi remove git:github.com/rshu/TrajViz-Obs`;
 | Inspect recorded workflow evidence | `/obs attribution` |
 | Open the browser dashboard | `/obs dashboard`; stop with `/obs dashboard stop` |
 | Save findings and see numbered issues | `/obs issue_export [-o review.json]` marks live findings with `[auto-fix]`. |
-| Repair findings | [`/obs auto_fix [--issue N]`](../README.md#review-and-fix-issues) starts a worker on the current checkout, including dirty trees. |
+| Repair findings | [`/obs auto_fix [--issue N]`](../README.md#review-and-fix-issues) opens a worker session on the current checkout, including dirty trees. You stay in that worker session. |
 | Export data | `/obs json`, `/obs bundle`, `/obs collect pi session.jsonl` |
 | Save offline HTML | `/obs dashboard --html session.html` |
 | Compare sessions | `/obs compare <id-or-path>`, `/obs scorecard <id> [more IDs]`, `/obs converge` |
@@ -88,7 +88,7 @@ On **3 · Issues**, use **j/k** to select a finding, **[** or **]** to change th
 
 Use **b/n** for previous and next result pages and **c** to copy a result or dashboard URL. In confirmations, **y** approves, **Enter** reviews and prompts for another **Enter** to approve, and **Esc/n** cancels. During a command, **Esc** cancels work in the progress panel. RPC clients can use `/obs cancel`. Once a plugin update starts applying, let it finish.
 
-To start a fix, use a saved, idle Pi session. `/obs auto_fix` builds a findings brief and sends the repair turn. If Pi cannot start a separate worker, that turn is added to the current chat. Review the diff with Git afterwards.
+To start a fix, use a saved, idle Pi session. `/obs auto_fix` builds a findings brief, opens a new Pi session in the same project, and sends the repair turn there. Stay in the worker session until the repair finishes; Pi runs one session at a time, and switching away stops that worker. The original chat stays unchanged. Resume it later from Pi’s session list. Review the diff with Git afterwards.
 
 The first snapshot enables a live footer with context, cost and errors. Watch refreshes the widget and overlay after turns and tree navigation. `/obs watch off` stops automatic refreshes. `/obs statusline off` removes the footer summary. The browser dashboard loads the latest private capture when you press **Load** or reload its page; rerunning `/obs dashboard` also loads the latest capture.
 
