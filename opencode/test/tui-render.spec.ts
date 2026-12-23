@@ -7,12 +7,8 @@ test('terminal copy only offers completed visible data or reviewed launch comman
   const url = 'http://127.0.0.1:7860/'
   expect(terminalCopyAction({ args: 'dashboard', text: 'Unavailable', url })?.value).toBe('Unavailable')
   expect(terminalCopyAction({ args: 'issues', text: '⌛', pending: true })).toBeUndefined()
-  expect(terminalCopyAction({ args: 'auto_fix --retry', text: 'private' })).toBeUndefined()
-  expect(terminalCopyAction({ args: 'auto_fix --issue 1', text: 'pending approval' })).toBeUndefined()
-  const launch = "cd '/worktree' && opencode --session ses_fork"
-  const action = terminalCopyAction({ args: 'auto_fix --issue 1', text: 'Next: ' + launch,
-    data: { applied: true, launch_command: launch } })
-  expect(action?.value).toBe(launch)
+  expect(terminalCopyAction({ args: 'auto_fix --issue 1', text: 'Auto-fix started. Review the diff with Git when the worker finishes.' })?.value)
+    .toBe('Auto-fix started. Review the diff with Git when the worker finishes.')
 })
 
 test('native update confirmation keeps its actions visible while long server details scroll', () => {
@@ -118,9 +114,7 @@ test('a mounted result owns navigation while its pane stays open and focused beh
           }
           if(input.args==='compare /ref.json')return {text:'| | reference | compared |\\n|---|---|---|\\n| tool calls | 100 | 5 |',data:{path:'compare.json'}}
           if(input.args==='analyze why')return {text:'Analysis · Turn 2\\nTest response',data:{reply:'Test response'}}
-          if(input.args==='auto_fix --issue 7')return {sessionID:'sid',text:'Fallback',data:{
-            issue:7,token:'a'.repeat(24),preview:'Step 143 · Bash\\n⚠ Attachments require review.\\n+ - Read the relevant lines.'
-          }}
+          if(input.args==='auto_fix --issue 7')return {sessionID:'sid',text:'Auto-fix started · ses_fork. Review the diff with Git when the worker finishes.'}
           return input.args.includes('--session')?{text:'Result',data:{rows_total:105},sessionID:'file'}:{text:'Detail',sessionID:'sid'}
         }})},
       data:{listen:()=>noop,session:{get:()=>undefined},location:{default:()=>undefined}},
@@ -150,7 +144,7 @@ test('a mounted result owns navigation while its pane stays open and focused beh
       if(active('a').length)throw new Error('No preview action for a manual finding')
       active('j')[0].run();active('right')[0].run();await flush()
       const second=view.captureCharFrame()
-      if(!second.includes('#7 [auto-fix]')||!second.includes('[e Step 143]')||!second.includes('[a Preview fix]'))throw new Error(second)
+      if(!second.includes('#7 [auto-fix]')||!second.includes('[e Step 143]')||!second.includes('[a Fix]'))throw new Error(second)
       for(const key of ['n','escape','native']){
         active('i')[0].run()
         if(!renderDialog||calls.length||active('i').length)throw new Error('AI must wait for confirmation')
@@ -169,25 +163,9 @@ test('a mounted result owns navigation while its pane stays open and focused beh
       active('e')[0].run();await Bun.sleep(5)
       if(calls.at(-1)!=='step 143')throw new Error('Wrong step '+JSON.stringify(calls))
       context.ui.dialog.clear()
-      for(const key of ['n','return','y']){
-        active('a')[0].run();await Bun.sleep(5)
-        if(calls.at(-1)!=='auto_fix --issue 7')throw new Error('Wrong fix '+JSON.stringify(calls))
-        const review=await testRender(renderDialog,{...options,width:56,height:24})
-        try{
-          await review.renderOnce();await review.flush();await Bun.sleep(5)
-          const frame=review.captureCharFrame()
-          for(const expected of ['Step 143','Attachments require review','+ - Read','[x Cancel]','[y Apply fix]','Enter/y accept','Esc/n/x cancel'])
-            if(!frame.includes(expected))throw new Error('Missing '+expected+' in '+frame)
-          active('return')[0].run(undefined,{eventType:'repeat',repeated:true})
-          if(!active(key).length)throw new Error('A held Enter must not apply the fix')
-          active(key)[0].run(undefined,{eventType:'press'})
-          await Bun.sleep(5)
-          const applies=calls.filter(args=>args.includes('--apply'))
-          if(applies.length!==['n','return','y'].indexOf(key))throw new Error('Unsafe fix approval '+JSON.stringify(calls))
-          if(key==='n'?(notices.length!==1||notices.pop()!=='Cancelled — no changes made'):notices.length)throw new Error('Wrong fix feedback '+JSON.stringify(notices))
-        }finally{await review.dispose()}
-        context.ui.dialog.clear()
-      }
+      active('a')[0].run();await Bun.sleep(5)
+      if(calls.at(-1)!=='auto_fix --issue 7')throw new Error('Wrong fix '+JSON.stringify(calls))
+      if(calls.some(args=>args.includes('--apply')))throw new Error('Auto-fix must not apply a token '+JSON.stringify(calls))
       active('1')[0].run();await flush()
       if(!view.captureCharFrame().includes('Issue 1/3'))throw new Error('Overview must lead with the top issue')
       await layers.flatMap(l=>l.commands).find(c=>c.id==='trajviz-obs.command').run('timeline --session /fixture.json')

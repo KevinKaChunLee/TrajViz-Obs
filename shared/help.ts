@@ -18,14 +18,14 @@ function firstScreen(host: Host): string {
     '  1–7 or Tab/Shift+Tab switch tabs · j/k scroll or select',
     '  r refresh · w watch · d dashboard · f expand · x close',
     host === 'opencode1' ? '  3 issues · a guidance · i ask AI · 7 timeline · e errors only'
-      : '  3 issues · a preview · i ask AI · 7 timeline · e errors only',
+      : '  3 issues · a fix · i ask AI · 7 timeline · e errors only',
     '',
     'More commands',
     '  /obs view            Browse all 37 views',
     '  /obs sessions        Find a saved session',
     '  /obs analyze         Ask AI about this session',
     host === 'opencode1' ? '  /obs issue_export    Save findings and fixes'
-      : '  /obs auto_fix        Preview a fix in a copy',
+      : '  /obs auto_fix        Start a worker to repair findings',
     '  /obs doctor          Check setup without installing',
     '  /obs help label      See labeling options',
     '  /obs help <command>  Show usage and options',
@@ -75,11 +75,7 @@ function catalog(host: Host): Record<string, string[]> {
     'Export and review': [
       'issue_export [-o FILE.json]  List issue IDs and save suggestions',
       ...(v1 ? [] : [
-        'auto_fix [--issue N]       Preview one fix in a separate worktree',
-        'auto_fix --issue N --apply TOKEN   Apply a reviewed preview',
-        'auto_fix --retry           Review the original prompt in the fork',
-        'auto_fix --finish          Compare results and review cleanup',
-        'auto_fix cleanup           Review removing the detached copy',
+        'auto_fix [--issue N]       Start a worker to repair findings',
       ]),
       'json [-o DIR] [--view ID]... [--views-only | --with-trajectory]',
       'bundle [-o PATH]           Save a ZIP of the session',
@@ -182,13 +178,12 @@ export function commandHelp(host: Host, topic?: string): string {
       ...(host === 'claude' ? ['In fullscreen use 1–7. Tab moves focus between controls.',
         'b/n timeline pages · c copy a result or dashboard URL']
         : ['l last result · b/n page results · c copy a result or URL']),
-      '3 Issues · j/k select · e evidence · i ask AI · a ' + (host === 'opencode1' ? 'review guidance' : 'preview fix')],
+      '3 Issues · j/k select · e evidence · i ask AI · a ' + (host === 'opencode1' ? 'review guidance' : 'fix')],
     step: ['Steps start at 0. Use the number shown in Issues or Timeline.'],
-    auto_fix: ['Preview first. Applying requires a clean Git checkout and confirmation.',
-      'Resume the fork using the displayed command. Review and repeat the prompt.',
-      'Use --finish in the fork to review the verdict and promotion steps.',
-      'Run cleanup in the fork for the command to use in the original session.',
-      'Cleanup requires a second confirmation. The original stays unchanged.'],
+    auto_fix: ['Starts a coding worker on the current checkout.',
+      'The worker may edit instruction files and code. Dirty trees are allowed.',
+      'It does not commit or push. Review the diff with Git afterwards.',
+      '/obs fixes stays advice-only. /obs issue_export stays the read-only export.'],
     label: [
       ...labelFlags,
       ...(host === 'claude' ? ['Use llm=env for --temperature or a nonzero --delay.']

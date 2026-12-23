@@ -2,11 +2,11 @@ import path from 'node:path'
 import { readFile, realpath, stat, mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { autoFix, autoFixApproval } from '../../shared/auto-fix.js'
+import { autoFixBrief } from '../../shared/auto-fix.js'
 import { attributionText, type AttributionDoc } from '../../shared/diagnostics.js'
 import { doctorArgs, doctorText, doctorUnavailable, type DoctorDoc } from '../../shared/doctor.js'
 import { autoFixArgs, parseArgs, flagValues, passArgs, valueArgv, dashboardPortValue } from '../../hooks/lib/args.js'
-import { CANCELLED, displayText, fmtTime, nextCue, patternsText, statusLineLabel, watchLabel } from '../../hooks/lib/display.js'
+import { fmtTime, nextCue, patternsText, statusLineLabel, watchLabel } from '../../hooks/lib/display.js'
 import { validateArguments, isDashboardPortCommand, pageArguments, parseExtras } from '../../shared/command-args.js'
 import { RuntimeUnavailable, atomicFile } from '../../opencode/src/runtime.js'
 import { Backend } from './backend.js'
@@ -20,8 +20,8 @@ import type { PageRequest } from '../../shared/result-page.js'
 import type { UpdateResult } from './update.js'
 import { promptExplorerArgs } from '../../shared/prompt-capture.js'
 
-export type CommandResult = Result & Pick<UpdateResult, 'reload' | 'applyUpdate'> & { page?: PageRequest; table?: boolean; fixReview?: { dirty: boolean; owner: string; line?: string }; retrySession?: string; snapshot?: Snapshot | EmptySnapshot; pane?: boolean; url?: string; dashboardSessionID?: string }
-export type Actions = { watch(value?: boolean): boolean; statusline(value?: boolean): boolean; closePane(): void; last?(): Result | undefined; progress(text: string): void; confirm?: ModelConfirmation; update?(check: boolean, signal: AbortSignal): Promise<CommandResult> }
+export type CommandResult = Result & Pick<UpdateResult, 'reload' | 'applyUpdate'> & { page?: PageRequest; table?: boolean; snapshot?: Snapshot | EmptySnapshot; pane?: boolean; url?: string; dashboardSessionID?: string }
+export type Actions = { watch(value?: boolean): boolean; statusline(value?: boolean): boolean; closePane(): void; last?(): Result | undefined; progress(text: string): void; confirm?: ModelConfirmation; update?(check: boolean, signal: AbortSignal): Promise<CommandResult>; startFix?(prompt: string): Promise<void> | void }
 
 const TABS: Record<string, string> = { issues: 'issues', health: 'health', patterns: 'hotspots', agents: 'agents', context: 'context_pressure', timeline: 'workflow' }
 const asFlag = (value: string | true | undefined) => typeof value === 'string' ? value : undefined
@@ -31,18 +31,6 @@ const written = (doc: Record<string, unknown>): CommandResult => doc.empty
   ? { text: String(doc.reason ?? 'Nothing to analyze yet. Complete an assistant response first.'), outcome: 'empty', data: doc }
   : { text: String(doc.text ?? doc.reply ?? doc.brief ?? (doc.path ? `Written: ${doc.path}` : pretty(doc))), data: doc,
     ...(typeof doc.path === 'string' ? { path: doc.path } : {}) }
-
-/** Keep the exact, one-line handoff separate from wrapped terminal output. */
-function fixResult(doc: Record<string, unknown>, owner: string): CommandResult {
-  const result = written(doc)
-  const dirty = doc.dirty === true
-  const line = dirty ? doc.instruction : doc.applied === true ? doc.launch_command : undefined
-  if (dirty || typeof line === 'string') {
-    const visible = typeof line === 'string' && line.trim() && line === displayText(line) && result.text.split('\n').some(row => row === line || (!dirty && row === 'Next: ' + line))
-    result.fixReview = { dirty, owner, line: visible ? line : undefined }
-  }
-  return result
-}
 
 export async function runCommand(backend: Backend, ctx: ExtensionContext, input: string, signal: AbortSignal, actions: Actions, usage: Usage): Promise<CommandResult> {
   const parsed = parseArgs(input), { sub, positional, flags } = parsed
@@ -114,31 +102,22 @@ export async function runCommand(backend: Backend, ctx: ExtensionContext, input:
   if (sub === 'auto_fix') {
     const file = ctx.sessionManager.getSessionFile()
     const ready = () => file && file === ctx.sessionManager.getSessionFile() && ctx.isIdle() && !ctx.hasPendingMessages()
-    if (flags.apply && !ready()) return rejected('Auto-fix needs a saved, idle Pi session.')
+    if (!ready()) return rejected('Auto-fix needs a saved, idle Pi session.')
     const selected = await source()
-    const base = [sub, ...selected.argv, '--host', 'pi', '--current-id', selected.sessionID]
-    const execute = (options: typeof flags) => autoFix([...base, ...autoFixArgs(options)],
-      (args, operation = signal) => backend.runtime.run<Record<string, unknown>>(args, operation, 600_000),
-      (directory, retain) => backend.forkForFix(ctx, selected, directory, retain, signal))
-    const doc = await execute(flags)
-    if (flags.retry && typeof doc.text === 'string') {
-      if (selected.sessionID !== ctx.sessionManager.getSessionId()) return rejected('Session changed. Reopen the fork to retry.')
-      return { text: doc.text, retrySession: selected.sessionID }
+    const doc = await run([sub, ...selected.argv, '--host', 'pi', '--current-id', selected.sessionID, ...autoFixArgs(flags)])
+    if (doc.empty) return written(doc)
+    const brief = autoFixBrief(doc)
+    if (!brief) return written(doc)
+    if (!ready() || selected.sessionID !== ctx.sessionManager.getSessionId()) {
+      return rejected('The Pi session is busy or changed. Wait for it to finish and run /obs auto_fix again.')
     }
-    if (flags.finish || flags.cleanup || flags.confirm) return written(doc)
-    const approval = !flags.apply && autoFixApproval(doc, flags.issue)
-    if (!approval) return fixResult(doc, selected.sessionID)
-    if (!ready()) return { text: `${approval.preview}\nRun /obs auto_fix again in a saved, idle Pi session to apply this fix.` }
-    if (!ctx.hasUI || !actions.confirm) return written(doc)
-    signal.throwIfAborted()
-    const accepted = await actions.confirm('Apply fix', approval.preview, signal)
-    signal.throwIfAborted()
-    if (!accepted) return { text: CANCELLED, outcome: 'cancelled' }
-    // The immutable preview capture stays pinned until the host finishes the fork.
-    if (!ready() || selected.sessionID !== ctx.sessionManager.getSessionId() || selected.leafID !== ctx.sessionManager.getLeafId()) {
-      return rejected('The Pi session is busy or changed. Wait for it to finish and preview the fix again.')
+    if (!actions.startFix) return rejected('This Pi session cannot start an auto-fix worker.')
+    try {
+      await actions.startFix(brief.prompt)
+    } catch (error) {
+      return rejected(error instanceof Error ? error.message : String(error))
     }
-    return fixResult(await execute(approval.flags), selected.sessionID)
+    return { text: 'Auto-fix started. Review the diff with Git when the worker finishes.', data: doc }
   }
   if (sub === 'json' || sub === 'bundle' || sub === 'issue_export') {
     const selected = await source(), argv = [sub, ...selected.argv]

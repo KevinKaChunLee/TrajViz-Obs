@@ -5,7 +5,7 @@ import type { Backend } from './backend.js'
 import type { CommandResult, RunInput } from './rpc.js'
 import type { EmptySnapshot } from './types.js'
 import { RuntimeUnavailable, atomicFile, exists } from './runtime.js'
-import { autoFix } from './shared/auto-fix.js'
+import { autoFixBrief } from './shared/auto-fix.js'
 import { nextCue, patternsText } from './shared/display.js'
 import { commandHelp } from './shared/help.js'
 import { attributionText, type AttributionDoc } from './shared/diagnostics.js'
@@ -152,14 +152,15 @@ export async function runCommand(backend: Backend, input: RunInput, signal: Abor
     return { text: [`${doc.view.title} · ${doc.rows_total} rows`, ...(doc.notice ? [doc.notice] : []), doc.inline.data === undefined ? doc.inline.table ?? doc.inline.series ?? '' : json(doc.inline.data), `Full view: ${doc.path}`, ...next].join('\n'), path: doc.path, data: doc, sessionID: source.sessionID, tab: sub === 'view' || sub === 'health' ? undefined : sub }
   }
   if (sub === 'auto_fix') {
-    if (backend.isV1) return rejected('OpenCode 1 cannot move a session fork to the copied worktree. Use /obs issue_export to review fixes manually.')
+    if (backend.isV1) return rejected('OpenCode 1 cannot start an auto-fix worker. Use /obs issue_export to review fixes manually.')
     const source = await session()
     const argv = [sub, ...source.argv, '--host', 'opencode', '--current-id', source.sessionID, ...autoFixArgs(flags)]
-    const doc = await autoFix(argv,
-      (args, operation = signal) => backend.runtime.run<Record<string, unknown>>(args, operation, LONG_TIMEOUT),
-      (directory, retain) => backend.forkForFix(source.sessionID, directory, signal, input.runID, retain))
-    if (flags.retry && typeof doc.text === 'string') return { text: doc.text, sessionID: source.sessionID }
-    return result(doc as Written | EmptySnapshot, 'Auto-fix', source.sessionID)
+    const doc = await backend.runtime.run<Record<string, unknown>>(argv, signal, LONG_TIMEOUT)
+    if (doc.empty) return usageOutcome({ text: EMPTY, sessionID: source.sessionID }, 'empty')
+    const brief = autoFixBrief(doc)
+    if (!brief) return { text: String(doc.text ?? 'No dashboard issues to fix.'), data: doc, sessionID: source.sessionID }
+    const forkID = await backend.startFixWorker(source.sessionID, brief.prompt, signal, input.runID)
+    return { text: `Auto-fix started · ${forkID}. Review the diff with Git when the worker finishes.`, data: doc, sessionID: source.sessionID }
   }
   if (sub === 'json' || sub === 'bundle' || sub === 'issue_export') {
     const views = sub === 'json' ? flagValues(input.args, 'view') : []

@@ -246,14 +246,13 @@ def record_baseline(run, issue: dict, fork_id: str, tree: Path, *, checkout: dic
         # Missing optional wrong-directory detection must not hide a valid marker.
         note = "\nObs cannot detect this fork outside the worktree. Use the full launch command above."
     if warning := _warning(turn, before):
-        return warning + " Run /obs auto_fix --finish in the fork for next steps." + note
+        return warning + " Review leftover auto-fix copies with Git." + note
     # Only the local apply response may show a hint. The marker and reports
     # retain fingerprints, never the prompt or the excerpt.
     prompt, _ = redact(text_content(turn[0].get("parts")))
     excerpt = _clip("".join(c if c.isprintable() else " " for c in prompt), 80)
     return (f"Turn {number} excerpt · {excerpt}\n"
-            "In the fork, use /obs auto_fix --retry to view the full original prompt. "
-            "Review and resubmit it unchanged, then check /obs auto_fix --finish." + note)
+            "Review leftover auto-fix copies with Git." + note)
 
 
 def read_marker(folder: Path) -> dict | None:
@@ -508,11 +507,8 @@ def summary(report: dict, *, actions: bool = True) -> str:
             (("tool_errors", "Tool errors"), ("largest_output_chars", "Largest output (chars)")),
         )
         lines.extend(" · ".join(_delta(report, key, label) for key, label in pair) for pair in pairs)
-    if reason in {"waiting", "different_prompt", "incomplete"}:
-        lines.append(f"/obs auto_fix --retry · Review turn {report['before_turn']} and resend it unchanged.")
     if actions and reason != "wrong_directory":
-        lines.append("/obs auto_fix --finish · Review results and how to keep the fix")
-        lines.append("/obs auto_fix cleanup · Check how to remove the copy")
+        lines.append("Review leftover auto-fix copies with Git.")
     return "\n".join(lines)
 
 

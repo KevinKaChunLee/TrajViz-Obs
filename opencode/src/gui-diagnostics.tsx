@@ -2,7 +2,7 @@ import { For, Show, createMemo } from 'solid-js'
 import { comparisonSummary } from './shared/comparison-summary.js'
 import { DesktopCharts } from './gui-charts.js'
 import { autoFixId, issueLabel, statusIcon, UNKNOWN } from './shared/display.js'
-import { agentFailureTone, comparisonTone, fixPreviewRows, healthRowLabel, healthRowTone, metricTone } from './presentation.js'
+import { agentFailureTone, comparisonTone, healthRowLabel, healthRowTone, metricTone } from './presentation.js'
 import { duration, issueActions, issueDetails, issueSteps, metricName, failures, metrics, percent, qualitySummary, quantity, safeText, sections } from './tui-model.js'
 import type { EmptySnapshot, Issue, Snapshot } from './types.js'
 
@@ -26,21 +26,6 @@ export const diagnosticsStyles = `
   .obs-card{padding:8px 10px}.obs-value{font-size:18px}
 }
 `
-
-export function FixReview(props: { message: string; cancel(): void; apply(): void }) {
-  return <>
-    <div class="obs-scroll" tabIndex={0} aria-label="Proposed change">
-      <For each={fixPreviewRows(props.message)}>{row =>
-        <div class={`obs-line obs-tone-${row.tone}${row.tone === 'success' ? ' obs-diff' : ''}`}>{row.text}</div>
-      }</For>
-    </div>
-    <footer class="obs-footer obs-row">
-      <button type="button" class="obs-button" onClick={props.cancel}>Cancel</button>
-      <button type="button" class="obs-button obs-tone-info" onClick={props.apply}>Apply fix</button>
-      <span class="obs-small obs-muted">Enter/y apply · Esc/n cancel</span>
-    </footer>
-  </>
-}
 
 /** The closed summary reports verdicts only. Native disclosure keeps the
  * evidence reachable by touch and keyboard and preserves focus on refresh. */
@@ -135,7 +120,7 @@ function IssueBody(props: Actions & { issue: Issue; index: number; overview: boo
     }</Show>
     <Show when={!props.overview}>
       <Show when={autoFixId(props.issue) && !commands().preview}>
-        <p class="obs-line obs-muted">Open the current session’s live pane and refresh to preview this fix.</p>
+        <p class="obs-line obs-muted">Open the current session’s live pane and refresh to start this fix.</p>
       </Show>
       <Show when={props.issue.evidence}><p class="obs-line obs-evidence">{safeText(props.issue.evidence)}</p></Show>
       <For each={issueDetails(props.issue)}>{line =>
@@ -151,7 +136,7 @@ function IssueBody(props: Actions & { issue: Issue; index: number; overview: boo
           onClick={() => run()(commands().analyze)}>Ask AI{!props.overview && ' (i)'}</button>
         <Show when={commands().preview}>{preview =>
           <button class="obs-button obs-tone-info" type="button" aria-keyshortcuts={props.overview ? undefined : 'a'}
-            onClick={() => run()(preview())}>Preview fix{!props.overview && ' (a)'}</button>
+            onClick={() => run()(preview())}>Fix{!props.overview && ' (a)'}</button>
         }</Show>
       </div>
     }</Show>

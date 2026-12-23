@@ -19,8 +19,8 @@ test('copied responses keep model formatting without UI headers, terminal sequen
     expect(modelCopyAction({ args, data: { text: 'body', path: 'hidden' } })?.value).toBe('body')
     expect(modelCopyAction({ args, pending: true, data: { text: 'pending' } })).toBeUndefined()
   }
-  for (const args of ['auto_fix', 'auto_fix --retry', 'auto_fix cleanup', 'auto_fix --issue 3']) {
-    expect(canReopen(args, {token:'secret'})).toBe(false)
+  for (const args of ['auto_fix', 'auto_fix --issue 3']) {
+    expect(canReopen(args, {token:'secret'})).toBe(true)
     expect(modelCopyAction({ args, data: {reply, text:reply} })).toBeUndefined()
   }
   expect(copyInTerminal({copyToClipboardOSC52: () => false}, reply)).toContain('unavailable')
@@ -148,7 +148,7 @@ describe('native pane data', () => {
   })
 
   test('the terminal and desktop overview lead with the retry verdict only for auto-fix forks', () => {
-    const summary = 'Auto-fix · improved · Oversized tool output\nFlagged steps 1 → 0 · Tools 2 → 1 · Errors 0 → 0\nOutput 200 → 10 · Tokens 500 → 80 · Time 3s → 1s\n/obs auto_fix --finish'
+    const summary = 'Auto-fix · improved · Oversized tool output\nFlagged steps 1 → 0 · Tools 2 → 1 · Errors 0 → 0\nOutput 200 → 10 · Tokens 500 → 80 · Time 3s → 1s\nReview leftover auto-fix copies with Git.'
     const snap = { ...SNAPSHOT, auto_fix_comparison: { summary } }
     expect(sections(snap, 0, 60)[0]).toEqual({ title: 'Before and after', lines: summary.split('\n') })
     expect(sections(snap, 2, 60)).toEqual(sections(SNAPSHOT, 2, 60))

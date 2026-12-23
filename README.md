@@ -127,7 +127,7 @@ After the first assistant response, run `/obs`. First use shows setup progress w
 
 Claude Code, Pi and OpenCode 2 open a seven-tab pane. The OpenCode 1 terminal opens a tabbed summary and offers a separate sidebar with `/obs pane`. In Pi, `/obs overview` pins a summary above the editor until `/obs pane close` or `/obs`.
 
-In **OpenCode Desktop 2.6.5**, click a tab or enter a command in the panel. Choose **Issues** to inspect a cited step, ask AI or preview a fix. Choose **Dashboard** and then **Open dashboard** for the browser view.
+In **OpenCode Desktop 2.6.5**, click a tab or enter a command in the panel. Choose **Issues** to inspect a cited step, ask AI or start a fix. Choose **Dashboard** and then **Open dashboard** for the browser view.
 
 | In the focused terminal pane | Keys |
 | --- | --- |
@@ -138,7 +138,7 @@ In **OpenCode Desktop 2.6.5**, click a tab or enter a command in the panel. Choo
 | Return to the live session | **0** |
 | Return to the prompt, close the pane | **Esc**, **x** |
 
-On **3 · Issues**, use **j/k** to select a finding in the terminal, **e** to inspect a cited step, **i** to ask AI for a fix and **a** to preview an eligible change. OpenCode 1 offers manual guidance. On **7 · Timeline**, press **e** for errors only. Use `/obs step N` to inspect any step.
+On **3 · Issues**, use **j/k** to select a finding in the terminal, **e** to inspect a cited step, **i** to ask AI for a fix and **a** to start a fix. OpenCode 1 offers manual guidance. On **7 · Timeline**, press **e** for errors only. Use `/obs step N` to inspect any step.
 
 **4 · Patterns** and `/obs patterns` highlight repeated behavior and unusual jumps in time, tokens or cost. Each finding shows the evidence, the steps to inspect and what to check next. For raw step rankings, use `/obs view hotspots`.
 
@@ -188,13 +188,14 @@ Saved OTLP captures can contain several sessions. List them with `/obs sessions 
 
 **3 · Issues**, `/obs issues` and `/obs issue_export` use the same issue numbers for a given snapshot. The export saves step numbers and bilingual suggestions in `issues.json` without raw prompts or tool output. Use `-o` to choose a file. The dashboard’s JSON download includes evidence, so keep it private.
 
-In **Claude Code, Pi or OpenCode 2**, try one instruction without changing your original checkout.
+In **Claude Code, Pi or OpenCode 2**, `/obs auto_fix` starts a coding worker on the current checkout.
 
-1. Select an `[auto-fix]` finding and press **a** or choose **Preview fix**. You can also run `/obs auto_fix --issue 3`. Review the cited step and proposed line. The preview warns if missing evidence or attachments prevent an automatic comparison. With local edits, copy the line or set your edits aside and preview again.
-2. After reviewing the change, choose **Apply fix** or press **y**. Press **Esc** or **n** to cancel. A manual approval command expires after 15 minutes. Obs forks the session and adds one line to `CLAUDE.md` or `AGENTS.md` in a detached worktree under `~/.trajviz-obs/worktrees/`.
-3. Run the full command after `Next:` on the agent’s machine to enter the copy and resume the fork. For an automatic comparison, use `/obs auto_fix --retry` to view the original prompt, then submit it unchanged with the same model. If you mistype it, retry again.
-4. Run `/obs auto_fix --finish` to compare flagged steps, tool calls, errors, largest output, tokens and elapsed step time. Check the task result before copying the suggested line back. Obs never commits or merges.
-5. Close the fork. In the original session, run `/obs auto_fix cleanup` and review the confirmation command. If you have several copies, select one first. Cleanup stops if it finds other work, including ignored files.
+1. Select an `[auto-fix]` finding and press **a** or choose **Fix**. You can also run `/obs auto_fix` or `/obs auto_fix --issue 3`.
+2. Obs loads the current session, builds a bounded findings brief, and starts a worker beside the original conversation.
+3. The worker inspects the cited steps and may edit `CLAUDE.md`, `AGENTS.md`, and other project files, including code. Uncommitted work is allowed. The worker does not commit or push.
+4. The original session shows **Auto-fix started** and later the worker’s summary. Review the diff with Git.
+
+`/obs fixes` stays advice-only. `/obs issue_export` stays the read-only export. OpenCode 1 stays on `/obs issue_export`.
 
 ### Browser dashboard
 

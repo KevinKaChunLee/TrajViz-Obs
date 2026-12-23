@@ -3,7 +3,6 @@ import type { OpenCodeClient } from '@opencode/client'
 import { createHash, randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { lstat, mkdir, readFile, realpath, rmdir, unlink } from 'node:fs/promises'
-import { setTimeout as delay } from 'node:timers/promises'
 import path from 'node:path'
 import { captureSession, HistoryFormatError, record, validateSource, type NativeSource } from './collect.js'
 import { Runtime, atomicFile, exists, stopChild, type Options } from './runtime.js'
@@ -119,28 +118,25 @@ export class Backend {
       }).catch(abort)
     })
   }
-  /** Fork only on the connected host. Never move, prompt or edit the original session. */
-  async forkForFix(sessionID: string, directory: string, signal: AbortSignal, runID: string, retain?: () => void): Promise<string> {
-    // In 1.19.6 a fork inherits its source directory even when the caller
-    // supplies a different directory, and there is no session.move API.
-    if ('capture' in this.ctx) throw new Error('OpenCode 1 cannot move a session fork into a worktree. Use /obs issue_export.')
+  /** Fork the current session in the same directory, then prompt the worker. */
+  async startFixWorker(sessionID: string, prompt: string, signal: AbortSignal, runID: string): Promise<string> {
+    if ('capture' in this.ctx) throw new Error('OpenCode 1 cannot start an auto-fix worker. Use /obs issue_export.')
     signal.throwIfAborted()
     const host = this.ctx.session
-    if (!sessionID || sessionID === 'home' || !path.isAbsolute(directory) || !(await lstat(directory)).isDirectory()) {
-      throw new Error('A current session and an existing worktree directory are required.')
+    if (!sessionID || sessionID === 'home' || typeof prompt !== 'string' || !prompt.trim()) {
+      throw new Error('A current idle session is required to start auto-fix.')
     }
-    const [source, target] = await Promise.all([realpath(this.ctx.location.directory), realpath(directory)])
-    if (source === target) throw new Error('The auto_fix worktree must be separate from the current project.')
     const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) }
     const local = await host.get({ sessionID }, options)
-    if (!host.move || local.id !== sessionID || !local.projectID || await realpath(local.location.directory) !== source) {
+    const directory = await realpath(this.ctx.location.directory)
+    if (local.id !== sessionID || !local.projectID || await realpath(local.location.directory) !== directory) {
       throw new Error('The active session does not match the OpenCode server and project.')
     }
     const snapshot = this.pinned.getStore()?.get(sessionID) ?? this.sources.get(sessionID)
     const updated = record(snapshot?.session.time).updated
     const busy = (session: typeof local) => (session.time.busy ?? 0) > (session.time.idle ?? 0)
     if (busy(local) || (updated !== undefined && local.time.updated !== updated)) {
-      throw new Error('The session is busy or changed. Wait for it to finish and preview the fix again.')
+      throw new Error('The session is busy or changed. Wait for it to finish and run /obs auto_fix again.')
     }
     const requestedAt = Date.now()
     const forkID = await this.forkFromUI(sessionID, runID, options.signal)
@@ -149,28 +145,24 @@ export class Backend {
       session.projectID === local.projectID && session.time.created >= requestedAt
     const child = { sessionID: forkID }
     const current = await host.get(child, options)
-    if (!valid(current) || busy(current) || current.location.directory !== local.location.directory) throw new Error('The connected host could not verify the session fork.')
-    options.signal.throwIfAborted()
-    // A lost reply does not tell us whether the host has already queued the move.
-    retain?.()
-    await host.move({ ...child, directory: target }, options)
-    // A move is queued. Wait for the host to report the new location before
-    // allowing the caller to use the fork, even when move() has resolved.
-    for (;;) {
-      const moved = await host.get(child, options)
-      options.signal.throwIfAborted()
-      if (!valid(moved) || moved.outcome === 'failed' || moved.outcome === 'interrupted') break
-      if (moved.location.directory === target && !busy(moved)) {
-        const latest = await host.get({ sessionID }, options)
-        options.signal.throwIfAborted()
-        if (latest.id !== sessionID || latest.location.directory !== local.location.directory ||
-            latest.time.updated !== local.time.updated || busy(latest)) throw new Error('The original session changed while forking. Preview the fix again.')
-        return forkID
-      }
-      if (moved.location.directory !== target && moved.location.directory !== local.location.directory) break
-      await delay(100, undefined, options)
+    if (!valid(current) || busy(current) || await realpath(current.location.directory) !== directory) {
+      throw new Error('The connected host could not verify the session fork.')
     }
-    throw new Error(`OpenCode could not confirm fork ${forkID} in the auto_fix worktree.`)
+    options.signal.throwIfAborted()
+    const promptFn = (host as { prompt?: (input: { sessionID: string; text: string }, options?: { signal?: AbortSignal }) => Promise<unknown> }).prompt
+    if (typeof promptFn !== 'function') throw new Error('This OpenCode build cannot start an auto-fix worker.')
+    try {
+      await promptFn.call(host, { sessionID: forkID, text: prompt }, options)
+    } catch (error) {
+      throw new Error(error instanceof Error ? error.message : 'OpenCode refused the auto-fix worker prompt.')
+    }
+    const latest = await host.get({ sessionID }, options)
+    options.signal.throwIfAborted()
+    if (latest.id !== sessionID || latest.location.directory !== local.location.directory ||
+        latest.time.updated !== local.time.updated || busy(latest)) {
+      throw new Error('The original session changed while starting auto-fix. Run /obs auto_fix again.')
+    }
+    return forkID
   }
   private async sessionPage(limit?: number, cursor?: string) {
     if ('capture' in this.ctx) {

@@ -587,7 +587,7 @@ test('1.x opens the cited step from a selected issue and can reopen evidence wit
   expect(result.second).toContain('#12 [auto-fix]')
   expect(result.second).toContain('OpenCode 1 supports manual review only')
   expect(result.second).toContain('[e Step 139]')
-  expect(result.second).toContain('[a Preview fix]')
+  expect(result.second).toContain('[a Fix]')
   expect(result.detail).toContain('Cited command in full')
   expect(result.back).toContain('#12 [auto-fix]')
   expect(result.restored).toContain('Cited command in full')

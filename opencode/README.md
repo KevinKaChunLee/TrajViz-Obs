@@ -174,13 +174,11 @@ After an assistant response, run `/obs` to open the seven tabs. Use `/obs overvi
 
 The [browser dashboard guide](https://github.com/rshu/TrajViz-Obs#browser-dashboard) covers per-step charts, Workflow, the execution timeline, and Deep Dive. For a saved session, use the stop command shown in the launch result. It includes the session selector and any capture session ID.
 
-Use `/obs issue_export [-o review.json]` to list issue numbers and save bilingual suggestions. In **OpenCode 2** terminal and Desktop, use `/obs auto_fix --issue N` for a finding marked `[auto-fix]`. You can preview with uncommitted changes. [Apply fix](../README.md#review-and-fix-issues) requires a clean checkout and creates an isolated fork on the connected server. OpenCode 1.19.6 keeps forks in the original directory, so automatic edits are unavailable there.
-
-After reviewing the preview in the terminal, press **Enter** or **y** to approve, **Esc** or **n** to cancel. In Desktop, choose **Apply fix**, then **Copy launch command**. Run the full command on the server’s machine. In the fork, use `/obs auto_fix --retry` to review and repeat the original prompt and `/obs auto_fix --finish` to compare the results. After closing the fork, review removal with `/obs auto_fix cleanup` in the original session.
+Use `/obs issue_export [-o review.json]` to list issue numbers and save bilingual suggestions. In **OpenCode 2** terminal and Desktop, use `/obs auto_fix` or `/obs auto_fix --issue N` to start a worker on the current checkout. Dirty trees are allowed. OpenCode 1 stays on `/obs issue_export`.
 
 `/obs analyze` shows the current turn. Use `--new` or `--reset` to start a new thread, or `--once` for a single question outside the thread. In either terminal, press **c** on an analysis or fixes result to copy the answer. Press **l** in the pane to reopen the last result without a new call. Desktop 2.6.5 offers **Copy result** and **Last result**. After `/obs label`, use the displayed `/obs labels` command for a phase summary.
 
-On **3 · Issues**, use **j/k** in the terminal to select a finding, **←/→** to change the cited step, **e** to inspect it and **i** for a one-off AI question. Press **a** to preview an eligible fix in 2.x or review manual guidance in 1.x. On Desktop 2.6.5, click a step number, **Ask AI** or **Preview fix** on the finding.
+On **3 · Issues**, use **j/k** in the terminal to select a finding, **←/→** to change the cited step, **e** to inspect it and **i** for a one-off AI question. Press **a** to start a fix in 2.x or review manual guidance in 1.x. On Desktop 2.6.5, click a step number, **Ask AI** or **Fix** on the finding.
 
 **4 · Patterns** and `/obs patterns` explain repeated behavior and resource spikes. Select a cited step on Desktop, or use **←/→** and **e** in the terminal. For raw rankings, run `/obs view hotspots`.
 

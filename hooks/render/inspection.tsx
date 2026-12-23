@@ -10,11 +10,11 @@ import { clip, displayText, fmtInt, fmtSecs, stepsText } from '../lib/format'
 import { publicationGeneration } from '../lib/publication'
 import { readLatest, readSavedPane, writePaneTab } from '../lib/state'
 import { issueColor, issueTitle, type Els } from './widgets'
-import { confirmKeys, fixPreview } from './confirmation'
+import { confirmKeys } from './confirmation'
 
-type Approval = { action: 'Ask AI' | 'Apply fix'; args: string; generation: number }
+type Approval = { action: 'Ask AI'; args: string; generation: number }
 type Detail = ({ kind: 'step'; step: number; patternSteps?: number[] } | { kind: 'ai' | 'fix'; step?: never; patternSteps?: never }) & {
-  text?: string; approval?: Approval; instruction?: string; pending?: string
+  text?: string; approval?: Approval; pending?: string
 }
 type Selection = { source: string; issue: number; detail?: Detail; page?: number; errorsOnly?: boolean }
 export type Inspection = { current?: Selection; mode?: 'issues' | 'review' | 'detail' }
@@ -79,17 +79,10 @@ async function runDetail($: EngineInterface, props: Props, entry: Selection, arg
       throw new Error('Auto-fix requires the current session.')
     }
     if (!active()) return
-    let approval: Approval | undefined
     const result = await dispatch($, {
       args, parsed: parseArgs(args), options, personRequested: true, interactiveSession: true,
-      onFixCopy: line => { detail.instruction = line },
-      onFixPreview: flags => {
-        // Only typed, validated flags from the bridge. Never parse display text.
-        approval = { action: 'Apply fix', args: `auto_fix --issue ${flags.issue} --apply ${flags.apply}`, generation }
-      },
     })
     detail.text = result.text || 'No result.'
-    detail.approval = approval
   } catch (error) {
     detail.text = error instanceof Error ? error.message : String(error)
   }
@@ -142,13 +135,13 @@ export function issueLink($: EngineInterface, props: Props, index: number): Rend
   </Button>
 }
 
-/** The shortcut always names a visible, eligible issue and opens only a preview. */
+/** The shortcut always names a visible, eligible issue and starts its worker. */
 export function previewShortcut($: EngineInterface, props: Props, shown: number): RenderElement | null {
   if (props.pinned) return null
   const index = props.snap.issues.slice(0, shown).findIndex(issue => autoFixId(issue) !== undefined)
   if (index < 0) return null
   const { Button } = props.els
-  return <Button key="preview" hotkey="a" label={`Preview #${autoFixId(props.snap.issues[index]!)}`} plain
+  return <Button key="preview" hotkey="a" label={`Fix #${autoFixId(props.snap.issues[index]!)}`} plain
     onPress={() => inspect($, props, index, { kind: 'fix' })} />
 }
 
@@ -176,13 +169,13 @@ function detailBody($: EngineInterface, props: Props, index: number, detail: Det
       if (!entry || entry.detail !== detail || detail.approval !== approval || approval.generation !== publicationGeneration()) return
       detail.approval = undefined
       detail.text = undefined
-      if (detail.kind === 'fix') detail.pending = 'Applying the reviewed fix…'
+      if (detail.kind === 'fix') detail.pending = 'Starting auto-fix…'
       $.ui.invalidate('ui.render')
       revealTop($)
       void runDetail($, props, entry, approval.args, approval.generation)
     }
     return <Box flexDirection="column" gap={1}>
-      {detail.kind === 'fix' ? fixPreview(props.els, detail.text ?? '') : <Text wrap="wrap">{detail.text}</Text>}
+      <Text wrap="wrap">{detail.text}</Text>
       <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
         <Button key="cancel" label="Cancel" hotkey="n" plain autoFocus onPress={() => cancelInspection($, props.inspection)} />
         <Button key="accept" label={approval.action} hotkey="y" plain onPress={accept} />
@@ -191,23 +184,21 @@ function detailBody($: EngineInterface, props: Props, index: number, detail: Det
     </Box>
   }
   // Never copy pending work, model approval text or a hidden preview token.
-  const copy = detail.instruction ?? detail.text
+  const copy = detail.text
   return <Box flexDirection="column">
     <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
       <Button key="back" label={issue ? `Issue ${issueNumber(issue, index) ?? ''}`.trimEnd() : detail.patternSteps ? 'Patterns' : 'Recent'} hotkey="b" plain onPress={back} />
-      {copy ? <Button key={detail.instruction ? 'copy-instruction' : 'copy-result'} label={detail.instruction ? 'Copy instruction' : 'Copy result'} hotkey="c" plain onPress={async press => {
+      {copy ? <Button key="copy-result" label="Copy result" hotkey="c" plain onPress={async press => {
         if (!props.pinned && props.snap.transcript.session_id !== await $.session.id()) return
         if (currentSelection(props)?.detail !== detail) return
         const result = await $.ui.copy({ text: displayText(copy), surface: press.surface }).catch(() => null)
-        const copied = detail.instruction ? 'Instruction copied. No files changed.' : 'Result copied.'
-        $.ui.toast(result?.isCopied ? copied : 'Clipboard unavailable. Select and copy the text manually.')
+        $.ui.toast(result?.isCopied ? 'Result copied.' : 'Clipboard unavailable. Select and copy the text manually.')
       }} /> : null}
       {prev !== undefined ? <Button key="step-prev" label={`Step ${prev}`} hotkey="[" plain onPress={() => showStep($, props, prev, index, detail.patternSteps)} /> : null}
       {next !== undefined ? <Button key="step-next" label={`Step ${next}`} hotkey="]" plain onPress={() => showStep($, props, next, index, detail.patternSteps)} /> : null}
     </Box>
-    {detail.instruction ? fixPreview(props.els, detail.text ?? '') :
-      detail.text ? <Text wrap="wrap">{detail.text}</Text> :
-      <Text color="permission" wrap="wrap">⏳ {detail.pending ?? (detail.kind === 'step' ? `Loading step ${step}…` : detail.kind === 'ai' ? 'Asking AI…' : 'Preparing preview…')}</Text>}
+    {detail.text ? <Text wrap="wrap">{detail.text}</Text> :
+      <Text color="permission" wrap="wrap">⏳ {detail.pending ?? (detail.kind === 'step' ? `Loading step ${step}…` : detail.kind === 'ai' ? 'Asking AI…' : 'Starting auto-fix…')}</Text>}
   </Box>
 }
 
@@ -228,7 +219,7 @@ export function issuesBody($: EngineInterface, props: Props): RenderElement {
         {count > 1 ? <Button key="issue-next" label="Next" hotkey="j" plain onPress={() => showIssue($, props, (index + 1) % count)} /> : null}
         {first !== undefined ? <Button key="evidence" label={`Step ${first}`} hotkey="e" plain onPress={() => showStep($, props, first, index)} /> : null}
         <Button key="ask-ai" label="Ask AI" hotkey="i" plain onPress={() => inspect($, props, index, { kind: 'ai' })} />
-        {!props.pinned && autoFixId(issue) ? <Button key="auto-fix" label="Preview fix" hotkey="a" plain onPress={() => inspect($, props, index, { kind: 'fix' })} /> : null}
+        {!props.pinned && autoFixId(issue) ? <Button key="auto-fix" label="Fix" hotkey="a" plain onPress={() => inspect($, props, index, { kind: 'fix' })} /> : null}
       </Box>
       <Box flexDirection="column" paddingLeft={2}>
         {issue.suggestion ? <Text wrap="wrap">{`Try: ${issue.suggestion}`}</Text> : null}

@@ -1,18 +1,14 @@
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 import { CANCELLED, displayText } from '../lib/display'
-import type { Els } from './widgets'
 
-// Keep the preview only for this dialog's lifetime. In particular, the approval
-// token stays with the command that requested the dialog, never in UI state.
-type Copy = { owner: string; text: string; purpose: 'retry' | 'instruction'; status?: string }
-type Question = { id: string; message: string; action: string; accepted?: boolean; copy?: Copy; update?: boolean }
+type Question = { id: string; message: string; action: string; accepted?: boolean; update?: boolean }
 let pending: Question | undefined
 // A previously opened id can reuse a cached rendering and its old buttons.
 let sequence = 0
 
 /** Cancel has focus on open. Tab advances to the adjacent action. */
 export function confirmKeys(action: string): string {
-  const verb = action === 'Apply fix' ? 'apply' : action === 'Update' ? 'update' : 'run'
+  const verb = action === 'Update' ? 'update' : 'run'
   return `y or Tab then Enter to ${verb} · Esc/n cancel`
 }
 
@@ -39,48 +35,18 @@ export async function confirmChoice($: EngineInterface, message: string, action:
   return false
 }
 
-/** A mid-turn command result can enter model context even with isTextDisplayOnly.
- * Keep the original prompt out of the result and never submit it automatically. */
-export async function reviewRetry($: EngineInterface, owner: string, text: string): Promise<string> {
-  if (pending) return 'Close the previous review and run /obs auto_fix --retry again.'
-  const shown = await review($, { id: `obs-confirm-${++sequence}`, message: displayText(text), action: 'Copy prompt',
-    copy: { owner, purpose: 'retry', text: displayText(text) } }, true)
-  return shown === undefined ? 'Cannot show the original prompt here. Run /obs auto_fix --retry in the fork’s terminal.' : 'Prompt review closed. Nothing was sent.'
-}
-
-/** Read-only even on Enter. Only the reviewed instruction can reach the clipboard. */
-export async function reviewInstruction($: EngineInterface, owner: string, message: string, text: string): Promise<boolean> {
-  if (pending) return false
-  const shown = await review($, { id: `obs-confirm-${++sequence}`, message: displayText(message), action: 'Copy instruction',
-    copy: { owner, purpose: 'instruction', text } }, true)
-  return shown !== undefined
-}
-
-/** Style the worker's plain-text warning and addition. No display text is executable. */
-export function fixPreview(els: Els, message: string): RenderElement {
-  const { Box, Text } = els
-  return <Box flexDirection="column">
-    {displayText(message).split('\n').map(line => line.startsWith('+ - ')
-      ? <Box borderStyle="round" borderColor="success" paddingX={1}>
-        <Text color="success" weight="semibold" wrap="wrap">{line}</Text>
-      </Box>
-      : /^[⚠!]/.test(line) ? <Text color="warning" weight="semibold" wrap="wrap">{line.replace(/^⚠/, '!')}</Text>
-        : <Text wrap="wrap">{line}</Text>)}
-  </Box>
-}
-
 async function review($: EngineInterface, question: Question, full: boolean): Promise<boolean | undefined> {
   if (pending) return false
   pending = question
   try {
     const result = await $.ui.open({
-      id: question.id, title: question.copy?.purpose === 'retry' ? 'Original prompt' : 'Review', focus: true, closeOnEscape: true, holdToasts: true,
+      id: question.id, title: 'Review', focus: true, closeOnEscape: true, holdToasts: true,
       columns: 68, rows: 16, wait: true, ...(full ? { placement: 'full' as const } : {}),
     })
     if (pending !== question) return false
     if (!result.isPlaced) return undefined
     const approved = question.accepted === true && result.origin?.kind === 'plugin' && result.value === true
-    if (!approved && !question.copy) $.ui.toast(CANCELLED)
+    if (!approved) $.ui.toast(CANCELLED)
     return approved
   } catch {
     return question.update ? false : undefined
@@ -89,7 +55,7 @@ async function review($: EngineInterface, question: Question, full: boolean): Pr
   }
 }
 
-/** A session switch ends a pending consent request or private prompt review. */
+/** A session switch ends a pending consent request. */
 export async function dismissReview($: EngineInterface): Promise<void> {
   const question = pending
   if (!question) return
@@ -113,26 +79,9 @@ export function renderConfirmation($: EngineInterface, e: RenderInput<'Pane'>): 
       question.accepted = undefined
     }
   }
-  const copy = question.copy
-  if (copy) return <Box flexDirection="column" gap={1}>
-    <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
-      <Button key="close" hotkey="x" label="Close" plain autoFocus onPress={() => answer(false)} />
-      <Button key="copy" hotkey="c" label={question.action} plain onPress={async press => {
-        if (copy.owner !== await $.session.id()) return answer(false)
-        if (pending !== question || question.accepted !== undefined) return
-        const result = await $.ui.copy({ text: copy.text, surface: press.surface }).catch(() => null)
-        copy.status = result?.isCopied ? (copy.purpose === 'retry' ? 'Copied. Close this view and paste to retry.' : 'Instruction copied. No files changed.')
-          : 'Clipboard unavailable. Select and copy the text manually.'
-        $.ui.invalidate('ui.render')
-      }} />
-    </Box>
-    <Text dimColor>{copy.status ?? (copy.purpose === 'retry' ? 'Review and copy the prompt to retry it in this fork. Nothing is sent automatically.' : 'Read-only preview. Copy the proposed line for manual review.')}</Text>
-    {copy.purpose === 'retry' ? <Text wrap="wrap">{question.message}</Text> : fixPreview(els, question.message)}
-  </Box>
   // Enter must be harmless when a review opens, including paid model calls.
-  const fix = question.action === 'Apply fix'
   return <Box flexDirection="column" gap={1}>
-    {fix ? fixPreview(els, question.message) : <Text wrap="wrap">{question.message}</Text>}
+    <Text wrap="wrap">{question.message}</Text>
     <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
       <Button key="cancel" hotkey="n" autoFocus label="Cancel" onPress={() => answer(false)} />
       <Button key="accept" hotkey="y" label={question.action} onPress={() => answer(true)} />

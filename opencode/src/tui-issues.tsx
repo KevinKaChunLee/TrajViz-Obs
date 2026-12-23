@@ -134,7 +134,7 @@ export function TerminalIssues(props: TerminalActions & { overview: boolean; tot
       </Show>
       <text fg={props.color('info')} onMouseDown={() => nav.handle('i')}>[i AI fixes]</text>
       <Show when={row().actions.preview}>
-        <text fg={props.color('info')} onMouseDown={() => nav.handle('a')}>[a Preview fix]</text>
+        <text fg={props.color('info')} onMouseDown={() => nav.handle('a')}>[a Fix]</text>
       </Show>
       <Show when={props.overview}>
         <text fg={props.color('info')} onMouseDown={() => nav.choose(row().index, row().step)}>[3 Details]</text>
@@ -144,7 +144,7 @@ export function TerminalIssues(props: TerminalActions & { overview: boolean; tot
       <Show when={autoFixId(row().issue) && (nav.manual || !row().actions.preview)}>
         <text fg={props.color('muted')}>{nav.manual
           ? 'OpenCode 1 supports manual review only.'
-          : 'Refresh the current session to preview this fix.'}</text>
+          : 'Refresh the current session to fix this finding.'}</text>
       </Show>
       <Show when={row().steps.length > 1 || nav.rows().length > 1}>
         <box flexDirection="row" flexWrap="wrap" columnGap={1} flexShrink={0}>

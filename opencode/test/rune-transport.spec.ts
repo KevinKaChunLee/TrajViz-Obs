@@ -120,25 +120,15 @@ test('Rune retries only explicit registration delays and never replays an uncert
   expect(absent.calls).toHaveLength(7)
 })
 
-test('Rune only enables native forking during the matching approved apply phase', async () => {
-  const data = { issue: 3, token: 'a'.repeat(24), preview: 'Append one line' }
-  const preview = { text: 'Preview', sessionID: origin.id, data }
+test('Rune enables native forking while auto-fix starts a worker', async () => {
   const args = 'auto_fix --issue 3'
-  const h = host({}, finished(preview), {}, finished({ text: 'Applied' }))
-  expect((await h.run(args)).text).toBe('Applied')
-  expect(h.prompts).toEqual([['Apply fix?', data.preview, 'Apply fix']])
-  expect(h.calls[2]).toEqual(['start', { ...request, args: args + ' --apply ' + data.token, confirmationID: 'apply' }, true])
-  expect(h.calls[3]).toEqual(['poll', { ...phase, confirmationID: 'apply' }, true])
+  const started = { text: 'Auto-fix started · ses_fork. Review the diff with Git when the worker finishes.', sessionID: origin.id }
+  const h = host({}, finished(started))
+  expect((await h.run(args)).text).toContain('Auto-fix started')
+  expect(h.prompts).toEqual([])
+  expect(h.calls[0]).toEqual(['start', { ...request, args }, true])
+  expect(h.calls[1]).toEqual(['poll', phase, true])
   expect(h.job.forking).toBe(false)
-  for (const patch of [{ sessionID: 'ses_other' }, { data: { ...data, dirty: true } }, { data: { ...data, issue: 4 } }]) {
-    const other = host({}, finished({ ...preview, ...patch }))
-    await other.run(args)
-    expect(other.prompts).toHaveLength(0)
-    expect(other.methods()).toEqual(['start', 'poll'])
-  }
-  const retry = host({ text: 'Original prompt' })
-  expect((await retry.run('auto_fix --retry')).text).toBe('Original prompt')
-  expect(retry.methods()).toEqual(['run'])
 })
 
 const sourcePath = '/plugins/obs'

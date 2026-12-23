@@ -2,13 +2,12 @@
 
 ## Unreleased
 
+- Start a live-checkout coding worker with `/obs auto_fix` or `/obs auto_fix --issue N`. The worker may edit instruction files and code, including on a dirty tree, and does not commit or push.
 - Open the seven-tab pane with `/obs` in Claude Code, Pi and OpenCode 2. Inspect cited steps from Issues and filter the newest timeline entries by error.
-- Review an isolated fix, recover the retry prompt, compare six measures and remove the copy after confirmation. Missing evidence now prompts a manual comparison.
 - Inspect the existing runtime with `/obs doctor`, restart an analysis thread with `/obs analyze --new`, and see the collector destination in `/obs telemetry`.
 - Add local session and dashboard commands to the DevEco Code terminal. Large tool results now page by complete rows.
 - Correct elapsed time after OpenCode imports and keep recorded failures visible when other outcomes are unknown.
 - Open dashboards in Simplified Chinese by default, switch to English, and review detailed suggestions for each finding. Use `/obs issue_export` to save a JSON summary.
-- Preview one workflow instruction with `/obs auto_fix` in Claude Code, Pi or OpenCode 2. After approval, compare a manual retry in a separate worktree and session with the original turn.
 - Check the TrajViz version the interpreter actually imports and rebuild incompatible cached runtimes automatically.
 - Support OpenCode 1.x alongside 2.x. Use `tui.json` for the 1.x terminal and `opencode.json` for its Desktop chat commands. Both open the local session dashboard.
 - Restore Workflow step details and Prompt Evolution on Python 3.14 when Gradio loads a saved session.

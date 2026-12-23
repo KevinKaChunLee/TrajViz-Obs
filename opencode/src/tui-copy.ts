@@ -2,8 +2,7 @@ import { canReopen, fixCopyAction, modelCopyAction, safeText } from './tui-model
 
 type Result = { args: string; text: string; data?: unknown; pending?: boolean; url?: string }
 
-/** Both terminal hosts copy through OSC 52. Never fall back to hidden JSON,
- * a private retry, or an unreviewed approval command. */
+/** Both terminal hosts copy through OSC 52. Never fall back to hidden JSON. */
 export function terminalCopyAction(job: Result | undefined) {
   if (!job || job.pending) return
   const { url, text } = job

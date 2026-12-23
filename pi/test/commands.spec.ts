@@ -40,7 +40,7 @@ async function harness(execute?: Run) {
   await writeFile(transcript, JSON.stringify(nativeRows()))
   const artifact = path.join(dir, 'artifacts')
   await mkdir(artifact)
-  const calls: string[][] = [], controls: unknown[][] = [], sources: (string | undefined)[] = [], served: unknown[][] = [], stopped: (string | undefined)[] = [], progress: string[] = []
+  const calls: string[][] = [], controls: unknown[][] = [], sources: (string | undefined)[] = [], served: unknown[][] = [], stopped: (string | undefined)[] = [], progress: string[] = [], started: string[] = []
   let watch = true, statusline = true, closed = 0, streams = 0, confirmations = 0, reply: unknown
   let planCalls = 1, confirm = true, modelError: string | undefined
   const source: Source = { sessionID: 'pi-controlled', transcript, artifacts: artifact,
@@ -86,10 +86,11 @@ async function harness(execute?: Run) {
     watch(value) { if (value !== undefined) watch = value; return watch },
     statusline(value) { if (value !== undefined) statusline = value; return statusline },
     closePane() { closed++ }, progress(text) { progress.push(text) },
+    startFix: async (prompt: string) => { started.push(prompt) },
   }
   const usage = { control: async (...args: unknown[]) => { controls.push(args); return 'Telemetry preference saved.' },
     dashboardArgs: () => ['--usage-adapter', 'pi', '--usage-version', '0.1.0'] } as unknown as Usage
-  return { dir, source, backend, context, calls, sources, controls, served, stopped, progress, actions, usage,
+  return { dir, source, backend, context, calls, sources, controls, served, stopped, progress, started, actions, usage,
     state: () => ({ watch, statusline, closed, streams, confirmations, reply }),
     modelPlan(calls: number, accepted = true) { planCalls = calls; confirm = accepted },
     modelFailure(error: string) { modelError = error },
@@ -188,7 +189,7 @@ describe('Pi obs commands', () => {
     const help = await h.run('help'), labels = await h.run('help label')
     expect(help.text.split('\n').length).toBeLessThanOrEqual(22)
     expect(help.text).toContain('Start here:')
-    expect((await h.run('help auto_fix')).text).toContain('auto_fix --retry')
+    expect((await h.run('help auto_fix')).text).toContain('auto_fix [--issue N]')
     expect((await h.run('help view')).text).toContain('--offset')
     expect((await h.run('help all')).text).toContain('collect pi')
     expect(help.text).toContain('/obs help label')
@@ -521,61 +522,45 @@ describe('Pi commands through the real shared bridge', () => {
   }, 30000)
 })
 
-test('auto_fix offers the exact manual command only for eligible previews without an interactive prompt', async () => {
-  const token = '0123456789abcdef01234567'
-  const preview = 'Preview · #2'
-  const text = `${preview}\n/obs auto_fix --issue 2 --apply ${token}`
-  let doc: Record<string, unknown> = { preview, issue: 2, token, text }
-  const h = await harness(async () => doc)
-  expect((await h.run('auto_fix')).text).toBe(`${preview}\nRun /obs auto_fix again in a saved, idle Pi session to apply this fix.`)
+const AUTO_FIX = {
+  text: 'Auto-fix brief ready · 1 finding',
+  prompt: 'You are repairing TrajViz findings in the current project checkout.\n#2 Oversized tool output\nInspect: Check the cited steps.',
+  issues: [{ id: 2, title: 'Oversized tool output' }],
+  issue_count: 1,
+  issue: 2,
+}
+
+test('auto_fix starts a worker only from a saved, idle Pi session', async () => {
+  const h = await harness(async () => AUTO_FIX)
+  expect((await h.run('auto_fix')).text).toContain('saved, idle')
+  expect(h.started).toEqual([])
   h.context.sessionManager.getSessionFile = () => 'saved.jsonl'
   h.context.isIdle = () => true
   h.context.hasPendingMessages = () => false
-  expect((await h.run('auto_fix')).text).toBe(text)
-  h.actions.confirm = async () => { throw new Error('Unexpected prompt') }
-  doc = { dirty: true, text: 'Read-only preview.' }
-  expect(await h.run('auto_fix')).toMatchObject({ text: 'Read-only preview.', fixReview: { dirty: true, line: undefined } })
-  const line = '- Prefer bounded reads.'
-  doc = { dirty: true, instruction: line, text: 'Read-only preview.\n' + line }
-  expect((await h.run('auto_fix')).fixReview).toEqual({ dirty: true, line, owner: 'pi-controlled' })
-  const command = 'cd -- /tmp/copy && pi --session reviewed'
-  doc = { applied: true, launch_command: command, text: 'Resume the fork\nNext: ' + command }
-  expect((await h.run('auto_fix --issue 2 --apply ' + token)).fixReview).toEqual({ dirty: false, line: command, owner: 'pi-controlled' })
-  doc.launch_command = command + '\nother command'
-  expect((await h.run('auto_fix --issue 2 --apply ' + token)).fixReview?.line).toBeUndefined()
-  doc = { issue: 2, token: 'invalid', preview, text: 'No approval available.' }
-  expect((await h.run('auto_fix')).text).toBe('No approval available.')
-  expect(h.calls.filter(args => args.includes('--apply'))).toHaveLength(2)
+  expect((await h.run('auto_fix')).text).toBe('Auto-fix started. Review the diff with Git when the worker finishes.')
+  expect(h.started).toEqual([AUTO_FIX.prompt])
+  expect(h.calls.at(-1)?.slice(-4)).toEqual(['--host', 'pi', '--current-id', 'pi-controlled'])
+  expect((await h.run('auto_fix --issue 2')).text).toContain('Auto-fix started')
+  expect(h.calls.at(-1)?.slice(-2)).toEqual(['--issue', '2'])
+  for (const bad of ['auto_fix --apply x', 'auto_fix --retry', 'auto_fix --finish', 'auto_fix cleanup', 'auto_fix --session saved']) {
+    expect((await h.run(bad)).outcome).toBe('rejected')
+  }
+  expect(h.started).toHaveLength(2)
 })
 
-test('auto_fix cleanup uses the host session but never offers to fork or apply', async () => {
-  const id = '1234567890abcdef12345678', token = '0123456789abcdef01234567'
-  const h = await harness(async () => ({ issue: 2, token, preview: 'Unexpected preview', text: 'Review cleanup' }))
-  h.actions.confirm = async () => { throw new Error('Unexpected prompt') }
-  expect((await h.run('auto_fix cleanup')).text).toBe('Review cleanup')
-  expect(h.calls.at(-1)?.slice(-2)).toEqual(['--cleanup', 'current'])
-  expect((await h.run('auto_fix cleanup ' + id + ' --confirm ' + token)).text).toBe('Review cleanup')
-  expect(h.calls.at(-1)?.slice(-4)).toEqual(['--cleanup', id, '--confirm', token])
-  expect(h.calls.every(args => !args.includes('--apply'))).toBe(true)
-})
-
-test('auto_fix cleans up an unused worktree even after the command is cancelled', async () => {
-  const controller = new AbortController()
-  const f = await harness(async (args, signal) => {
-    if (args.includes('--discard-unforked')) {
-      expect(signal).not.toBe(controller.signal)
-      expect(signal?.aborted).toBe(false)
-      return { discarded: true }
-    }
-    return { needs_fork: true, worktree: '/copy', directory: '/copy', fork_token: 'nonce' }
-  })
-  Object.assign(f.context.sessionManager, { getSessionFile: () => 'parent.jsonl' })
-  Object.assign(f.context, { isIdle: () => true, hasPendingMessages: () => false })
-  f.backend.forkForFix = async () => { controller.abort(); throw new Error('fork rejected') }
-  await expect(f.run('auto_fix --issue 1 --apply 0123456789abcdef01234567', controller.signal))
-    .rejects.toThrow('Removed the unused worktree. fork rejected')
-  expect(f.calls).toHaveLength(2)
-  expect(f.calls[1]).toEqual([...f.calls[0]!, '--fork-token', 'nonce', '--discard-unforked'])
+test('auto_fix reports a refused worker and never starts without a brief', async () => {
+  const h = await harness(async () => AUTO_FIX)
+  h.context.sessionManager.getSessionFile = () => 'saved.jsonl'
+  h.context.isIdle = () => true
+  h.context.hasPendingMessages = () => false
+  h.actions.startFix = async () => { throw new Error('Worker refused') }
+  expect((await h.run('auto_fix')).text).toBe('Worker refused')
+  const empty = await harness(async () => ({ text: 'No dashboard issues to fix.' }))
+  empty.context.sessionManager.getSessionFile = () => 'saved.jsonl'
+  empty.context.isIdle = () => true
+  empty.context.hasPendingMessages = () => false
+  expect((await empty.run('auto_fix')).text).toBe('No dashboard issues to fix.')
+  expect(empty.started).toEqual([])
 })
 
 bridgeTest('issue_export writes bilingual JSON locally and auto_fix never edits an unsaved session', async () => {
@@ -586,7 +571,7 @@ bridgeTest('issue_export writes bilingual JSON locally and auto_fix never edits 
   expect(report.schema).toBe('trajviz_obs.issues.v1')
   expect(report.issue_count).toBe(report.issues.length)
   expect(JSON.stringify(report)).not.toContain('Controlled coding task')
-  expect((await f.run('auto_fix --issue 1 --apply 0123456789abcdef01234567')).text).toContain('saved, idle')
+  expect((await f.run('auto_fix')).text).toContain('saved, idle')
   await f.run('auto_fix --session saved')
   await f.run('auto_fix --fork-id fake')
   expect(f.calls).toHaveLength(1)

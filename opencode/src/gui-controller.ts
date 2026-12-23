@@ -1,7 +1,7 @@
 import { followTarget } from './gui-target.js'
 import type { OpenCodeClient, LocationRef } from '@opencode/client'
 import { captureSession } from './collect.js'
-import { fixReview, listenForFork } from './fork.js'
+import { listenForFork } from './fork.js'
 import { createInteractionReporter } from './interaction.js'
 import { Obs, type CommandResult, type RunInput, type UsageInteraction } from './rpc.js'
 import { analyzeSelection, parseArgs, passArgs } from './shared/args.js'
@@ -289,7 +289,7 @@ export class GuiController {
         }
       }
       const input = { sessionID: origin.id, args, runID: job.id, model, useSynced: true, ...(paneSnapshot ? { paneSnapshot } : {}) }
-      if (parsed.sub === 'auto_fix' && parsed.flags.apply) {
+      if (parsed.sub === 'auto_fix') {
         stopFork = listenForFork(client, origin.id, job.id, options,
           () => !this.closed && origin.client() === client && job.pending)
       }
@@ -305,32 +305,7 @@ export class GuiController {
       let result = await this.remote(job, client, input, options)
       const current = () => !this.closed && job.pending && origin.client() === client && origin.connected?.() !== false &&
         origin.current?.() !== false && (origin.id === 'home' || origin.location()?.directory === location.directory)
-      const review = fixReview(input, result)
-      if (review) {
-        const check = () => {
-          signal.throwIfAborted()
-          if (!current()) throw new Error('Session or connection changed. Preview the fix again.')
-        }
-        check()
-        if (active) active.reviewing = true
-        let accepted = false
-        try {
-          job.text = display(review.question.message); this.hooks.changed()
-          accepted = await this.confirm(review.question, signal)
-          check()
-          if (accepted) {
-            job.text = 'Creating the isolated session fork…'; this.hooks.changed()
-            await this.sync(origin, client, origin.id, signal)
-            check()
-          }
-        } finally {
-          if (active) active.reviewing = false
-        }
-        if (accepted) {
-          stopFork = listenForFork(client, origin.id, job.id, options, current)
-          result = await this.remote(job, client, review.apply, options)
-        } else result = { text: 'Cancelled. No fix was applied.' }
-      } else if (result.confirmation) {
+      if (result.confirmation) {
         let accepted = false
         try {
           // Dismissing the progress dialog does not cancel planning. Never

@@ -230,7 +230,7 @@ test('Desktop starts and stops the current session only, without exposing genera
   expect(start.mock.calls[0]?.[3]).toBe(sessionID)
   expect((await command('dashboard stop'))[1]?.text).toContain('dashboard stopped')
   expect(stop).toHaveBeenCalledWith('dashboard', sessionID)
-  for (const args of ['dashboard --session private', 'dashboard --html private', 'doctor', 'update', 'telemetry_destination https://private', 'analyze private', 'issue_export -o private.json', 'auto_fix --issue 1 --apply private', 'private']) {
+  for (const args of ['dashboard --session private', 'dashboard --html private', 'doctor', 'update', 'telemetry_destination https://private', 'analyze private', 'issue_export -o private.json', 'auto_fix --issue 1', 'private']) {
     const result = await command(args)
     expect(result[0]?.text).not.toBe('/obs help')
     expect(result[1]?.text).toContain('Unsupported')

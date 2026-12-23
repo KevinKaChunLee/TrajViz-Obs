@@ -4,11 +4,6 @@ import { metricName, safeText } from './tui-model.js'
 import { autoFixId, issueNumber, statusIcon } from './shared/display.js'
 
 export type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'agent'
-export function fixPreviewRows(message: string): { text: string; tone: Tone }[] {
-  return safeText(message).split('\n').map(text => ({
-    text, tone: text.startsWith('+ ') ? 'success' : text.startsWith('⚠') ? 'warning' : 'neutral',
-  }))
-}
 
 export function comparisonTone(status: string | undefined): Tone {
   switch (status) {
@@ -105,9 +100,6 @@ export function resultFragments(input: string, snapshot?: Snapshot | EmptySnapsh
   const text = safeText(input)
   const facts = snapshot && !snapshot.empty && safeText(snapshot.text) === text ? snapshot : undefined
   const structured = record(data), view = record(structured.view), inline = record(structured.inline)
-  if (structured.dirty === true && typeof structured.instruction === 'string' && structured.text === input) {
-    return fixPreviewRows(text).map(({ text, tone }, i) => ({ text: i ? '\n' + text : text, tone }))
-  }
   const rows = typeof view.id === 'string' && typeof inline.table === 'string'
   if (!facts && !rows) return [{ text }]
   const result: Fragment[] = []

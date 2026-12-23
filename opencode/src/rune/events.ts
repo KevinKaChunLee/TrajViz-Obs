@@ -38,11 +38,11 @@ async function fork(server: ServerService, origin: Origin, requestID: string, cu
     const child = record(response.json?.data)
     if (response.ok && record(child.fork).sessionID === origin.id &&
         typeof child.id === 'string' && child.id.startsWith('ses') && child.id !== origin.id) forkID = child.id
-  } catch { /* A negative reply lets the server clean up the prepared worktree promptly. */ }
+  } catch { /* A negative reply lets the server refuse the auto-fix worker promptly. */ }
   if (current()) await server.RpcAsync('trajviz-obs', 'forked', forkID ? { requestID, forkID } : { requestID }, options)
 }
 
-/** Only the window holding a pending, approved apply may create its fork. */
+/** Only the window holding a pending auto-fix command may create its fork. */
 export function connectEvents(ctx: WindowContext, pending: (runID: string) => Origin | undefined,
   childChanged?: (session: Session, childID: string) => void): void {
   const server = ctx.GetService('Server'), sessions = ctx.GetService('Sessions')

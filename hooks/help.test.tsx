@@ -135,25 +135,13 @@ test('extra arguments and unsupported session selectors fail before any external
   }
 })
 
-test('auto_fix cleanup forwards only a managed copy ID and a separate confirmation', () => {
-  const id = 'a'.repeat(24)
-  const approval = 'b'.repeat(24)
-  for (const suffix of ['', ' ' + id, ' ' + id + ' --confirm ' + approval]) {
-    const input = 'auto_fix cleanup' + suffix
-    const { flags, positional } = parseArgs(input)
-    expect(positional).toEqual([])
-    expect(autoFixError(input, flags)).toBeUndefined()
-    expect(autoFixArgs(flags)).toEqual(['--cleanup', ...(suffix ? suffix.trim().split(' ') : ['current'])])
-  }
-  for (const extra of [
-    'cleanup ../project', 'cleanup ' + id + ' extra', 'cleanup --confirm ' + approval,
-    'cleanup ' + id + ' --confirm', 'cleanup ' + id + ' --confirm wrong',
-    'cleanup ' + id + ' --confirm ' + approval + ' --confirm ' + approval,
-    'cleanup --apply ' + approval, 'cleanup --issue 1', 'cleanup --retry', 'cleanup --finish',
-    '--confirm ' + approval, '--cleanup ' + id,
-  ]) {
-    const input = 'auto_fix ' + extra
-    expect(autoFixError(input, parseArgs(input).flags)).toContain('cleanup')
+test('auto_fix accepts only an optional issue number', () => {
+  expect(autoFixError('auto_fix', parseArgs('auto_fix').flags)).toBeUndefined()
+  expect(autoFixArgs(parseArgs('auto_fix').flags)).toEqual([])
+  expect(autoFixError('auto_fix --issue 3', parseArgs('auto_fix --issue 3').flags)).toBeUndefined()
+  expect(autoFixArgs(parseArgs('auto_fix --issue 3').flags)).toEqual(['--issue', '3'])
+  for (const extra of ['--apply x', '--retry', '--finish', 'cleanup', '--confirm x', '--issue 0', '--issue 1 --issue 2']) {
+    expect(autoFixError('auto_fix ' + extra, parseArgs('auto_fix ' + extra).flags)).toBe('Usage: /obs auto_fix [--issue N]')
   }
 })
 

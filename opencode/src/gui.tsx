@@ -6,7 +6,7 @@ import { claim, scrollKey, shortcut, tabTarget } from './gui-keys.js'
 import { CommandBar, paneTab } from './gui-command.js'
 import { DesktopResult, resultStyles } from './gui-result.js'
 import { chartStyles } from './gui-charts.js'
-import { DesktopDiagnostics, FixReview, diagnosticsStyles } from './gui-diagnostics.js'
+import { DesktopDiagnostics, diagnosticsStyles } from './gui-diagnostics.js'
 import { captureSession } from './collect.js'
 import { GuiController, type GuiOrigin } from './gui-controller.js'
 import { Obs } from './rpc.js'
@@ -125,7 +125,7 @@ export function setup(ctx: GuiContext): () => void {
       onCleanup(() => { signal.removeEventListener('abort', abort); if (!settled) { settled = true; resolve(false) } })
       signal.addEventListener('abort', abort, { once: true })
       const title = safeText(plan.title), description = safeText(plan.message)
-      const action = title === 'Apply fix?' ? 'Apply fix' : title === 'Update TrajViz Obs?' ? 'Update' : 'Run'
+      const action = title === 'Update TrajViz Obs?' ? 'Update' : 'Run'
       try {
         if (typeof document === 'undefined') {
           void ctx.dialogs.confirm({ title, description, confirm: action, cancel: 'Cancel' }).then(finish, abort)
@@ -134,7 +134,6 @@ export function setup(ctx: GuiContext): () => void {
         // Keep shortcuts local to the review. Never listen on the composer or
         // accept a repeated Enter from the command that opened this dialog.
         const Review = () => {
-          const fix = action === 'Apply fix'
           let body: HTMLDivElement | undefined
           // Focus the review text, never an action. An Enter held across the
           // command that opened this dialog cannot confirm the review.
@@ -150,14 +149,12 @@ export function setup(ctx: GuiContext): () => void {
           }
           return <ctx.ui.Dialog title={title} size="large">
             <div class="obs-ui obs-result" ref={body} tabIndex={-1} onKeyDown={key} aria-keyshortcuts="Enter y Escape n">
-              {fix ? <FixReview message={description} cancel={abort} apply={() => finish(true)} /> : <>
-                <div class="obs-scroll"><div class="obs-line">{description}</div></div>
-                <footer class="obs-footer obs-row">
-                  <button class="obs-button obs-tone-info" onClick={() => finish(true)}>{action}</button>
-                  <button class="obs-button" onClick={abort}>Cancel</button>
-                  <span class="obs-small obs-muted">Enter/y confirm · Esc/n cancel</span>
-                </footer>
-              </>}
+              <div class="obs-scroll"><div class="obs-line">{description}</div></div>
+              <footer class="obs-footer obs-row">
+                <button class="obs-button obs-tone-info" onClick={() => finish(true)}>{action}</button>
+                <button class="obs-button" onClick={abort}>Cancel</button>
+                <span class="obs-small obs-muted">Enter/y confirm · Esc/n cancel</span>
+              </footer>
             </div>
           </ctx.ui.Dialog>
         }
@@ -253,7 +250,7 @@ export function setup(ctx: GuiContext): () => void {
         return
       }
       if (follow) {
-        if (parsed.sub === 'auto_fix' && controller.saved(source)) throw new Error('Saved sessions are read-only. Choose Back to live session to preview a fix.')
+        if (parsed.sub === 'auto_fix' && controller.saved(source)) throw new Error('Saved sessions are read-only. Choose Back to live session to start auto-fix.')
         args = controller.follow(source, args)
       }
       if (!args && source.id !== 'home') {

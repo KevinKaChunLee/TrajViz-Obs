@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import type { Theme, ThemeColor } from '@earendil-works/pi-coding-agent'
 import { compositeTuiLine, stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui'
 import { SNAPSHOT } from '../../hooks/testdata/snapshot.js'
-import { fixPreviewLines, FramedComponent, ObsPane, TABS, renderOverview, sparkline, type PaneActions, type PaneState } from '../src/ui.js'
+import { FramedComponent, ObsPane, TABS, renderOverview, sparkline, type PaneActions, type PaneState } from '../src/ui.js'
 import type { Snapshot } from '../src/types.js'
 
 const shades: Partial<Record<ThemeColor, string>> = { accent: '34', muted: '90', warning: '33', error: '31', success: '32', borderMuted: '90', text: '39' }
@@ -81,12 +81,12 @@ describe('Pi diagnostics presentation', () => {
     const requests: unknown[] = []
     actions.inspect = (action, issue, step) => { requests.push([action, issue.auto_fix_id, step]) }
     expect(plain(pane.render(56))).toContain('#9 [auto-fix]')
-    expect(plain(pane.render(56))).toContain('a Preview fix')
+    expect(plain(pane.render(56))).toContain('a Fix')
     for (const key of ['j', 'k', 'e', ']', 'i', '[', 'a']) pane.handleInput(key)
     state.watchPaused = true
     pane.handleInput('a')
     expect(requests).toEqual([['evidence', 9, 0], ['ask', 9, 15], ['fix', 9, undefined]])
-    expect(plain(pane.render(56))).not.toContain('a Preview fix')
+    expect(plain(pane.render(56))).not.toContain('a Fix')
     expect(plain(pane.render(56))).not.toContain('[auto-fix]')
     state.watchPaused = false
     snap.issues[0]!.issue_id = 4
@@ -101,18 +101,9 @@ describe('Pi diagnostics presentation', () => {
     expect(sparkline([12], 1, null)).toContain('unavailable')
   })
 
-  test('the fix review wraps the proposed line and highlights warnings after sanitizing content', () => {
-    const lines = fixPreviewLines('Step 0 · Read\n⚠ Attachment present\n+ - \x1b[31mPrefer bounded reads and narrow queries.\x1b[0m', 32, theme)
-    expect(lines.some(line => line.includes('\x1b[33m⚠'))).toBe(true)
-    expect(lines.some(line => line.includes('\x1b[32m') && line.includes('+ - Prefer'))).toBe(true)
-    expect(lines.join('')).not.toContain('\x1b[31m')
-    expect(plain(lines)).toContain('queries.')
-    for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(32)
-  })
-
   test('the widget shows the fork verdict, the pane also shows every delta and next action', () => {
     const title = 'Auto-fix · improved · Oversized tool output'
-    const summary = title + '\nFlagged steps 1 → 0 · Tools 8 → 4 · Errors 1 → 0\nLargest output 3k → 1k · Tokens 64k → 41k · Time 38s → 22s\n/obs auto_fix --finish'
+    const summary = title + '\nFlagged steps 1 → 0 · Tools 8 → 4 · Errors 1 → 0\nLargest output 3k → 1k · Tokens 64k → 41k · Time 38s → 22s\nReview leftover auto-fix copies with Git.'
     const snap = { ...snapshot(), auto_fix_comparison: { summary } }
     const { pane } = harness({ snapshot: snap })
     expect(plain(renderOverview(snap, 90, theme))).toContain(title)

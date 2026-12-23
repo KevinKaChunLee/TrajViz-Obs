@@ -210,7 +210,7 @@ def test_no_baseline_still_allows_cleanup_without_retrying_another_turn(tree):
         retry_prompt(run, baseline)
     report = observe_retry(run)
     assert report["reason"] == "no_baseline" and report["before_turn"] is None
-    assert "/obs auto_fix cleanup" in summary(report)
+    assert "Review leftover auto-fix copies with Git." in summary(report)
     assert "Original turn None" not in _comparison_card(report)
 
 
@@ -221,7 +221,7 @@ def test_retry_excerpt_is_single_line_bounded_and_redacted_before_clipping(tree)
     note = record_baseline(run, {"category": "oversized_output", "related_steps": [1]}, "fork", tree)
     excerpt, guidance = note.splitlines()
     assert excerpt.startswith("Turn 1 excerpt · Check log [REDACTED] for errors") and excerpt.endswith("…")
-    assert len(excerpt.split(" · ")[1]) == 80 and "full original prompt" in guidance
+    assert len(excerpt.split(" · ")[1]) == 80 and "Review leftover auto-fix copies with Git." in guidance
     assert "Check" not in (tree.parent / "auto-fix.json").read_text()
     run.steps.extend(turn(3, prompt=prompt))
     assert observe_retry(run)["status"] == "improved"
@@ -254,7 +254,7 @@ def test_excludes_history_and_other_prompts_and_keeps_first_match(observed):
     assert "Flagged steps 1 → 0 · Tool calls 1 → 1" in verdict
     assert "Tool errors 0 → 0 · Largest output (chars) 39k → 8" in verdict
     assert "Tokens 200 → — · Time 0.5s → —" in verdict
-    assert "/obs auto_fix --finish" in verdict and "/obs auto_fix cleanup" in verdict
+    assert "Review leftover auto-fix copies with Git." in verdict
     observed.steps.extend(turn(10, output="large" * 8000))
     assert observe_retry(observed) == report
 
@@ -272,7 +272,7 @@ def test_summary_shows_all_measures_and_percentage_deltas_without_false_zeros(ob
     assert "/obs" not in summary(report, actions=False)
     card = _comparison_card(report)
     assert "64,000 → 41,000" in card and "(−36%)" in card
-    assert "检查如何移除副本" in card and "cleanup" in card
+    assert "请用 Git 检查遗留的自动修复副本" in card
     report["before"].update(total_tokens=64_001, tool_calls=0, step_seconds=None)
     report["after"].update(total_tokens=64_000)
     assert "64,001 → 64,000" in summary(report)
@@ -286,7 +286,7 @@ def test_summary_shows_all_measures_and_percentage_deltas_without_false_zeros(ob
 def test_mistyped_and_interrupted_retries_can_be_corrected_without_loosening_matching(observed):
     observed.steps.extend(turn(3, prompt="Read the log."))
     assert "differed" in summary(observe_retry(observed))
-    assert "/obs auto_fix --retry" in summary(observe_retry(observed))
+    assert "Review leftover auto-fix copies with Git." in summary(observe_retry(observed))
     assert retry_prompt(observed, active_baseline(observed, "pi", "fork")) == "Read the log"
     observed.steps.extend(turn(6))
     observed.steps[-1]["finish"] = "aborted"
@@ -514,10 +514,6 @@ def test_native_history_snapshot_dashboard_and_exports_agree(tree, tmp_session, 
         code, doc = run_cli(["snapshot", "--transcript", str(path)])
         assert code == 0 and doc["auto_fix_comparison"]["reason"] == "wrong_directory"
         assert "full launch command" in doc["text"]
-        for action in ("--retry", "--finish"):
-            code, doc = run_cli(["auto_fix", "--transcript", str(path), "--host", "claude", "--kind", "current",
-                                 "--current-id", tmp_session.id, action])
-            assert code == 1 and "full launch command" in doc["error"]["message"]
 
     def retry(n):
         rows = copy.deepcopy(original)

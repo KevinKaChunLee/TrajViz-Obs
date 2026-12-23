@@ -1,8 +1,6 @@
 import type { LocationRef, OpenCodeClient } from '@opencode/client'
 import { Obs } from './rpc.js'
-export { fixReview } from './fix-review.js'
-
-/** Only the window running this apply command can answer, and only once. */
+/** Only the window running this auto-fix command can answer, and only once. */
 export function listenForFork(client: OpenCodeClient, sessionID: string, runID: string,
                               options: { location?: LocationRef; signal: AbortSignal }, current: () => boolean) {
   const rpc = client.rpc(Obs)

@@ -8,6 +8,7 @@ import { isEmpty, parseSnapshotId } from './lib/snapshot'
 import { finishTelemetry, reportTelemetry, setTelemetrySurface, telemetryConsentAtStart } from './lib/telemetry'
 import { capturePromptObservation, capturePromptRequest, createPromptCapture, finishPromptCapture, promptRequestCorrelation } from './lib/prompt-capture'
 import { OBS_TOOL, serveTool } from './lib/tool'
+import { takeAutoFixWorker } from './lib/auto-fix-worker'
 import { onTurnComplete, resetStatusLine, setStatusPresentation } from './lib/watch'
 import { readDashboards, readFlags, readLatest, readPaneTab, readRefresh, readSavedPane, readSnapshotMember, resetRefreshLock, seedFlags } from './lib/state'
 import { commandFailure, dispatch } from './commands/index'
@@ -213,6 +214,9 @@ export const register: Register = (on, options) => {
   // dispatch so the answer is never held for it.
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
+    if (takeAutoFixWorker(e.agentId) && typeof e.answer === 'string' && e.answer.trim()) {
+      $.ui.toast(e.answer.trim().slice(0, 240))
+    }
     if (e.agentId === undefined) void onTurnComplete($, options)
     return done
   })

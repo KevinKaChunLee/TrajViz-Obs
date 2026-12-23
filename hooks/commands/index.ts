@@ -23,9 +23,6 @@ export type CommandContext = {
   presentation?: CommandPresentation
   personRequested?: boolean
   interactiveSession?: boolean
-  /** A focused pane reviews the bridge's validated approval in place. */
-  onFixPreview?: (flags: { issue: string; apply: string }) => void
-  onFixCopy?: (instruction: string) => void
   /** Only the interactive terminal permits plugin-origin native reloads. */
   interactiveTerminal?: boolean
   telemetry?: OutcomeTracker
@@ -47,7 +44,7 @@ const OUTPUT_FLAGS = ['o', 'out']
 const COMMAND_FLAGS: Record<string, readonly string[]> = {
   overview: [], pane: [], step: [], view: VIEW_FLAGS,
   issues: VIEW_FLAGS, health: VIEW_FLAGS, patterns: VIEW_FLAGS, agents: VIEW_FLAGS, context: VIEW_FLAGS, timeline: VIEW_FLAGS,
-  json: [...OUTPUT_FLAGS, 'view', 'with-trajectory', 'views-only'], auto_fix: ['issue', 'apply', 'retry', 'finish', 'cleanup', 'confirm'], issue_export: OUTPUT_FLAGS, bundle: OUTPUT_FLAGS, schemas: OUTPUT_FLAGS,
+  json: [...OUTPUT_FLAGS, 'view', 'with-trajectory', 'views-only'], auto_fix: ['issue'], issue_export: OUTPUT_FLAGS, bundle: OUTPUT_FLAGS, schemas: OUTPUT_FLAGS,
   dashboard: ['port', 'html', 'dark', 'inline-plotly'], converge: ['data-root', 'port'],
   compare: ['anchor-patch', 'fuzzy-commands', 'reverse'], scorecard: ['fuzzy-commands', 'labels', 'no-self', 'reverse'], labels: [],
   fixes: ['limit'], label: [...OUTPUT_FLAGS, 'assistant-only', 'model', 'max-steps', 'taxonomy', 'max-content-chars', 'delay', 'user-phase', 'user-action', 'max-tokens', 'temperature'],

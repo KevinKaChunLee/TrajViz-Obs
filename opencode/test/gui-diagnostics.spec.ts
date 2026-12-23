@@ -10,15 +10,13 @@ import type { Snapshot } from '../src/types.js'
 // Render the actual Solid components without starting a browser or an HTTP listener.
 let server: ViteDevServer
 let render: (snapshot: Snapshot | undefined, tab: number, canFix?: boolean, errorsOnly?: boolean) => string
-let review: (message: string) => string
 beforeAll(async () => {
   server = await createServer({
     root: fileURLToPath(new URL('..', import.meta.url)), configFile: false, logLevel: 'silent',
     server: { middlewareMode: true, hmr: false, ws: false, watch: null }, optimizeDeps: { noDiscovery: true },
     plugins: [solid({ ssr: true })],
   })
-  const { DesktopDiagnostics, FixReview } = await server.ssrLoadModule('/src/gui-diagnostics.tsx')
-  review = message => renderToString(() => FixReview({ message, apply() {}, cancel() {} }))
+  const { DesktopDiagnostics } = await server.ssrLoadModule('/src/gui-diagnostics.tsx')
   render = (snapshot, tab, canFix, errorsOnly) => renderToString(() => DesktopDiagnostics({ snapshot, tab, openIssues() {}, actions() {}, canFix, toggleErrors() {}, errorsOnly }))
 })
 afterAll(async () => { await server?.close() })
@@ -37,17 +35,6 @@ test('Desktop Patterns renders one ranked finding with safe text and clickable c
   expect(html).toMatch(/<button[^>]*>Step 12<\/button>/)
 })
 
-test('Desktop review highlights the trigger, attachment warning and added line, with Cancel first', () => {
-  const html = review('Step 9 · Bash\n⚠ Attachments cannot be replayed.\n+ - Read <file> first.')
-  expect(html).toContain('Step 9 · Bash')
-  expect(html).toContain('obs-tone-warning')
-  expect(html).toContain('⚠ Attachments')
-  expect(html).toContain('obs-tone-success obs-diff')
-  expect(html).toContain('+ - Read &lt;file')
-  expect(html).not.toContain('<file>')
-  expect(html.indexOf('Cancel')).toBeGreaterThan(0)
-  expect(html.indexOf('Cancel')).toBeLessThan(html.indexOf('Apply fix'))
-})
 
 test('Desktop groups newest steps by turn and renders failures as distinct links', () => {
   const snap = structuredClone(SNAPSHOT)
@@ -263,16 +250,16 @@ test('Desktop issue actions distinguish a fixable current session from a saved c
   expect(overview).toContain('Run a focused test.')
   expect(overview).toContain('Inspect step 0')
   expect(overview).toContain('Ask AI')
-  expect(overview).toContain('Preview fix')
+  expect(overview).toContain('Fix')
   expect(overview).toContain('#17 [auto-fix]')
   expect(issues).toContain('#17 [auto-fix]')
   expect(issues).toContain('#19 ')
   expect(issues).not.toContain('#19 [auto-fix]')
   expect(issues).toContain('Inspect step 6')
   expect(issues).toContain('claude plugin validate failed 4 times')
-  expect(issues.match(/Preview fix/g)).toHaveLength(1)
+  expect(issues.match(/>Fix/g)).toHaveLength(1)
   expect(issues.match(/class="obs-button obs-step obs-tone-info"/g)).toHaveLength(snapshot.bottlenecks.length)
-  expect(visible(2, false)).not.toContain('Preview fix')
+  expect(visible(2, false)).not.toContain('Fix')
   expect(visible(6, false)).toContain('Browse full timeline')
   expect(render(snapshot, 6).match(/class="obs-button obs-step obs-tone-info"/g)).toHaveLength(snapshot.timeline.length)
 })

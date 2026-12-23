@@ -1,13 +1,13 @@
 import type { CommandRunResult, EngineInterface } from 'claude-code'
-import { autoFixApproval } from '../../shared/auto-fix'
+import { autoFixBrief } from '../../shared/auto-fix'
 import { autoFixArgs, flagValues, valueArgv } from '../lib/args'
+import { autoFixStarted, rememberAutoFixWorker } from '../lib/auto-fix-worker'
 import { nextCue } from '../lib/display'
 import { runBridge } from '../lib/bridge'
-import { displayText, fmtBytes, fmtInt } from '../lib/format'
+import { fmtBytes, fmtInt } from '../lib/format'
 import { artifactsDir } from '../lib/paths'
 import { withActionProgress } from '../lib/progress'
 import { ensureReady, sessionArgv } from '../lib/snapshot'
-import { confirmAction, reviewInstruction, reviewRetry } from '../render/confirmation'
 import type { CommandContext } from './index'
 import { EMPTY_TEXT, observedError, captureSessionSpec, sessionSpec } from './overview'
 import { markOutcome } from '../lib/telemetry'
@@ -20,47 +20,27 @@ type Written = { path: string; bytes: number }
 type JsonDoc = Empty | (Written & { files: string[] })
 type BundleDoc = Written & { members: string[]; members_total: number; note?: string }
 type SchemasDoc = Written & { files: string[] }
-type IssueDoc = Empty | { text: string; preview?: string; issue?: number; token?: string; dirty?: boolean; instruction?: string }
+type IssueDoc = Empty | Record<string, unknown> & { text?: string }
 
-/** Both apply paths pass the preview's exact issue and token to the bridge.
- * It checks the Git state and transcript again before creating a copy. */
+type SpawnResult = { agentId?: string; deny?: string; model?: string }
+
 async function autoFix($: EngineInterface, ctx: CommandContext, argv: string[], id: string): Promise<string> {
   const changed = 'The active session changed. Run /obs auto_fix again.'
   if (id !== await $.session.id()) return changed
-  const base = ['auto_fix', ...argv, '--host', 'claude', '--current-id', id]
-  const flags = ctx.parsed.flags
-  const options = { timeoutMs: EXPORT_TIMEOUT_MS }
-  const run = (args: typeof flags) => withActionProgress($,
-    ctx.interactiveSession && args.apply ? 'Applying the reviewed fix in a copy…' : undefined,
-    () => runBridge<IssueDoc>($, [...base, ...autoFixArgs(args)], options))
-  const doc = await run(flags)
+  const call = ['auto_fix', ...argv, '--host', 'claude', '--current-id', id, ...autoFixArgs(ctx.parsed.flags)]
+  const doc = await withActionProgress($, ctx.interactiveSession ? 'Starting auto-fix…' : undefined,
+    () => runBridge<IssueDoc>($, call, { timeoutMs: EXPORT_TIMEOUT_MS }))
   if ('empty' in doc) return EMPTY_TEXT
-  if (flags.retry) {
-    if (id !== await $.session.id()) return changed
-    return ctx.interactiveSession ? reviewRetry($, id, doc.text) : doc.text
-  }
-  if (flags.finish || flags.cleanup || flags.confirm) return doc.text
-  if (ctx.interactiveSession && !flags.apply && doc.dirty === true && typeof doc.instruction === 'string'
-    && /^- [^\r\n]+$/.test(doc.instruction) && doc.instruction === displayText(doc.instruction)) {
-    if (id !== await $.session.id()) return changed
-    if (ctx.onFixCopy) ctx.onFixCopy(doc.instruction)
-    else if (await reviewInstruction($, id, doc.text, doc.instruction)) return 'Read-only preview closed. No changes made.'
-    return doc.text
-  }
-  const review = ctx.interactiveSession && !flags.apply && autoFixApproval(doc, flags.issue)
-  if (!review) return doc.text
-  if (ctx.onFixPreview) {
-    ctx.onFixPreview(review.flags)
-    return review.preview
-  }
-  // When a dock will not fit, a short inline pane can hide the instruction
-  // above its focused button. Request the whole window for review instead.
-  const approved = await confirmAction($, review.preview, 'Apply fix', (ctx.presentation?.columns ?? 0) < 110)
-  if (approved === undefined) return doc.text
-  if (!approved) return 'Cancelled. No fix was applied.'
+  const brief = autoFixBrief(doc)
+  if (!brief) return typeof doc.text === 'string' ? doc.text : 'No dashboard issues to fix.'
   if (id !== await $.session.id()) return changed
-  const result = await run(review.flags)
-  return 'empty' in result ? EMPTY_TEXT : result.text
+  const spawn = ($ as EngineInterface & { agent?: { spawn?: (input: { prompt: string; cwd?: string; description?: string }) => Promise<SpawnResult> } }).agent?.spawn
+  if (!spawn) return 'This Claude Code build cannot start an auto-fix worker.'
+  const cwd = await $.session.cwd()
+  const started = await spawn({ prompt: brief.prompt, cwd, description: 'TrajViz auto-fix' })
+  if (started?.deny) return started.deny
+  if (started?.agentId) rememberAutoFixWorker(started.agentId)
+  return autoFixStarted(started?.agentId)
 }
 
 /** `<n> <word>s`. */

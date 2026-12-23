@@ -4,7 +4,7 @@ import { useTerminalDimensions } from '@opentui/solid'
 import type { ScrollBoxRenderable } from '@opentui/core'
 import { captureSession } from './collect.js'
 import { elapsedLabel } from './activity.js'
-import { fixReview, listenForFork } from './fork.js'
+import { listenForFork } from './fork.js'
 import { createInteractionReporter } from './interaction.js'
 import { Obs, type CommandResult, type UsageInteraction } from './rpc.js'
 import { analyzeSelection, parseArgs, passArgs, quoteOption } from './shared/args.js'
@@ -14,7 +14,7 @@ import { CANCELLED, statusIcon, statusLineLabel } from './shared/display.js'
 import { terminalCopyAction } from './tui-copy.js'
 import { ViewPages } from './tui-pages.js'
 import { PAGED_COMMANDS, ASK_ISSUE, canReopen, copyInTerminal, modelCopyAction, privateRetry, withTarget, TABS, commandDisplay, resultText, localTime, metricName, watchLabel, duration, errorMessage as errorText, failures, overviewMetrics, tabLabel, quantity, resultNavigation, type PageRequest, safeText, sections, statusEnabled, type Section } from './tui-model.js'
-import { agentFailureTone, comparisonTone, fixPreviewRows, healthRowTone, metricTone, resultFragments, type Tone } from './presentation.js'
+import { agentFailureTone, comparisonTone, healthRowTone, metricTone, resultFragments, type Tone } from './presentation.js'
 import { issueNavigation, TerminalIssues, TerminalSteps } from './tui-issues.js'
 import { TerminalCharts, TerminalText, terminalPalette, chartLabel } from './tui-charts.js'
 import { StatusFooter } from './tui-status.js'
@@ -56,7 +56,7 @@ function dialogRows(text: string, width: number, maximum: number): number {
 export function setup(context: Plugin.Context): () => void {
   let mountedPanel: Panel | undefined
   const [resultID, setResultID] = createSignal<string>()
-  const [confirmation, setConfirmation] = createSignal<{ action: 'update' | 'model' | 'fix'; accept(): void; cancel(reason?: 'reconnect'): void; move(amount: number): void; page(direction: number): void }>()
+  const [confirmation, setConfirmation] = createSignal<{ action: 'update' | 'model'; accept(): void; cancel(reason?: 'reconnect'): void; move(amount: number): void; page(direction: number): void }>()
   const [settings, updateSettings] = context.storage.store('settings', { initial: { watch: context.options.watch !== false, statusline: typeof context.options.statusline === 'boolean' ? context.options.statusline : null } })
   const [noticeStates, updateNoticeStates] = context.storage.store<{ values: Record<string, UpdateNoticeState> }>('update-notices', { initial: { values: {} } })
   const [state, update] = context.storage.memory<UIState>('ui-v1', {
@@ -261,7 +261,7 @@ export function setup(context: Plugin.Context): () => void {
 
   // A native dialog.confirm() can remain pending after a command or its plugin
   // has been cancelled. Own the dialog so only this prompt closes on abort.
-  function confirmAction(base: string, action: 'update' | 'model' | 'fix', question: { title: string; message: string }, signal: AbortSignal, restore: () => void): Promise<boolean> {
+  function confirmAction(base: string, action: 'update' | 'model', question: { title: string; message: string }, signal: AbortSignal, restore: () => void): Promise<boolean> {
     // The user may have dismissed the loading dialog and navigated away
     // while the original session's plan was being prepared.
     const current = () => (active() ?? 'home') === base
@@ -279,7 +279,6 @@ export function setup(context: Plugin.Context): () => void {
         // without echoing a command abort, reload or superseded confirmation.
         if (owned && !accepted && !disposed && !signal.aborted && current()) {
           const message = {
-            fix: 'Cancelled. No fix was applied.',
             model: 'Cancelled. No model call was made.',
             update: 'Update cancelled. No changes were made.',
           }[action]
@@ -305,7 +304,6 @@ export function setup(context: Plugin.Context): () => void {
         const Confirmation = () => {
           createEffect(() => { if (!current()) controls.cancel() })
           const terminal = useTerminalDimensions()
-          const fix = action === 'fix'
           const [width, setWidth] = createSignal(24)
           const rows = createMemo(() => dialogRows(question.message, width(), Math.max(3, Math.floor(terminal().height * 0.75) - 10)))
           // Submit and confirm must be separate key presses. Bind only after
@@ -329,13 +327,11 @@ export function setup(context: Plugin.Context): () => void {
             <Text tone="info">{safeText(question.title)}</Text>
             <scrollbox ref={scroll} height={rows()} scrollX={false}
               onSizeChange={() => setWidth(Math.max(8, (scroll?.width ?? 26) - 2))}>
-              <Show when={fix} fallback={<Text>{safeText(question.message)}</Text>}>
-                <For each={fixPreviewRows(question.message)}>{row => <Text tone={row.tone}>{row.text}</Text>}</For>
-              </Show>
+              <Text>{safeText(question.message)}</Text>
             </scrollbox>
             <box flexDirection="row" flexWrap="wrap" gap={2}>
               <Action label="x Cancel" run={controls.cancel} />
-              <Action label={fix ? 'y Apply fix' : action === 'update' ? 'u Update' : 'r Run'} run={accept} />
+              <Action label={action === 'update' ? 'u Update' : 'r Run'} run={accept} />
             </box>
             <Text muted>Enter/y accept · Esc/n/x cancel · ↑↓ scroll</Text>
           </box>
@@ -515,7 +511,7 @@ export function setup(context: Plugin.Context): () => void {
         }
       }
       const selectedModel = context.ui.model.current()
-      if (parsed.sub === 'auto_fix' && parsed.flags.apply) {
+      if (parsed.sub === 'auto_fix') {
         const client = context.client
         stopFork = listenForFork(client, base, runID, { location: location(base), signal: controller.signal },
           () => !disposed && context.client === client && jobs.has(runID))
@@ -538,26 +534,7 @@ export function setup(context: Plugin.Context): () => void {
         update(draft => { draft.jobs[runID]!.text = 'The retry is available only in the original dialog.' })
         return
       }
-      const review = fixReview(input, result)
-      if (review) {
-        const current = () => !disposed && client === context.client && active() === base && jobs.has(runID)
-        if (!current()) throw new Error('The active session changed. Preview the fix again.')
-        const accepted = await confirmAction(base, 'fix', review.question, controller.signal, () => {
-          if (current()) showResult(runID)
-        })
-        check()
-        if (accepted) {
-          if (!current()) throw new Error('The active session changed. Preview the fix again.')
-          update(draft => { draft.jobs[runID]!.text = 'Creating the isolated session fork…' })
-          await sync(base, controller.signal)
-          check()
-          if (!current()) throw new Error('The active session changed. Preview the fix again.')
-          stopFork = listenForFork(client, base, runID, options, current)
-          result = await peer.run(review.apply, options)
-        } else {
-          result = { text: 'Cancelled. No fix was applied.' }
-        }
-      } else if (result.confirmation) {
+      if (result.confirmation) {
         let confirmed = false
         try {
           check()
@@ -885,7 +862,7 @@ export function setup(context: Plugin.Context): () => void {
         { bind: 'j', title: 'Next issue or scroll down', run: () => { if (!nav.handle('j')) scroll?.scrollBy(1) } },
         { bind: 'k', title: 'Previous issue or scroll up', run: () => { if (!nav.handle('k')) scroll?.scrollBy(-1) } },
         ...Object.entries({ left: 'Previous cited step', right: 'Next cited step',
-          e: 'Inspect evidence or filter Timeline errors', i: 'Ask AI about issue', a: 'Preview fix', t: 'Full timeline' }).map(([bind, title]) => ({
+          e: 'Inspect evidence or filter Timeline errors', i: 'Ask AI about issue', a: 'Fix', t: 'Full timeline' }).map(([bind, title]) => ({
           bind, title, enabled: () => state.tab === 6 ? bind === 'e' || bind === 't'
             : state.tab === 3 ? (bind === 'e' && nav.citations().length > 0) || (['left', 'right'].includes(bind) && nav.citations().length > 1)
             : bind !== 't' && [0, 2].includes(state.tab) && !!nav.current() && (bind !== 'a' || !!nav.current()?.actions.preview),

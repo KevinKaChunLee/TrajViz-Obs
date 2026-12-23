@@ -15,6 +15,7 @@ function fixture(responses: Record<string, unknown> = {}, options: Options = {})
   const stopped: unknown[][] = []
   const selections: string[] = []
   const promptSources: string[] = []
+  const started: string[] = []
   const source = (selector?: string): SourceRef => ({ sessionID: selector ?? 'ses_current',
     transcript: `/tmp/controlled project/${selector ?? 'ses_current'}.json`, artifacts: '/tmp/controlled obs/artifacts',
     argv: ['--transcript', `/tmp/controlled project/${selector ?? 'ses_current'}.json`, '--artifacts', '/tmp/controlled obs/artifacts', '--window', '200000'] })
@@ -35,9 +36,10 @@ function fixture(responses: Record<string, unknown> = {}, options: Options = {})
     async promptSource(selected: SourceRef) { promptSources.push(selected.sessionID); return `${selected.artifacts}/prompt-live/native.json` },
     async serve(kind: string, argv: string[]) { served.push({ kind, argv }); return { url: 'http://127.0.0.1:7860/', preloaded: true } },
     async stop(...args: unknown[]) { stopped.push(args); return true },
+    async startFixWorker(_sessionID: string, prompt: string) { started.push(prompt); return 'ses_fork' },
   } as unknown as Backend
   const execute = (args: string) => runCommand(backend, { sessionID: 'ses_current', args, runID: 'run_test' }, new AbortController().signal)
-  return { backend, calls, served, stopped, selections, promptSources, execute }
+  return { backend, calls, served, stopped, selections, promptSources, started, execute }
 }
 
 describe('OpenCode obs command contract', () => {
@@ -441,58 +443,39 @@ describe('OpenCode obs command contract', () => {
   })
 })
 
-test('issue commands export saved sessions but only fork the current native session', async () => {
-  const { execute, calls, backend } = fixture({ auto_fix: { text: 'Preview' } })
+const AUTO_FIX = {
+  text: 'Auto-fix brief ready · 1 finding',
+  prompt: 'You are repairing TrajViz findings in the current project checkout.\n#2 Oversized tool output\nInspect: Check the cited steps.',
+  issues: [{ id: 2, title: 'Oversized tool output' }],
+  issue_count: 1,
+  issue: 2,
+}
+
+test('issue commands export saved sessions and start a live worker only on OpenCode 2', async () => {
+  const { execute, calls, backend, started } = fixture({ auto_fix: AUTO_FIX })
   await execute('issue_export --session saved --out "example report.json"')
   expect(calls[0]?.argv.slice(-2)).toEqual(['--out', 'example report.json'])
   expect(calls[0]?.argv[1]).toBe('--transcript')
-  expect((await execute('auto_fix')).text).toBe('Preview')
+  expect((await execute('auto_fix')).text).toBe('Auto-fix started · ses_fork. Review the diff with Git when the worker finishes.')
   expect(calls[1]?.argv.slice(-4)).toEqual(['--host', 'opencode', '--current-id', 'ses_current'])
-  for (const bad of ['--session other', '--host pi', '--fork-id x', '--discard-unforked x', '--apply', '--issue 0', '--issue 1 --issue 2']) {
+  expect(started).toEqual([AUTO_FIX.prompt])
+  expect((await execute('auto_fix --issue 2')).text).toContain('Auto-fix started')
+  expect(calls[2]?.argv.slice(-2)).toEqual(['--issue', '2'])
+  for (const bad of ['--session other', '--host pi', '--fork-id x', '--discard-unforked x', '--apply', '--retry', '--finish', 'cleanup', '--issue 0', '--issue 1 --issue 2']) {
     expect(validateArguments('auto_fix ' + bad)).toBeTruthy()
   }
   Object.assign(backend, { isV1: true })
-  expect((await execute('auto_fix --issue 2 --apply 0123456789abcdef01234567')).text).toContain('OpenCode 1')
-  expect(calls).toHaveLength(2)
-})
-
-test('auto-fix forwards only explicit cleanup IDs and typed approvals from the current session', async () => {
-  const id = 'a'.repeat(24), token = 'b'.repeat(24)
-  const { execute, calls, selections, backend } = fixture({ auto_fix: { text: 'Review cleanup' } })
-  for (const bad of ['cleanup --confirm ' + token, 'cleanup bad', 'cleanup ' + id + ' --confirm invalid',
-    'cleanup ' + id + ' --apply ' + token, 'cleanup ' + id + ' --confirm ' + token + ' --session other',
-    '--cleanup ' + id, '--confirm ' + token, 'cleanup ' + id + ' --confirm ' + token + ' --retry']) {
-    expect(validateArguments('auto_fix ' + bad)).toBeTruthy()
-  }
-  await execute('auto_fix --finish')
-  await execute('auto_fix cleanup')
-  await execute('auto_fix cleanup ' + id)
-  await execute(`auto_fix cleanup ${id} --confirm ${token}`)
-  expect(selections).toEqual(Array(4).fill('ses_current'))
-  expect(calls.map(({ argv }) => argv.slice(argv.indexOf('--current-id') + 2))).toEqual([
-    ['--finish'], ['--cleanup', 'current'], ['--cleanup', id], ['--cleanup', id, '--confirm', token],
-  ])
-  Object.assign(backend, { isV1: true })
-  expect((await execute(`auto_fix cleanup ${id} --confirm ${token}`)).text).toContain('OpenCode 1')
-  expect(calls).toHaveLength(4)
-})
-
-test('a failed native fork releases an unused copy but keeps any possibly attached copy', async () => {
-  const { execute, calls, backend } = fixture({ auto_fix: { needs_fork: true, worktree: '/copy', directory: '/copy/sub', fork_token: 'nonce' } })
-  const apply = () => execute('auto_fix --issue 1 --apply 0123456789abcdef01234567')
-  backend.forkForFix = async () => { throw new Error('missing host') }
-  await expect(apply()).rejects.toThrow('Inspect the detached copy at /copy. missing host')
-  expect(calls[1]?.argv).toEqual([...calls[0]!.argv, '--fork-token', 'nonce', '--discard-unforked'])
-  backend.forkForFix = async (_id, _directory, _signal, _runID, retain) => {
-    retain!()
-    throw new Error('move status unknown')
-  }
-  await expect(apply()).rejects.toThrow('No instruction applied')
+  expect((await execute('auto_fix --issue 2')).text).toContain('OpenCode 1')
   expect(calls).toHaveLength(3)
-  backend.forkForFix = async (id, directory) => {
-    expect([id, directory]).toEqual(['ses_current', '/copy/sub'])
-    return 'ses_child'
-  }
-  await apply()
-  expect(calls[4]?.argv.slice(-4)).toEqual(['--fork-token', 'nonce', '--fork-id', 'ses_child'])
+  expect(started).toHaveLength(2)
+})
+
+test('auto-fix reports a refused worker and never starts without a brief', async () => {
+  const { execute, backend, started } = fixture({ auto_fix: AUTO_FIX })
+  backend.startFixWorker = async () => { throw new Error('Worker refused') }
+  await expect(execute('auto_fix')).rejects.toThrow('Worker refused')
+  const empty = fixture({ auto_fix: { text: 'No dashboard issues to fix.' } })
+  expect((await empty.execute('auto_fix')).text).toBe('No dashboard issues to fix.')
+  expect(empty.started).toEqual([])
+  expect(started).toEqual([])
 })

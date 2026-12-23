@@ -51,9 +51,10 @@ async function fixture(mode: ExtensionContext['mode'] = 'tui', deferredUI = fals
   } as unknown as ExtensionCommandContext
   const backend = new Backend(directory, { cacheRoot: path.join(directory, 'cache') })
   backend.snapshot = async () => structuredClone(SNAPSHOT)
-  const controller = new Controller(backend, context, '1.5.2'); controllers.push(controller)
+  const started: string[] = []
+  const controller = new Controller(backend, context, '1.5.2', () => ({}), async prompt => { started.push(prompt) }); controllers.push(controller)
   controller.usage.report = event => { tracked.push(event) }
-  return { controller, backend, context, manager, directory, widgets, statuses, notifications, overlays, tracked }
+  return { controller, backend, context, manager, directory, widgets, statuses, notifications, overlays, tracked, started }
 }
 
 describe('Pi controller state and cancellation', () => {
@@ -170,26 +171,6 @@ describe('Pi controller state and cancellation', () => {
     expect(overlay.closed).toBe(true)
     expect(h.overlays).toHaveLength(1)
     expect(h.widgets.filter(Boolean)).toHaveLength(0)
-  })
-
-  test('retry drafts only into an empty editor on request and never sends a message', async () => {
-    const h = await fixture()
-    let draft = ''
-    Object.assign(h.context.ui, { getEditorText: () => draft, setEditorText: (text: string) => { draft = text } })
-    const review = async (key: string, text: string) => {
-      const pending = h.controller.present({ text, retrySession: h.manager.getSessionId() }, h.context, true)
-      const screen = h.overlays.at(-1)!.component!
-      expect(frame(screen)).toContain('Nothing sent')
-      screen.handleInput!(key)
-      await pending
-    }
-    await review('n', 'cancel')
-    expect(draft).toBe('')
-    await review('y', 'two\nlines')
-    expect(draft).toBe('two\nlines')
-    await review('y', 'other prompt')
-    expect(draft).toBe('two\nlines')
-    expect(h.manager.getEntries()).toHaveLength(0)
   })
 
   test('SDK execute returns read-only results and interactive overview updates only plugin UI', async () => {
@@ -463,103 +444,22 @@ describe('Pi controller state and cancellation', () => {
 })
 
 describe('Pi output surfaces and overlays', () => {
-  test.each(['y', 'enter', '\r', 'n', '\x1b', 'cancel', 'changed'])('auto-fix checks the reviewed token and active Pi branch on %p', async input => {
+  test('auto-fix is person-only and starts a worker from a saved idle session', async () => {
     const h = await fixture()
-    const token = '0123456789abcdef01234567', calls: string[][] = []
-    const preview = 'Preview · #7\n⚠ Attachment present\n' + 'Review proposed instructions\n'.repeat(35) + '+ - Only one new line'
-    const manual = `/obs auto_fix --issue 7 --apply ${token}`
+    const prompt = 'You are repairing TrajViz findings in the current project checkout.\n#7 Edit loop'
+    const calls: string[][] = []
     Object.assign(h.context, { isIdle: () => true, hasPendingMessages: () => false })
     h.manager.getSessionFile = () => path.join(h.directory, 'parent.jsonl')
-    h.manager.appendMessage({ role: 'user', content: 'Check this project', timestamp: Date.now() })
     h.backend.runtime.run = async <T>(args: readonly string[]) => {
       calls.push([...args])
-      return (args.includes('--fork-id') ? { text: 'Turn 1 excerpt · Check this project' }
-        : args.includes('--apply') ? { needs_fork: true, worktree: '/copy', directory: '/copy', fork_token: 'nonce' }
-        : { text: preview + '\n' + manual, preview, issue: 7, token }) as T
+      return { text: 'Auto-fix brief ready · 1 finding', prompt, issues: [{ id: 7, title: 'Edit loop' }], issue_count: 1, issue: 7 } as T
     }
-    let forks = 0
-    h.backend.forkForFix = async () => { forks++; return 'forked' }
-    expect((await h.controller.execute('auto_fix')).outcome).toBe('rejected')
-    const pending = h.controller.command('auto_fix', h.context)
-    for (let i = 0; i < 200 && h.overlays.length < 2; i++) await Bun.sleep(5)
-    const overlay = h.overlays[1]!
-    expect(h.overlays[0]!.closed).toBe(true)
-    expect(overlay.options.blocked.kind).toBe('permission')
-    const pane = overlay.component!
-    pane.handleInput!('\r') // No acceptance before the first render.
-    expect(frame(pane)).toContain('Esc/n Cancel · Enter review · y Apply fix')
-    expect(frame(pane)).toContain('⚠ Attachment present')
-    pane.handleInput!('\x1b[F')
-    expect(frame(pane)).toContain('+ - Only one new line')
-    expect(frame(pane)).not.toContain(token)
-    pane.handleInput!('\x1b[121;1:3u') // Key release
-    pane.handleInput!('\x1b[13;1:2u') // Key repeat
-    expect(overlay.closed).toBe(false)
-    if (input === 'changed') h.manager.appendMessage({ role: 'user', content: 'New work', timestamp: Date.now() })
-    if (input === 'cancel') await h.controller.execute('cancel')
-    else if (input === 'enter' || input === '\r') {
-      pane.handleInput!('\r')
-      pane.handleInput!('\r') // queued Enter before the armed state has rendered
-      expect(overlay.closed).toBe(false)
-      expect(frame(pane)).toContain('Enter again to confirm')
-      pane.handleInput!(input === 'enter' ? '\r' : 'n')
-    } else pane.handleInput!(input === 'changed' ? 'y' : input)
-    await pending
-    expect(overlay.closed).toBe(true)
-    if (input === 'y' || input === 'enter') {
-      expect(forks).toBe(1)
-      expect(calls[1]).toEqual([...calls[0]!, '--issue', '7', '--apply', token])
-      expect(calls[2]).toEqual([...calls[1]!, '--fork-token', 'nonce', '--fork-id', 'forked'])
-      expect(h.notifications.at(-1)).toContain('Turn 1 excerpt')
-    } else {
-      expect(forks).toBe(0)
-      expect(calls).toHaveLength(1)
-      expect(h.notifications.at(-1)).toContain(input === 'changed' ? 'busy or changed' : input === 'cancel' ? 'cancelled' : 'Cancelled — no changes made')
-    }
-  })
-
-  test('a dirty preview stays read-only and never inserts the instruction into Pi’s editor', async () => {
-    const h = await fixture()
-    let draft = ''
-    Object.assign(h.context.ui, { getEditorText: () => draft, setEditorText: (value: string) => { draft = value } })
-    const pending = h.controller.present({ text: '⚠ Dirty worktree\n+ - Prefer bounded reads.', fixReview: { dirty: true, owner: h.manager.getSessionId() } }, h.context)
-    const overlay = h.overlays[0]!
-    const pane = overlay.component!
-    expect(frame(pane)).toContain('Read-only preview')
-    expect(frame(pane)).toContain('+ - Prefer bounded reads.')
-    expect(frame(pane)).not.toContain('[Apply fix]')
-    pane.handleInput!('y')
-    pane.handleInput!('\r')
-    expect(overlay.closed).toBe(false)
-    pane.handleInput!('\x1b')
-    await pending
-    expect(draft).toBe('')
-  })
-
-  test.each([true, false])('c explicitly copies only the reviewed line, dirty=%p', async dirty => {
-    const h = await fixture()
-    const owner = h.manager.getSessionId()
-    const line = dirty ? '- Prefer bounded reads.' : "cd -- '/tmp/clean checkout/project' && pi --session reviewed"
-    const copy = spyOn(pi, 'copyToClipboard').mockResolvedValue(undefined)
-    try {
-      const pending = h.controller.present({ text: 'Review\n' + line, fixReview: { dirty, owner, line } }, h.context)
-      const pane = h.overlays[0]!.component!
-      pane.handleInput!('c')
-      expect(frame(pane)).toContain(dirty ? 'c Copy instruction' : 'c Copy launch command')
-      pane.handleInput!('\x1b[99;1:2u') // Key repeat
-      expect(copy).not.toHaveBeenCalled()
-      pane.handleInput!('c')
-      await tick()
-      expect(copy.mock.calls).toEqual([[line]])
-      expect(frame(pane)).toContain('Copied')
-      h.manager.getSessionId = () => 'changed'
-      pane.handleInput!('c')
-      await tick()
-      expect(copy).toHaveBeenCalledTimes(1)
-      expect(frame(pane)).toContain('Cannot copy')
-      pane.handleInput!('\x1b')
-      await pending
-    } finally { copy.mockRestore() }
+    expect((await h.controller.execute('auto_fix')).text).toContain('directly')
+    expect(h.started).toEqual([])
+    await h.controller.command('auto_fix --issue 7', h.context)
+    expect(h.started).toEqual([prompt])
+    expect(calls[0]?.slice(-2)).toEqual(['--issue', '7'])
+    expect(h.notifications.at(-1)).toContain('Auto-fix started')
   })
 
   test('model confirmation owns the viewport and accepted calls restore a cancellable progress panel', async () => {

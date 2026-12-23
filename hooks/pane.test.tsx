@@ -675,7 +675,7 @@ test('a narrow overview keeps readable metrics and trends with a route to detail
 
 test('the overview shows the auto-fix verdict inside a resumed worktree', async ($, on) => {
   const lines = ['✓ Auto-fix improved · Oversized tool output', 'Flagged steps 1 → 0 · Tools 3 → 2 · Errors 1 → 0',
-    'Largest output 3k → 1k · Tokens 64k → 41k · Time 38s → 22s', 'Review the change with /obs auto_fix --finish']
+    'Largest output 3k → 1k · Tokens 64k → 41k · Time 38s → 22s', 'Review leftover auto-fix copies with Git.']
   const summary = lines.join('\n')
   host(on, [{ ...SNAPSHOT, auto_fix_comparison: { summary, status: 'improved' } }])
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
@@ -935,24 +935,40 @@ test('the default dock fits one tab line and one action line and explains how to
   }
 })
 
-test('the overview names the first eligible preview and cannot apply it in one press', async ($, on) => {
+const AUTO_FIX = {
+  text: 'Auto-fix brief ready · 1 finding',
+  prompt: 'You are repairing TrajViz findings in the current project checkout.\n#3 Edit loop\nInspect: Check the cited steps.',
+  issues: [{ id: 3, title: 'Edit loop' }],
+  issue_count: 1,
+  issue: 3,
+}
+
+function mockSpawn($: { agent?: unknown }, spawned: unknown[]) {
+  Object.assign($, { agent: { spawn: async (input: unknown) => {
+    spawned.push(input)
+    return { agentId: 'worker-1', model: 'test' }
+  } } })
+}
+
+test('the overview names the first eligible finding and starts its worker in one press', async ($, on) => {
   const h = host(on, [{ ...ACTIONABLE, issues: [ACTIONABLE.issues[1]!, ACTIONABLE.issues[0]!] }])
-  h.responses.auto_fix = { text: 'Preview', preview: '+ - Prefer bounded reads.', issue: 3, token: '0123456789abcdef01234567' }
+  const spawned: unknown[] = []
+  h.responses.auto_fix = AUTO_FIX
+  mockSpawn($, spawned)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
   const request = pane('terminal', 56)
   const ui = await $.ui.mount({ ...request, props: { ...request.props, scroll: { offset: 0, bodyRows: 23 } } })
   expect(await ui.find({ key: 'pane-trends' })).toBeDefined()
-  expect((await ui.find({ key: 'preview' }))?.props).toMatchObject({ hotkey: 'a', label: 'Preview #3' })
+  expect((await ui.find({ key: 'preview' }))?.props).toMatchObject({ hotkey: 'a', label: 'Fix #3' })
   await ui.press({ key: 'preview' })
   await h.clock.settle()
   expect((await ui.find({ key: 'tab:3' }))?.props.variant).toBe('primary')
-  expect((await ui.find({ key: 'cancel' }))?.props.autoFocus).toBe(true)
-  expect((await ui.find({ key: 'accept' }))?.props.autoFocus).not.toBe(true)
-  expect(await ui.find({ type: 'Text', text: '+ - Prefer bounded reads.' })).toBeDefined()
-  await ui.press({ key: 'cancel' })
+  expect(await ui.find({ key: 'accept' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Auto-fix started/ })).toBeDefined()
   expect(h.bridgeCalls.map(call => call[0])).toEqual(['snapshot', 'auto_fix'])
   expect(h.bridgeCalls.at(-1)?.slice(-2)).toEqual(['--issue', '3'])
+  expect(spawned).toEqual([{ prompt: AUTO_FIX.prompt, cwd: CWD, description: 'TrajViz auto-fix' }])
   expect(await ui.find({ type: 'Text', text: /^! #3 / })).toBeDefined()
   await ui.unmount()
 })
@@ -966,7 +982,7 @@ test('select a finding and walk its citations beyond the recent timeline without
   const ui = await $.ui.mount(pane('terminal', 56))
   await ui.press({ key: 'issue:0' })
   expect(await ui.find({ type: 'Text', text: /^! #3 \[auto-fix\] Edit loop/ })).toBeDefined()
-  expect((await ui.find({ key: 'auto-fix' }))?.props).toMatchObject({ hotkey: 'a', label: 'Preview fix' })
+  expect((await ui.find({ key: 'auto-fix' }))?.props).toMatchObject({ hotkey: 'a', label: 'Fix' })
   expect(await ui.find({ type: 'Text', text: 'Try: Narrow the next read.' })).toBeDefined()
   expect((await ui.find({ key: 'issue-next' }))?.props.hotkey).toBe('j')
   await ui.press({ key: 'issue-next' })
@@ -1045,15 +1061,11 @@ test('a small saved prompt does not round down to an empty context', async ($, o
   await ui.unmount()
 })
 
-test('a dirty preview offers copying the instruction only, without an approval', async ($, on) => {
+test('a dirty tree still starts the live auto-fix worker', async ($, on) => {
   const h = host(on, [ACTIONABLE])
-  const instruction = '- Prefer bounded reads.'
-  const copies: string[] = []
-  h.responses.auto_fix = { text: 'Read-only preview\n+ ' + instruction, instruction, dirty: true }
-  on('ui.copy', (_, e) => {
-    copies.push(e.text)
-    return { value: { isCopied: true } }
-  })
+  const spawned: unknown[] = []
+  h.responses.auto_fix = AUTO_FIX
+  mockSpawn($, spawned)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
   const ui = await $.ui.mount(pane('terminal', 56))
@@ -1061,17 +1073,17 @@ test('a dirty preview offers copying the instruction only, without an approval',
   await ui.press({ key: 'auto-fix' })
   await h.clock.settle()
   expect(await ui.find({ key: 'accept' })).toBeUndefined()
-  expect((await ui.find({ type: 'Text', text: '+ ' + instruction }))?.props.color).toBe('success')
-  expect(copies).toHaveLength(0)
-  await ui.press({ key: 'copy-instruction' })
-  expect(copies).toEqual([instruction])
+  expect(await ui.find({ type: 'Text', text: /Auto-fix started/ })).toBeDefined()
   expect(h.bridgeCalls.map(c => c[0])).toEqual(['snapshot', 'auto_fix'])
+  expect(spawned).toHaveLength(1)
   await ui.unmount()
 })
 
-test('canceling issue actions never sends a model call or applies the preview', async ($, on) => {
+test('canceling Ask AI never starts auto-fix, and Fix starts the worker without a confirmation pane', async ($, on) => {
   const h = host(on, [ACTIONABLE])
-  h.responses.auto_fix = { text: 'Preview', preview: 'Working copy preview\n+ - Prefer bounded reads.', issue: 3, token: '0123456789abcdef01234567' }
+  const spawned: unknown[] = []
+  h.responses.auto_fix = AUTO_FIX
+  mockSpawn($, spawned)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
   const ui = await $.ui.mount(pane('terminal', 56))
@@ -1084,50 +1096,38 @@ test('canceling issue actions never sends a model call or applies the preview', 
   expect(h.bridgeCalls.map(c => c[0])).toEqual(['snapshot', 'auto_fix'])
   expect(h.bridgeCalls.at(-1)?.slice(-2)).toEqual(['--issue', '3'])
   expect(h.opens).toHaveLength(1)
-  expect((await ui.find({ key: 'cancel' }))?.props.autoFocus).toBe(true)
-  expect((await ui.find({ type: 'Text', text: '+ - Prefer bounded reads.' }))?.props.color).toBe('success')
-  await ui.press({ key: 'cancel' })
-  expect(await ui.find({ key: 'auto-fix' })).toBeDefined()
-  expect(h.notices.filter(text => text === 'Cancelled — no changes made')).toHaveLength(2)
-  expect(h.bridgeCalls).toHaveLength(2)
+  expect(await ui.find({ key: 'accept' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Auto-fix started/ })).toBeDefined()
+  expect(spawned).toHaveLength(1)
+  expect(h.notices.filter(text => text === 'Cancelled — no changes made')).toHaveLength(1)
   await ui.unmount()
 })
 
-for (const action of ['ask-ai', 'auto-fix'] as const) test(`${action} in the pane requires a fresh, matching human confirmation`, { options: { llm: 'env' } }, async ($, on) => {
+test('ask-ai in the pane requires a fresh, matching human confirmation', { options: { llm: 'env' } }, async ($, on) => {
   const title = 'Read --session stolen --new'
   const h = host(on, [{ ...ACTIONABLE, issues: [{ ...ACTIONABLE.issues[0]!, title }] }])
-  const token = '0123456789abcdef01234567'
   h.responses['llm-prompt'] = { feature: 'analyze', plan: { calls: 1, approx_input_tokens: 20 } }
   h.responses.ask = { reply: 'Use bounded reads.', history_path: null }
-  h.responses.auto_fix = { text: 'Preview', preview: 'Working copy preview', issue: 3, token }
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await obs($)
   const ui = await $.ui.mount(pane('terminal', 56))
   await ui.press({ key: 'tab:3' })
-  await ui.press({ key: action })
+  await ui.press({ key: 'ask-ai' })
   await h.clock.settle()
   expect(h.opens).toHaveLength(1)
-  expect(await ui.find({ type: 'Text', text: /0123456789abcdef01234567/ })).toBeUndefined()
-  expect(h.bridgeCalls.map(c => c[0])).toEqual(action === 'auto-fix' ? ['snapshot', 'auto_fix'] : ['snapshot'])
+  expect(h.bridgeCalls.map(c => c[0])).toEqual(['snapshot'])
   expect(await ui.find({ key: 'copy-result' })).toBeUndefined()
   expect((await ui.find({ key: 'accept' }))?.props.autoFocus).not.toBe(true)
-  expect((await ui.find({ key: 'accept' }))?.props.label).toBe(action === 'auto-fix' ? 'Apply fix' : 'Ask AI')
-  h.responses.auto_fix = { text: 'Worktree prepared.' }
+  expect((await ui.find({ key: 'accept' }))?.props.label).toBe('Ask AI')
   await ui.press({ key: 'accept' })
   await h.clock.settle()
   const last = h.bridgeCalls.at(-1)!
-  if (action === 'ask-ai') {
-    expect(last[0]).toBe('ask')
-    expect(last).toContain('--once')
-    expect(last).not.toContain('--new')
-    expect(last).toContain(DERIVED)
-    expect(last[last.indexOf('--question') + 1]).toContain(title)
-    expect(await ui.find({ type: 'Text', text: /Use bounded reads/ })).toBeDefined()
-  } else {
-    expect(last.slice(-4)).toEqual(['--issue', '3', '--apply', token])
-    expect(h.actions).toEqual(['⏳ Applying the reviewed fix in a copy…', 'cleared'])
-    expect(await ui.find({ type: 'Text', text: /Worktree prepared/ })).toBeDefined()
-  }
+  expect(last[0]).toBe('ask')
+  expect(last).toContain('--once')
+  expect(last).not.toContain('--new')
+  expect(last).toContain(DERIVED)
+  expect(last[last.indexOf('--question') + 1]).toContain(title)
+  expect(await ui.find({ type: 'Text', text: /Use bounded reads/ })).toBeDefined()
   await ui.unmount()
 })
 

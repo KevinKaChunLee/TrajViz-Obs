@@ -5,7 +5,7 @@ const OUTPUT = ['o', 'out']
 const FLAGS: Record<string, readonly string[]> = {
   overview: [], pane: [], step: [], last: [], view: VIEW, brief: [],
   issues: VIEW, health: VIEW, patterns: VIEW, agents: VIEW, context: VIEW, timeline: VIEW,
-  json: [...OUTPUT, 'view', 'with-trajectory', 'views-only'], auto_fix: ['issue', 'apply', 'retry', 'finish', 'cleanup', 'confirm'], issue_export: OUTPUT, bundle: OUTPUT, schemas: OUTPUT,
+  json: [...OUTPUT, 'view', 'with-trajectory', 'views-only'], auto_fix: ['issue'], issue_export: OUTPUT, bundle: OUTPUT, schemas: OUTPUT,
   dashboard: ['port', 'html', 'dark', 'inline-plotly'], converge: ['data-root', 'port'],
   compare: ['anchor-patch', 'fuzzy-commands', 'reverse'], scorecard: ['fuzzy-commands', 'labels', 'no-self', 'reverse'], labels: [],
   fixes: ['limit'], label: [...OUTPUT, 'assistant-only', 'model', 'max-steps', 'taxonomy', 'max-content-chars', 'delay', 'user-phase', 'user-action', 'max-tokens', 'temperature'],

@@ -19,7 +19,7 @@ class Guidance:
     inspect: Pair
     fix: Pair
     verify: Pair
-    # Only reusable project instructions can be proposed in a separate worktree.
+    # True when this category has a reusable project-instruction suggestion.
     auto_fix: bool = False
 
 
@@ -299,7 +299,7 @@ def applied_category(run: Trajectory) -> str | None:
 
 
 def issue_actions(run: Trajectory, rows: list[dict], *, live: bool) -> list[dict]:
-    """Resolve against the dashboard's ranking. A pane row number is never an approval ID."""
+    """Resolve against the dashboard's ranking. A pane row number is never a finding ID."""
     if not rows:
         return []
     # Auto-fix excludes truncated dashboards. Avoid reanalyzing a 2,000-step slice on every refresh.
@@ -314,7 +314,7 @@ def issue_actions(run: Trajectory, rows: list[dict], *, live: bool) -> list[dict
         guide = guidance_for(issue)
         number = numbers.get((issue.source_id, issue.kind, issue.title, tuple(issue.steps)))
         actions.append({"issue_id": number, "category": category, "suggestion": guide.fix[0],
-                        "auto_fix_id": number if live and guide.auto_fix and category != applied else None})
+                                        "auto_fix_id": number if live and number and category != applied else None})
     return actions
 
 

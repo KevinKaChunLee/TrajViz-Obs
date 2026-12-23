@@ -155,26 +155,6 @@ class Lines {
   }
 }
 
-/** Style the read-only proposal and approval alike. Strip terminal controls before adding color. */
-export function fixPreviewLines(message: string, width: number, theme: Theme): string[] {
-  if (width < 1) return []
-  const out = new Lines(width, theme)
-  for (const line of safeText(message).split('\n')) {
-    if (!line.startsWith('+ - ')) {
-      out.add(line, line.startsWith('⚠') ? 'warning' : 'text')
-    } else if (width < 10 || process.env.TERM === 'dumb') out.add(line, 'success')
-    else {
-      out.add('╭' + '─'.repeat(width - 2) + '╮', 'success')
-      for (const row of wrapTextWithAnsi(line, width - 4)) {
-        const text = truncateToWidth(row, width - 4, '…')
-        out.add('│ ' + text + ' '.repeat(width - 4 - visibleWidth(text)) + ' │', 'success')
-      }
-      out.add('╰' + '─'.repeat(width - 2) + '╯', 'success')
-    }
-  }
-  return out.lines
-}
-
 function metrics(snap: Snapshot, out: Lines, compactMode = false): void {
   const { current_pct, peak_pct } = snap.context
   const pairs = [
@@ -241,7 +221,7 @@ function overview(snap: Snapshot, out: Lines, compactMode: boolean, live = true)
     if (top) {
       out.add('! ' + issueLabel(top, 0, live), 'warning')
       if (top.suggestion || top.why) out.add('Next: ' + (top.suggestion || top.why))
-      out.clip('3 Issues' + (top.steps.length ? ' · e Evidence' : '') + ' · i AI fixes' + (live && autoFixId(top) ? ' · a Preview fix' : ''), 'accent')
+      out.clip('3 Issues' + (top.steps.length ? ' · e Evidence' : '') + ' · i AI fixes' + (live && autoFixId(top) ? ' · a Fix' : ''), 'accent')
     } else out.add(unavailable(snap, 'issues') ? 'Issues unavailable. Evidence was not recorded.' : 'No observed issues.', 'muted')
     out.lines.push('')
   }
@@ -322,7 +302,7 @@ function issues(snap: Snapshot, out: Lines, selected: number, citation: number, 
   const issue = snap.issues[selected]
   if (issue) {
     const step = issue.steps[citation]
-    const fix = live && autoFixId(issue) ? ' · a Preview fix' : ''
+    const fix = live && autoFixId(issue) ? ' · a Fix' : ''
     out.add('j/k Browse ' + (selected + 1) + '/' + snap.issues.length + fix +
       (step === undefined ? '' : ' · [/] Step ' + step + ' · e Inspect') + ' · i AI fixes', 'accent')
 

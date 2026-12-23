@@ -2,7 +2,6 @@ import { Plugin } from '@opencode/plugin'
 import { z } from 'zod'
 import { Backend } from './backend.js'
 import { Obs, type RunInput } from './rpc.js'
-import { parseArgs } from './shared/args.js'
 import { runCommand } from './commands.js'
 import { cancelModel } from './llm.js'
 import { errorMessage, type Page } from './tui-model.js'
@@ -156,8 +155,6 @@ export default Plugin.define({
       run: (input, call) => track(run(input, 'terminal', call.signal)),
       start: async (input, call) => {
         call.signal.throwIfAborted()
-        const {sub, flags} = parseArgs(input.args)
-        if (sub === 'auto_fix' && flags.retry) throw new Error('Use the interactive command to view the original prompt.')
         return asyncJobs.start(input, fixed => track(run(fixed, 'desktop')))
       },
       poll: async input => asyncJobs.poll(input),

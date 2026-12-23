@@ -119,44 +119,24 @@ export function scorecardError({ flags, positional }: Parsed): string | undefine
   if (positional.length < 2) return 'With --no-self, name at least two saved sessions.'
 }
 
-/** Require a preview-specific approval. Internal fork and path arguments never come from slash commands. */
+/** Auto-fix starts a live worker. Old apply, retry, finish and cleanup flags are gone. */
 export function autoFixError(args: string, flags: Parsed['flags']): string | undefined {
-  if (flags.cleanup !== undefined || flags.confirm !== undefined) {
-    const [, action, id, confirm, approval, ...rest] = tokenize(args)
-    if (action !== 'cleanup' || rest.length || (id !== undefined && !/^[a-f0-9]{24}$/.test(id))
-      || (confirm !== undefined && (confirm !== '--confirm' || !approval || !/^[a-f0-9]{24}$/.test(approval)))) {
-      return 'Run /obs auto_fix cleanup in the fork, then follow the review steps from the original checkout.'
-    }
-    return
-  }
-  if (flags.retry || flags.finish) {
-    if (Object.keys(flags).length !== 1 || flagValues(args, flags.retry ? 'retry' : 'finish').length !== 1)
-      return 'Use /obs auto_fix --retry or /obs auto_fix --finish on its own.'
-    return
-  }
-  const { issue, apply } = flags
-  if (flagValues(args, 'issue').length > 1 || flagValues(args, 'apply').length > 1
-    || (issue !== undefined && (typeof issue !== 'string' || !/^[1-9][0-9]{0,6}$/.test(issue)))
-    || (apply !== undefined && (typeof apply !== 'string' || !/^[a-f0-9]{24}$/.test(apply) || !issue))) {
-    return 'Run /obs auto_fix [--issue N] first, then use the exact approval command from the preview.'
+  const parsed = parseArgs(args)
+  const extra = Object.keys(flags).some(name => name !== 'issue')
+  if (extra || parsed.positional.length > 0 || parsed.passthrough.length > 0
+    || flagValues(args, 'issue').length > 1
+    || (flags.issue !== undefined && (typeof flags.issue !== 'string' || !/^[1-9][0-9]{0,6}$/.test(flags.issue)))) {
+    return 'Usage: /obs auto_fix [--issue N]'
   }
 }
 
 export function autoFixArgs(flags: Parsed['flags']): string[] {
-  const args: string[] = []
-  if (typeof flags.cleanup === 'string') {
-    return ['--cleanup', flags.cleanup, ...(typeof flags.confirm === 'string' ? ['--confirm', flags.confirm] : [])]
-  }
-  if (flags.retry) return ['--retry']
-  if (flags.finish) return ['--finish']
-  if (typeof flags.issue === 'string') args.push('--issue', flags.issue)
-  if (typeof flags.apply === 'string') args.push('--apply', flags.apply)
-  return args
+  return typeof flags.issue === 'string' ? ['--issue', flags.issue] : []
 }
 
 const DEFAULT_SUB = 'overview'
 /** Flags that never consume the next positional, regardless of their order. */
-export const BOOLEAN_FLAGS: readonly string[] = ['with-trajectory', 'views-only', 'dark', 'inline-plotly', 'json', 'fuzzy-commands', 'reverse', 'no-self', 'assistant-only', 'use-launch-token', 'check', 'retry', 'finish']
+export const BOOLEAN_FLAGS: readonly string[] = ['with-trajectory', 'views-only', 'dark', 'inline-plotly', 'json', 'fuzzy-commands', 'reverse', 'no-self', 'assistant-only', 'use-launch-token', 'check']
 
 export const DASHBOARD_PORT_USAGE = 'Usage: /obs dashboard port [auto|default|1–65535]'
 export const TELEMETRY_DESTINATION_USAGE = 'Usage: /obs telemetry_destination [URL [--use-launch-token] | default]'
@@ -264,10 +244,6 @@ export function parseArgs(input: string): Parsed {
   for (const a of args) {
     if ('flag' in a) parsed.flags[a.flag] = a.value
     else parsed.positional.push(a.positional)
-  }
-  if (sub === 'auto_fix' && parsed.positional[0] === 'cleanup') {
-    parsed.positional.shift()
-    parsed.flags.cleanup = parsed.positional.shift() ?? 'current'
   }
   return parsed
 }

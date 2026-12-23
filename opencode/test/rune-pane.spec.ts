@@ -79,15 +79,15 @@ test('the Rune overview fits docked and expanded widths, and gives the verdict a
   expect(pane(0, snap).text).toContain('$0.00')
 })
 
-test('issue buttons use cited steps, the matched approval ID and a read-only analysis command', () => {
+test('issue buttons use cited steps, the matched finding ID and a read-only analysis command', () => {
   const snap = structuredClone(SNAPSHOT)
   snap.issues = [{ ...snap.issues[0]!, title: '--new title', issue_id: 37, auto_fix_id: 37, steps: [0, 5] }]
   const active = pane(2, snap)
-  for (const title of ['Step 0', 'Step 5', 'Preview fix', 'Ask AI', 'Export JSON']) active.press(title)
+  for (const title of ['Step 0', 'Step 5', 'Fix', 'Ask AI', 'Export JSON']) active.press(title)
   expect(active.commands).toEqual(['step 0', 'step 5', 'auto_fix --issue 37',
     expect.stringMatching(/^analyze --once -- Explain issue #37 at step 0 .*"--new title"$/), 'issue_export'])
   for (const view of [pane(0, snap, { live: false }), pane(2, snap, { live: false })]) {
-    expect(view.text).not.toMatch(/\[auto-fix\]|Preview fix/)
+    expect(view.text).not.toMatch(/\[auto-fix\]|Fix/)
     expect(view.text).toContain('#37')
   }
 })

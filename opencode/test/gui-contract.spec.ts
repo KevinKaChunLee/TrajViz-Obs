@@ -130,68 +130,36 @@ describe('Desktop command coordination', () => {
     } finally { ui.dispose() }
   })
 
-  test('a reviewed fix rechecks the session and dispatches exactly one distinct apply phase', async () => {
-    const h = connection(), { ui, hooks } = controller(), token = 'a'.repeat(24)
-    const launch_command = "cd '/tmp/work tree' && opencode --session ses_fork"
-    h.rpc.run.mockResolvedValueOnce({ sessionID: h.origin.id, text: 'Manual fallback ' + token,
-      data: { issue: 3, token, preview: 'Append one line to AGENTS.md' } })
-      .mockResolvedValueOnce({ text: 'Repeat turn 1 in the fork.\nNext: ' + launch_command, data: { applied: true, launch_command } })
+  test('auto-fix starts a live worker and listens for the matching fork', async () => {
+    const h = connection(), { ui, hooks } = controller()
+    h.rpc.run.mockResolvedValueOnce({ sessionID: h.origin.id, text: 'Auto-fix started · ses_fork. Review the diff with Git when the worker finishes.' })
     try {
       const job = ui.start(h.origin, 'auto_fix --issue 3')
       await job.done
-      expect(hooks.confirm).toHaveBeenCalledTimes(1)
-      expect(hooks.confirm.mock.calls[0]?.[0]).toEqual({ id: job.id, title: 'Apply fix?', message: 'Append one line to AGENTS.md' })
-      expect(h.rpc.sync).toHaveBeenCalledTimes(2)
+      expect(hooks.confirm).not.toHaveBeenCalled()
       expect(h.rpc.run.mock.calls.map(([input]) => [input.runID, input.args, input.confirmationID])).toEqual([
-        [job.id, 'auto_fix --issue 3', undefined], [job.id, 'auto_fix --issue 3 --apply ' + token, 'apply'],
+        [job.id, 'auto_fix --issue 3', undefined],
       ])
       expect(h.rpc.events.on.mock.calls.map(([name]) => name)).toEqual(['fork'])
-      expect(ui.jobs.get(job.id)?.text).toContain('Repeat turn 1')
-      expect(ui.jobs.get(job.id)?.args).not.toContain(token)
-      expect(fixCopyAction(ui.jobs.get(job.id))).toEqual({ label: 'Launch command', value: launch_command })
+      expect(ui.jobs.get(job.id)?.text).toContain('Auto-fix started')
+      expect(fixCopyAction(ui.jobs.get(job.id))).toBeUndefined()
     } finally { ui.dispose() }
   })
 
-  test('a dirty preview offers the exact visible instruction without any approval or fork', async () => {
+  test('auto-fix never offers a copyable instruction or launch command', async () => {
     const h = connection(), { ui, hooks } = controller()
-    const instruction = '- Read only the lines needed.'
-    h.rpc.run.mockResolvedValueOnce({ sessionID: h.origin.id, text: 'Read-only preview\n' + instruction, data: { dirty: true, instruction } })
+    h.rpc.run.mockResolvedValueOnce({ sessionID: h.origin.id, text: 'Auto-fix started. Review the diff with Git when the worker finishes.' })
     try {
       const job = ui.start(h.origin, 'auto_fix')
       await job.done
       const result = ui.jobs.get(job.id)!
       expect(hooks.confirm).not.toHaveBeenCalled()
-      expect(h.rpc.events.on).not.toHaveBeenCalled()
-      expect(fixCopyAction(result)).toEqual({ label: 'Instruction', value: instruction })
+      expect(fixCopyAction(result)).toBeUndefined()
       expect(fixCopyAction({ ...result, text: '(truncated)' })).toBeUndefined()
-      expect(fixCopyAction({ ...result, args: 'auto_fix --finish' })).toBeUndefined()
       expect(fixCopyAction({ ...result, args: 'issue_export' })).toBeUndefined()
-      for (const launch_command of ['first\nsecond', 'hidden\u202ecommand', 'control\u001b[2K']) {
-        expect(fixCopyAction({ ...result, text: launch_command, data: { applied: true, launch_command } })).toBeUndefined()
-      }
     } finally { ui.dispose() }
   })
 
-  test('decline, session switch and reconnect revoke an open fix without arming a fork', async () => {
-    for (const action of ['decline', 'switch', 'reconnect']) {
-      const h = connection(), { ui, hooks } = controller(), entered = Promise.withResolvers<void>(), answer = Promise.withResolvers<boolean>()
-      h.rpc.run.mockResolvedValueOnce({ sessionID: h.origin.id, text: 'Preview',
-        data: { issue: 2, preview: 'One change', token: 'b'.repeat(24) } })
-      hooks.confirm.mockImplementation(async () => { entered.resolve(); return answer.promise })
-      try {
-        const job = ui.start(h.origin, 'auto_fix')
-        await entered.promise
-        if (action === 'decline') answer.resolve(false)
-        else if (action === 'switch') { h.origin.current = () => false; ui.cancelStaleUpdates() }
-        else ui.cancelStaleUpdates(h.client as unknown as OpenCodeClient)
-        await job.done
-        answer.resolve(true); await tick()
-        expect(ui.jobs.get(job.id)?.text).toMatch(/cancelled/i)
-        expect(h.rpc.run).toHaveBeenCalledTimes(1)
-        expect(h.rpc.events.on).not.toHaveBeenCalled()
-      } finally { ui.dispose() }
-    }
-  })
 
   test('connection changes abort an open native update confirmation without calling either server updater', async () => {
     for (const disconnect of [false, true]) {
@@ -1253,21 +1221,17 @@ test('a pending capture result cannot silently reclaim the current Desktop pane'
   } finally { ui.dispose() }
 })
 
-test('Desktop retry text bypasses poll and history storage', async () => {
+test('Desktop auto-fix status uses the normal poll path and stays reopenable', async () => {
   const h = connection(), { ui } = controller()
   try {
     const prior = ui.start(h.origin, 'help')
     await prior.done
-    h.rpc.run.mockResolvedValueOnce({ text: 'private prompt', data: { secret: 'private prompt' } })
-    const show = mock((_text: string) => {})
-    const request = ui.start(h.origin, 'auto_fix --retry', undefined, undefined, show)
-    ui.observeResult(request.id)()
+    h.rpc.run.mockResolvedValueOnce({ text: 'Auto-fix started. Review the diff with Git when the worker finishes.' })
+    const request = ui.start(h.origin, 'auto_fix')
     await request.done
-    expect(h.rpc.start).toHaveBeenCalledTimes(1)
-    expect(show).toHaveBeenCalledWith('private prompt')
-    expect(ui.view(h.origin).latest).toBe(prior.id)
-    expect(ui.jobs.get(request.id)?.unread).toBeUndefined()
-    expect(JSON.stringify(ui.jobs.get(request.id))).not.toContain('private prompt')
+    expect(h.rpc.start).toHaveBeenCalled()
+    expect(ui.jobs.get(request.id)?.text).toContain('Auto-fix started')
+    expect(ui.view(h.origin).latest).toBe(request.id)
   } finally { ui.dispose() }
 })
 

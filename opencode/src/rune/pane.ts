@@ -49,7 +49,7 @@ function issues(snap: Snapshot, opts: Options, summary: boolean): UiNode[] {
     }
     const actions = (summary ? steps.slice(0, 1) : steps).map(step => button(opts, 'Step ' + step, 'step ' + step))
     actions.push(button(opts, 'Ask AI', commands.analyze))
-    if (commands.preview) actions.push(button(opts, 'Preview fix', commands.preview))
+    if (commands.preview) actions.push(button(opts, 'Fix', commands.preview))
     if (summary && opts.openIssues) actions.push(ui.button({ size: 'small', text: 'Issues', variant: 'ghost', onPress: opts.openIssues }))
     body.push(row(actions))
     nodes.push(ui.col({ w: 'full', gap: 6, pad: 10, radius: 8, fill: tone === 'danger' ? 'status-danger-bg' : 'status-warning-bg' }, body))

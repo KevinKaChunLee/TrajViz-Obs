@@ -70,13 +70,10 @@ def _comparison_card(report):
         "仅对比主智能体的这两轮操作。下方的问题列表包含继承的历史记录，请另行核对任务结果。",
     ) if cells else ""
     actions = []
-    if report["reason"] in {"waiting", "different_prompt", "incomplete"}:
-        actions.append(paired_text("Review and resend the exact prompt with /obs auto_fix --retry.",
-                                   "运行 /obs auto_fix --retry 查看原提示词，核对后原样发送。"))
     if report["reason"] != "wrong_directory":
         actions.append(paired_text(
-            "In the fork, run /obs auto_fix --finish to review the fix or /obs auto_fix cleanup to check removal.",
-            "在分支会话中运行 /obs auto_fix --finish 查看修复建议，或运行 /obs auto_fix cleanup 检查如何移除副本。",
+            "Review leftover auto-fix copies with Git. New repairs run on the live checkout.",
+            "请用 Git 检查遗留的自动修复副本。新的修复会直接改当前工作区。",
         ))
     return (
         f"<section class='obs-fix-comparison' style='border:1px solid var(--ov-border,#cbd5e1);"

@@ -74,12 +74,11 @@ test('pathological generated tables render as complete text without thousands of
 
 test('diagnostics and raw evidence preserve aligned text, literal Markdown, and fix review tones', () => {
   const text = 'Files    size\n**literal**\n| A | B |\n|---|---|\n| 1 | 2 |'
-  for (const args of ['help', 'step 23', 'collect opencode --inline', 'auto_fix --retry']) {
+  for (const args of ['help', 'step 23', 'collect opencode --inline', 'auto_fix']) {
     const html = render(args, text)
     expect(html).toContain(text)
     expect(html).not.toContain('<table>')
     expect(html).not.toContain('<strong>')
   }
-  const preview = '⚠ Check attachments.\n+ - Read <file> first.'
-  expect(render('auto_fix', preview, { text: preview, dirty: true, instruction: 'Read <file> first.' })).toContain('obs-tone-success')
+  expect(render('auto_fix', 'Auto-fix started. Review the diff with Git when the worker finishes.')).toContain('Auto-fix started')
 })

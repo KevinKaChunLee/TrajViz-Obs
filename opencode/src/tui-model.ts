@@ -42,7 +42,7 @@ export const ASK_ISSUE = {
 }
 
 /** Keep untrusted transcript titles behind the option delimiter, including flag-like text.
- * Preview IDs are assigned by the export, not the order of the displayed issue cards. */
+ * Issue IDs are assigned by the export, not the order of the displayed issue cards. */
 export function issueActions(issue: Issue, index: number, step: number | undefined, allowFix: boolean) {
   const selected = step !== undefined && issueSteps(issue).includes(step) ? step : undefined
   const id = issueNumber(issue, index), fix = autoFixId(issue)
@@ -54,16 +54,13 @@ export function issueActions(issue: Issue, index: number, step: number | undefin
   }
 }
 
-export function privateRetry(args: string) {
-  const { sub, flags } = parseArgs(args)
-  return sub === 'auto_fix' && !!flags.retry
+export function privateRetry(_args: string) {
+  return false
 }
 
-/** Reopen final results, never a retry prompt or a fix approval command. */
-export function canReopen(args: string, data?: unknown) {
-  const { sub, flags } = parseArgs(args)
-  return sub !== 'auto_fix' || flags.finish === true ||
-    (!flags.retry && !flags.cleanup && !!data && typeof data === 'object' && 'applied' in data && data.applied === true)
+/** Reopen final auto-fix status with other command results. */
+export function canReopen(_args: string, _data?: unknown) {
+  return true
 }
 
 /** Keep copied answers (including Markdown tables) separate from the
@@ -95,16 +92,9 @@ export function copyInTerminal(renderer: { copyToClipboardOSC52(text: string): b
   return 'Clipboard unavailable. Select the text in the terminal to copy it.'
 }
 
-/** Copy only an explicit, visible single line supplied by the bridge. Never construct or run a shell command here. */
-export function fixCopyAction(job: { args: string; data?: unknown; text: string; pending: boolean } | undefined) {
-  if (!job || job.pending || !job.data || typeof job.data !== 'object') return
-  const { sub, flags } = parseArgs(job.args)
-  if (sub !== 'auto_fix' || flags.retry || flags.finish || flags.cleanup || flags.confirm) return
-  const { applied, dirty, instruction, launch_command } = job.data as Record<string, unknown>
-  const value = applied === true && !dirty ? launch_command : dirty === true && !applied ? instruction : undefined
-  if (typeof value !== 'string' || !value.trim() || safeText(value) !== value ||
-      /[\n\u2028-\u202e\u2066-\u2069]/.test(value) || !job.text.split('\n').some(line => line === value || applied === true && line === 'Next: ' + value)) return
-  return { label: applied ? 'Launch command' : 'Instruction', value }
+/** Auto-fix no longer offers a copyable instruction or launch command. */
+export function fixCopyAction(_job: { args: string; data?: unknown; text: string; pending: boolean } | undefined): { label: string; value: string } | undefined {
+  return undefined
 }
 
 export function withTarget(args: string, selector: string): string {

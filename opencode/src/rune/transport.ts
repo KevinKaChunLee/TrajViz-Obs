@@ -1,7 +1,6 @@
 import type { CommandResult, JobPoll, RunInput } from '../rpc.js'
 import type { LocalUpdatePoll, LocalUpdateResult } from '../shared/local-update.js'
 import { record } from '../collect.js'
-import { fixReview } from '../fix-review.js'
 import { parseArgs } from '../shared/args.js'
 import { clean, display, localQuestion, localSummary } from '../update-review.js'
 import { privateRetry } from '../tui-model.js'
@@ -78,8 +77,8 @@ export async function execute(server: ServerService, job: Job, input: RunInput):
   const call = <T>(method: string, payload: object) => rpc<T>(server, origin, method, payload, signal)
   const cancel = () => { void rpc(server, origin, 'cancel', { runID }).catch(() => {}) }
   const dispatch = async (request: RunInput): Promise<CommandResult> => {
-    const { sub, flags } = parseArgs(request.args)
-    job.forking = sub === 'auto_fix' && !!flags.apply
+    const { sub } = parseArgs(request.args)
+    job.forking = sub === 'auto_fix'
     await call('start', request)
     for (let attempt = 0; ; attempt++) {
       const poll = await call<JobPoll>('poll', { sessionID: origin.id, runID,
@@ -95,11 +94,6 @@ export async function execute(server: ServerService, job: Job, input: RunInput):
     // Retry text is private. It must never enter the server's poll cache.
     if (privateRetry(input.args)) return await call<CommandResult>('run', input)
     const first = await dispatch(input)
-    const fix = fixReview(input, first)
-    if (fix) {
-      if (await approve(job, fix.question.title, fix.question.message, 'Apply fix')) return await dispatch(fix.apply)
-      return { text: 'Cancelled. No fix was applied.' }
-    }
     if (!first.confirmation) return first
     const { title, message, id } = first.confirmation
     if (await approve(job, title, message, 'Run')) return await dispatch({ ...input, confirmationID: id })

@@ -61,9 +61,8 @@ To remove the Git installation, run `pi remove git:github.com/rshu/TrajViz-Obs`;
 | Inspect diagnostics | `/obs issues`, `/obs agents`, `/obs context`, `/obs view` |
 | Inspect recorded workflow evidence | `/obs attribution` |
 | Open the browser dashboard | `/obs dashboard`; stop with `/obs dashboard stop` |
-| Save findings and see numbered issues | `/obs issue_export [-o review.json]` marks eligible issues with `[auto-fix]`. |
-| Preview an isolated fix | [`/obs auto_fix [--issue N]`](../README.md#review-and-fix-issues) works even with uncommitted changes. |
-| Check the fix | Repeat the same prompt in the fork. The overview, dashboard and issue export compare the two turns automatically. |
+| Save findings and see numbered issues | `/obs issue_export [-o review.json]` marks live findings with `[auto-fix]`. |
+| Repair findings | [`/obs auto_fix [--issue N]`](../README.md#review-and-fix-issues) starts a worker on the current checkout, including dirty trees. |
 | Export data | `/obs json`, `/obs bundle`, `/obs collect pi session.jsonl` |
 | Save offline HTML | `/obs dashboard --html session.html` |
 | Compare sessions | `/obs compare <id-or-path>`, `/obs scorecard <id> [more IDs]`, `/obs converge` |
@@ -76,7 +75,7 @@ To remove the Git installation, run `pi remove git:github.com/rshu/TrajViz-Obs`;
 | Check or install plugin updates | `/obs update --check`, `/obs update` |
 | List every command and option | `/obs help all` |
 
-On **3 · Issues**, use **j/k** to select a finding, **[** or **]** to change the cited step, **e** to inspect it, **i** for one-off AI fix suggestions, and **a** to preview an eligible fix. **4 · Patterns** and `/obs patterns` explain recurring behavior and unusual spikes, with cited steps and a next check. Use `/obs view hotspots` for raw rankings. **7 · Timeline** shows recent steps newest first. Press **e** to toggle errors only or **g**, a step number and **Enter** to inspect a step.
+On **3 · Issues**, use **j/k** to select a finding, **[** or **]** to change the cited step, **e** to inspect it, **i** for one-off AI fix suggestions, and **a** to start a fix. **4 · Patterns** and `/obs patterns` explain recurring behavior and unusual spikes, with cited steps and a next check. Use `/obs view hotspots` for raw rankings. **7 · Timeline** shows recent steps newest first. Press **e** to toggle errors only or **g**, a step number and **Enter** to inspect a step.
 
 | Pane action | Keys |
 | --- | --- |
@@ -89,9 +88,7 @@ On **3 · Issues**, use **j/k** to select a finding, **[** or **]** to change th
 
 Use **b/n** for previous and next result pages and **c** to copy a result or dashboard URL. In confirmations, **y** approves, **Enter** reviews and prompts for another **Enter** to approve, and **Esc/n** cancels. During a command, **Esc** cancels work in the progress panel. RPC clients can use `/obs cancel`. Once a plugin update starts applying, let it finish.
 
-To apply a fix, use a clean checkout and a saved, idle Pi session. Review the proposed instruction and confirm. Pi forks the session and adds one line to `AGENTS.md` in a separate worktree. Press **c** to copy the launch command, then run it in a terminal.
-
-In the fork, run `/obs auto_fix --retry`. Choose **Draft** to put the original prompt in an empty editor. Review and send it unchanged. Run `/obs auto_fix --finish` to compare results. Close the fork and run `/obs auto_fix cleanup` in the original session to review removal.
+To start a fix, use a saved, idle Pi session. `/obs auto_fix` builds a findings brief and sends the repair turn. If Pi cannot start a separate worker, that turn is added to the current chat. Review the diff with Git afterwards.
 
 The first snapshot enables a live footer with context, cost and errors. Watch refreshes the widget and overlay after turns and tree navigation. `/obs watch off` stops automatic refreshes. `/obs statusline off` removes the footer summary. The browser dashboard loads the latest private capture when you press **Load** or reload its page; rerunning `/obs dashboard` also loads the latest capture.
 

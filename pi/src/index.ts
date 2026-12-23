@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { VERSION, copyToClipboard, getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, type Theme } from '@earendil-works/pi-coding-agent'
+import { VERSION, copyToClipboard, getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { Key, isKeyRelease, isKeyRepeat, matchesKey, Text, truncateToWidth, visibleWidth, type Component, type OverlayHandle } from '@earendil-works/pi-tui'
 import { parseArgs, quoteOption, SUBCOMMANDS } from '../../hooks/lib/args.js'
 import { resultNavigation, type PageRequest } from '../../shared/result-page.js'
@@ -9,7 +9,7 @@ import { loadOptions } from './config.js'
 import { runCommand, type CommandResult } from './commands.js'
 import { Usage, usageFeature, type Outcome } from './telemetry.js'
 import { PiPromptCapture, registerPromptCapture } from './prompt-capture.js'
-import { fixPreviewLines, FramedComponent, ObsPane, paneMargin, renderOverview, safeText, type PaneState } from './ui.js'
+import { FramedComponent, ObsPane, paneMargin, renderOverview, safeText, type PaneState } from './ui.js'
 import { localUpdateNoticeTarget, prepareUpdate, type UpdateOptions, type UpdateResult } from './update.js'
 import { canCheckForUpdates, formatUpdateNotice, UPDATE_NOTICE_INTERVAL_MS, updateNoticesEnabled, type UpdateNotice } from '../../shared/update-notice.js'
 import { formatTables } from '../../shared/terminal-tables.js'
@@ -32,7 +32,7 @@ class ResultPane implements Component {
     readonly rows: () => number,
     readonly changed: () => void = () => {},
     readonly title = 'TrajViz Obs · ↑↓ scroll · Esc close',
-    readonly controls: { table?: boolean; approve?: () => void; guardEnter?: boolean; page?: (direction: 'previous' | 'next') => void; fixTheme?: Theme; copy?: () => Promise<void> } = {},
+    readonly controls: { table?: boolean; approve?: () => void; guardEnter?: boolean; page?: (direction: 'previous' | 'next') => void; copy?: () => Promise<void> } = {},
   ) {}
   invalidate(): void {}
   handleInput(data: string): void {
@@ -64,8 +64,7 @@ class ResultPane implements Component {
     this.visible = width > 0 && rows > 1
     if (width < 1) return []
     const source = safeText(this.content())
-    const lines = this.controls.fixTheme ? fixPreviewLines(source, width, this.controls.fixTheme)
-      : new Text(this.controls.table ? formatTables(source, width, visibleWidth) : source, 0, 0).render(width)
+    const lines = new Text(this.controls.table ? formatTables(source, width, visibleWidth) : source, 0, 0).render(width)
     const available = Math.max(1, rows - 2)
     this.offset = Math.min(Math.max(0, lines.length - available), this.offset)
     this.atEnd = this.offset + available >= lines.length
@@ -110,7 +109,7 @@ export class Controller {
   private pendingNotice?: UpdateNotice
   private reloadAbort?: AbortController
   private readonly localLoadedAt = Date.now()
-  constructor(readonly backend: Backend, ctx: ExtensionContext, hostVersion = VERSION, private readonly updateOptions: () => UpdateOptions = () => ({})) {
+  constructor(readonly backend: Backend, ctx: ExtensionContext, hostVersion = VERSION, private readonly updateOptions: () => UpdateOptions = () => ({}), private readonly startFix?: (prompt: string) => Promise<void> | void) {
     this.ctx = ctx
     this.state = { tab: 0, watch: backend.options.watch !== false }
     this.status = backend.options.statusline !== false
@@ -208,7 +207,6 @@ export class Controller {
       return { text, outcome: 'rejected' }
     }
     if (parsed.sub === 'auto_fix' && !direct) return rejected('Run /obs auto_fix directly in the current Pi session.')
-    if (parsed.sub === 'auto_fix' && parsed.flags.retry && ctx.mode !== 'tui') return rejected('Open the fork in interactive Pi to view the private retry prompt.')
     if (parsed.sub === 'pane' && ctx.mode !== 'tui') return rejected('The obs pane requires interactive Pi. Use /obs or /obs dashboard instead.')
     if (parsed.sub === 'cancel' && !parsed.positional.length && !Object.keys(parsed.flags).length) {
       const running = Boolean(this.active || this.refreshAbort || this.refreshTimer)
@@ -242,6 +240,7 @@ export class Controller {
           localLoadedAt: this.localLoadedAt,
           confirm: direct && ctx.hasUI && (ctx.mode === 'tui' || typeof ctx.ui.confirm === 'function') ? (question, signal) => this.confirm(ctx, question, signal) : undefined,
         }) : Promise.resolve(rejected('Plugin updates require the direct /obs update command.')),
+        startFix: this.startFix,
       }, this.usage)))
       active.signal.throwIfAborted()
       if (session !== ctx.sessionManager.getSessionId()) return { text: 'Session changed. Run the command again.', outcome: 'cancelled' }
@@ -292,12 +291,11 @@ export class Controller {
     const accepted = ctx.mode === 'tui' ? await ctx.ui.custom<boolean>((tui, theme, _keys, done) => {
       const finish = (answer: boolean) => { signal.removeEventListener('abort', cancel); done(answer) }
       const cancel = () => finish(false)
-      const apply = question.title === 'Apply fix'
       const pane = new ResultPane(() => question.message, cancel, () => Math.max(1, tui.terminal.rows - 2),
-        () => tui.requestRender(), question.title, { approve: () => finish(true), guardEnter: true, fixTheme: apply ? theme : undefined })
+        () => tui.requestRender(), question.title, { approve: () => finish(true), guardEnter: true })
       if (signal.aborted) cancel()
       else signal.addEventListener('abort', cancel, { once: true })
-      const footer = `Esc/n Cancel · Enter review · y ${apply ? 'Apply fix' : 'Confirm'} · ↑↓ Scroll`
+      const footer = 'Esc/n Cancel · Enter review · y Confirm · ↑↓ Scroll'
       return new FramedComponent(pane, theme, () => tui.terminal.rows, footer)
     }, { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' }, blocked: { kind: 'permission', message: question.title } })
       : await ctx.ui.confirm(question.title, safeText(question.message), { signal })
@@ -324,20 +322,7 @@ export class Controller {
     if (ctx.mode === 'tui') {
       if (result.pane) { this.openPane(ctx); return }
       if (result.snapshot) return
-      if (result.retrySession && !/^[!/]/.test(result.text) && typeof ctx.ui.getEditorText === 'function' && typeof ctx.ui.setEditorText === 'function') {
-        const draft = await ctx.ui.custom<boolean>((tui, theme, _keys, done) => {
-          const pane = new ResultPane(() => result.text, () => done(false), () => Math.max(1, tui.terminal.rows - 2),
-            () => tui.requestRender(), 'Review original prompt · Nothing sent', { approve: () => done(true) })
-          return new FramedComponent(pane, theme, () => tui.terminal.rows, 'Enter/y Draft · Esc/n Cancel')
-        }, { overlay: true, overlayOptions: { width: '100%', maxHeight: '100%', anchor: 'top-left' } })
-        if (!draft && !this.closed) ctx.ui.notify(CANCELLED, 'info')
-        if (draft && !this.closed && result.retrySession === ctx.sessionManager.getSessionId()) {
-          if (ctx.ui.getEditorText()) ctx.ui.notify('The editor already has a draft. It was left untouched.', 'warning')
-          else ctx.ui.setEditorText(result.text)
-        }
-        return
-      }
-      if (result.outcome === 'cancelled' || (!overlay && !result.fixReview && !result.answer && !result.url && !result.page && result.text.split('\n').length <= 4)) {
+      if (result.outcome === 'cancelled' || (!overlay && !result.answer && !result.url && !result.page && result.text.split('\n').length <= 4)) {
         this.notify(ctx, safeText(result.text), result.outcome === 'error' ? 'error' : 'info')
         return
       }
@@ -355,22 +340,21 @@ export class Controller {
     // Print/JSON have no command-result UI. Keep their protocol stdout untouched.
   }
   private presentPage(result: CommandResult, ctx: ExtensionContext, session: string) {
-    const { fixReview: review, answer, page } = result
+    const { answer, page } = result
     const nav = page && resultNavigation(page.args, result.data, page.back)
     return ctx.ui.custom<PageRequest | undefined>((tui, theme, _keys, done) => {
       const current = () => !this.closed && session === ctx.sessionManager.getSessionId() && (!answer || answer.owner === session)
-      const text = answer?.text ?? (review ? review.line : safeText(result.url ?? result.text))
+      const text = answer?.text ?? safeText(result.url ?? result.text)
       const copy = text ? async () => {
-        if (!current() || (review && review.owner !== ctx.sessionManager.getSessionId())) throw new Error('Session changed.')
+        if (!current()) throw new Error('Session changed.')
         await copyToClipboard(text)
       } : undefined
       const label = { analyze: 'answer', fixes: 'fixes', label: 'labels command' }
       const footer = answer ? `c Copy ${label[answer.feature]} · /obs last · Esc close`
-        : review ? (copy ? 'c Copy ' + (review.dirty ? 'instruction' : 'launch command') + ' · ' : '') + 'Esc close'
         : [nav?.previous && 'b Previous', nav?.next && 'n Next', copy && (result.url ? 'c Copy URL' : 'c Copy result'), 'Esc close'].filter(Boolean).join(' · ')
       const pane = new ResultPane(() => current() ? result.text : 'Session changed.', () => done(undefined), () => Math.max(1, tui.terminal.rows - 2), () => tui.requestRender(),
-        review?.dirty ? 'Read-only preview · ↑↓ scroll' : nav?.label, {
-          table: result.table, fixTheme: review?.dirty ? theme : undefined, copy,
+        nav?.label, {
+          table: result.table, copy,
           page: nav?.previous || nav?.next ? direction => { if (current() && nav[direction]) done(nav[direction]) } : undefined,
         })
       return new FramedComponent(pane, theme, () => tui.terminal.rows, footer)
@@ -548,7 +532,7 @@ export class Controller {
       return
     }
     const { sub, flags } = parseArgs(input)
-    await this.present(result, ctx, sub === 'last' || sub === 'step' || (sub === 'auto_fix' && Boolean(flags.retry)))
+    await this.present(result, ctx, sub === 'last' || sub === 'step')
     this.scheduleUpdateNotice(input, ctx)
   }
   private showUpdateNotice(ctx: ExtensionContext): void {
@@ -633,7 +617,7 @@ export default function trajvizObs(pi: ExtensionAPI): void {
     return initializing ??= loadOptions(ctx.cwd).then(options => {
       if (generation !== current) throw new Error('Obs is unloading. Restart Pi or /reload.')
       const sourceInfo = () => pi.getCommands().find(command => command.name === 'obs' && command.source === 'extension')?.sourceInfo
-      controller = new Controller(new Backend(ctx.cwd, options), ctx, VERSION, () => ({ sourceInfo: sourceInfo(), currentSourceInfo: sourceInfo })); return controller
+      controller = new Controller(new Backend(ctx.cwd, options), ctx, VERSION, () => ({ sourceInfo: sourceInfo(), currentSourceInfo: sourceInfo }), prompt => pi.sendUserMessage(prompt)); return controller
     }).finally(() => { initializing = undefined })
   }
   const commands = [...SUBCOMMANDS, 'last', 'brief', 'cancel', 'enable_telemetry', 'disable_telemetry']
